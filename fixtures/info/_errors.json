@@ -1,0 +1,872 @@
+[
+  {
+    "case": "bad_unknown_type",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"nope\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_missing_type",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_type_case",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"AllMids\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_type_number",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":5}",
+    "status": 200,
+    "responseContentType": "application/json",
+    "responseBody": "[{\"universe\":[{\"szDecimals\":5,\"name\":\"BTC\",\"maxLeverage\":40,\"marginTableId\":56},{\"szDecimals\":4,\"name\":\"ETH\",\"maxLeverag...[truncated, 72663 bytes total]"
+  },
+  {
+    "case": "probe_type0",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":0}",
+    "status": 200,
+    "responseContentType": "application/json",
+    "responseBody": "[[\"day\",{\"accountValueHistory\":[[1795129301545,\"0.0\"],[1795137941545,\"0.0\"],[1795146581545,\"0.0\"],[1795155221545,\"0.0\"],...[truncated, 4391 bytes total]"
+  },
+  {
+    "case": "probe_type_str5",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"5\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "probe_type_null",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":null}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_invalid_json",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{bad",
+    "status": 400,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to parse the request body as JSON"
+  },
+  {
+    "case": "bad_empty_body",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "",
+    "status": 400,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to parse the request body as JSON"
+  },
+  {
+    "case": "bad_array_body",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "[1,2]",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_null_body",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "null",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_trailing_garbage",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"exchangeStatus\"} x",
+    "status": 200,
+    "responseContentType": "application/json",
+    "responseBody": "{\"specialStatuses\":null,\"time\":1795215646872}"
+  },
+  {
+    "case": "bad_ct_textplain",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "text/plain",
+    "requestBody": "{\"type\":\"exchangeStatus\"}",
+    "status": 415,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Expected request with `Content-Type: application/json`"
+  },
+  {
+    "case": "bad_ct_missing",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": null,
+    "requestBody": "{\"type\":\"exchangeStatus\"}",
+    "status": 415,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Expected request with `Content-Type: application/json`"
+  },
+  {
+    "case": "ok_ct_charset",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json; charset=utf-8",
+    "requestBody": "{\"type\":\"exchangeStatus\"}",
+    "status": 200,
+    "responseContentType": "application/json",
+    "responseBody": "{\"specialStatuses\":null,\"time\":1795215649179}"
+  },
+  {
+    "case": "bad_get",
+    "method": "GET",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": null,
+    "status": 405,
+    "responseContentType": null,
+    "responseBody": ""
+  },
+  {
+    "case": "bad_put",
+    "method": "PUT",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"exchangeStatus\"}",
+    "status": 405,
+    "responseContentType": null,
+    "responseBody": ""
+  },
+  {
+    "case": "ok_trailing_slash",
+    "method": "POST",
+    "path": "/info/",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"exchangeStatus\"}",
+    "status": 404,
+    "responseContentType": null,
+    "responseBody": ""
+  },
+  {
+    "case": "bad_path",
+    "method": "POST",
+    "path": "/nope",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"exchangeStatus\"}",
+    "status": 404,
+    "responseContentType": null,
+    "responseBody": ""
+  },
+  {
+    "case": "options_preflight",
+    "method": "OPTIONS",
+    "path": "/info",
+    "requestContentType": null,
+    "requestBody": null,
+    "status": 200,
+    "responseContentType": null,
+    "responseBody": ""
+  },
+  {
+    "case": "ok_extra_field",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"exchangeStatus\",\"foo\":1}",
+    "status": 200,
+    "responseContentType": "application/json",
+    "responseBody": "{\"specialStatuses\":null,\"time\":1795215656436}"
+  },
+  {
+    "case": "bad_user_missing",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"clearinghouseState\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_user_short",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"clearinghouseState\",\"user\":\"0x1234\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_user_no0x",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"clearinghouseState\",\"user\":\"00000000000000000000000000000000000000ff\"}",
+    "status": 200,
+    "responseContentType": "application/json",
+    "responseBody": "{\"marginSummary\":{\"accountValue\":\"0.0\",\"totalNtlPos\":\"0.0\",\"totalRawUsd\":\"0.0\",\"totalMarginUsed\":\"0.0\"},\"crossMarginSumm...[truncated, 309 bytes total]"
+  },
+  {
+    "case": "bad_user_nonhex",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"clearinghouseState\",\"user\":\"0xzz000000000000000000000000000000000000ff\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_user_long",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"clearinghouseState\",\"user\":\"0x00000000000000000000000000000000000000ff00\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_user_number",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"clearinghouseState\",\"user\":255}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_user_null",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"clearinghouseState\",\"user\":null}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "ok_user_upper",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"clearinghouseState\",\"user\":\"0x00000000000000000000000000000000000000FF\"}",
+    "status": 200,
+    "responseContentType": "application/json",
+    "responseBody": "{\"marginSummary\":{\"accountValue\":\"0.0\",\"totalNtlPos\":\"0.0\",\"totalRawUsd\":\"0.0\",\"totalMarginUsed\":\"0.0\"},\"crossMarginSumm...[truncated, 309 bytes total]"
+  },
+  {
+    "case": "bad_user_0X",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"clearinghouseState\",\"user\":\"0X00000000000000000000000000000000000000ff\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_l2_unknown_coin",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"l2Book\",\"coin\":\"NOPE\"}",
+    "status": 500,
+    "responseContentType": "application/json",
+    "responseBody": "null"
+  },
+  {
+    "case": "bad_l2_lower",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"l2Book\",\"coin\":\"btc\"}",
+    "status": 500,
+    "responseContentType": "application/json",
+    "responseBody": "null"
+  },
+  {
+    "case": "bad_l2_missing_coin",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"l2Book\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_l2_spot_unknown",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"l2Book\",\"coin\":\"@999999\"}",
+    "status": 500,
+    "responseContentType": "application/json",
+    "responseBody": "null"
+  },
+  {
+    "case": "l2_spot_named",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"l2Book\",\"coin\":\"HYPE/USDC\"}",
+    "status": 500,
+    "responseContentType": "application/json",
+    "responseBody": "null"
+  },
+  {
+    "case": "bad_l2_nsig1",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"l2Book\",\"coin\":\"BTC\",\"nSigFigs\":1}",
+    "status": 500,
+    "responseContentType": "application/json",
+    "responseBody": "null"
+  },
+  {
+    "case": "bad_l2_nsig6",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"l2Book\",\"coin\":\"BTC\",\"nSigFigs\":6}",
+    "status": 500,
+    "responseContentType": "application/json",
+    "responseBody": "null"
+  },
+  {
+    "case": "bad_l2_nsig_str",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"l2Book\",\"coin\":\"BTC\",\"nSigFigs\":\"5\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "l2Book_nsig5_m1",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"l2Book\",\"coin\":\"BTC\",\"nSigFigs\":5,\"mantissa\":1}",
+    "status": 500,
+    "responseContentType": "application/json",
+    "responseBody": "null"
+  },
+  {
+    "case": "bad_l2_mant_nsig4",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"l2Book\",\"coin\":\"BTC\",\"nSigFigs\":4,\"mantissa\":2}",
+    "status": 500,
+    "responseContentType": "application/json",
+    "responseBody": "null"
+  },
+  {
+    "case": "bad_l2_mant3",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"l2Book\",\"coin\":\"BTC\",\"nSigFigs\":5,\"mantissa\":3}",
+    "status": 500,
+    "responseContentType": "application/json",
+    "responseBody": "null"
+  },
+  {
+    "case": "bad_l2_mant_only",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"l2Book\",\"coin\":\"BTC\",\"mantissa\":2}",
+    "status": 500,
+    "responseContentType": "application/json",
+    "responseBody": "null"
+  },
+  {
+    "case": "bad_candle_interval",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"candleSnapshot\",\"req\":{\"coin\":\"BTC\",\"interval\":\"7m\",\"startTime\":1795212040435,\"endTime\":1795215640435}}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_candle_coin",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"candleSnapshot\",\"req\":{\"coin\":\"NOPE\",\"interval\":\"1h\",\"startTime\":1795212040435,\"endTime\":1795215640435}}",
+    "status": 500,
+    "responseContentType": "application/json",
+    "responseBody": "null"
+  },
+  {
+    "case": "bad_candle_flat",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"candleSnapshot\",\"coin\":\"BTC\",\"interval\":\"1h\",\"startTime\":1795212040435,\"endTime\":1795215640435}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "candle_reversed",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"candleSnapshot\",\"req\":{\"coin\":\"BTC\",\"interval\":\"1h\",\"startTime\":1795215640435,\"endTime\":1795212040435}}",
+    "status": 500,
+    "responseContentType": "application/json",
+    "responseBody": "null"
+  },
+  {
+    "case": "bad_candle_str_time",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"candleSnapshot\",\"req\":{\"coin\":\"BTC\",\"interval\":\"1h\",\"startTime\":\"1795212040435\",\"endTime\":1795215640435}}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_funding_coin",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"fundingHistory\",\"coin\":\"NOPE\",\"startTime\":1795212040435}",
+    "status": 500,
+    "responseContentType": "application/json",
+    "responseBody": "null"
+  },
+  {
+    "case": "bad_funding_nostart",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"fundingHistory\",\"coin\":\"BTC\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_fillsByTime_nostart",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"userFillsByTime\",\"user\":\"0x00000000000000000000000000000000000000ff\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_userFunding_nostart",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"userFunding\",\"user\":\"0x00000000000000000000000000000000000000ff\"}",
+    "status": 200,
+    "responseContentType": "application/json",
+    "responseBody": "[]"
+  },
+  {
+    "case": "bad_orderStatus_nooid",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"orderStatus\",\"user\":\"0x00000000000000000000000000000000000000ff\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_orderStatus_stroid",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"orderStatus\",\"user\":\"0x00000000000000000000000000000000000000ff\",\"oid\":\"123\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_orderStatus_badcloid",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"orderStatus\",\"user\":\"0x00000000000000000000000000000000000000ff\",\"oid\":\"0x1234\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_orderStatus_neg",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"orderStatus\",\"user\":\"0x00000000000000000000000000000000000000ff\",\"oid\":-1}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_orderStatus_float",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"orderStatus\",\"user\":\"0x00000000000000000000000000000000000000ff\",\"oid\":1.5}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "orderStatus_cloid_upper",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"orderStatus\",\"user\":\"0x2ba553d9f990a3b66b03b2dc0d030dfc1c061036\",\"oid\":\"0xC5AE38BFE5546AFF224A000000727413\"}",
+    "status": 200,
+    "responseContentType": "application/json",
+    "responseBody": "{\"status\":\"order\",\"order\":{\"order\":{\"coin\":\"xyz:ANT\",\"side\":\"A\",\"limitPx\":\"108.56\",\"sz\":\"0.0\",\"oid\":610363722977,\"timest...[truncated, 403 bytes total]"
+  },
+  {
+    "case": "orderStatus_wrong_user",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"orderStatus\",\"user\":\"0x010461c14e146ac35fe42271bdc1134ee31c703a\",\"oid\":610363722977}",
+    "status": 200,
+    "responseContentType": "application/json",
+    "responseBody": "{\"status\":\"unknownOid\"}"
+  },
+  {
+    "case": "bad_meta_dex",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"meta\",\"dex\":\"nopedex\"}",
+    "status": 500,
+    "responseContentType": "application/json",
+    "responseBody": "null"
+  },
+  {
+    "case": "bad_allMids_dex",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"allMids\",\"dex\":\"nopedex\"}",
+    "status": 200,
+    "responseContentType": "application/json",
+    "responseBody": "null"
+  },
+  {
+    "case": "bad_ch_dex",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"clearinghouseState\",\"user\":\"0x00000000000000000000000000000000000000ff\",\"dex\":\"nopedex\"}",
+    "status": 500,
+    "responseContentType": "application/json",
+    "responseBody": "null"
+  },
+  {
+    "case": "bad_dex_number",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"meta\",\"dex\":1}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_maxBuilderFee_nobuilder",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"maxBuilderFee\",\"user\":\"0x00000000000000000000000000000000000000ff\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "empty_userDexAbstraction",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"userDexAbstraction\",\"user\":\"0x00000000000000000000000000000000000000ff\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_metaAndAssetCtxs_dex",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"metaAndAssetCtxs\",\"dex\":\"nopedex\"}",
+    "status": 500,
+    "responseContentType": "application/json",
+    "responseBody": "null"
+  },
+  {
+    "case": "bad_openOrders_dex",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"openOrders\",\"user\":\"0x00000000000000000000000000000000000000ff\",\"dex\":\"nopedex\"}",
+    "status": 500,
+    "responseContentType": "application/json",
+    "responseBody": "null"
+  },
+  {
+    "case": "bad_frontendOpenOrders_dex",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"frontendOpenOrders\",\"user\":\"0x00000000000000000000000000000000000000ff\",\"dex\":\"nopedex\"}",
+    "status": 500,
+    "responseContentType": "application/json",
+    "responseBody": "null"
+  },
+  {
+    "case": "bad_openOrders_nouser",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"openOrders\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_frontendOpenOrders_nouser",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"frontendOpenOrders\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_userFills_nouser",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"userFills\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_historicalOrders_nouser",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"historicalOrders\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_userFees_nouser",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"userFees\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_userRateLimit_nouser",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"userRateLimit\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "ok_portfolio_nouser",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"portfolio\"}",
+    "status": 200,
+    "responseContentType": "application/json",
+    "responseBody": "[[\"day\",{\"accountValueHistory\":[[1795129949355,\"0.0\"],[1795138589355,\"0.0\"],[1795147229355,\"0.0\"],[1795155869355,\"0.0\"],...[truncated, 4391 bytes total]"
+  },
+  {
+    "case": "bad_spotClearinghouseState_nouser",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"spotClearinghouseState\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_extraAgents_nouser",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"extraAgents\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_userRole_nouser",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"userRole\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_referral_nouser",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"referral\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_subAccounts_nouser",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"subAccounts\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_userFunding_baduser",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"userFunding\",\"user\":\"0x12\",\"startTime\":0}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "bad_maxBuilderFee_badbuilder",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"maxBuilderFee\",\"user\":\"0x00000000000000000000000000000000000000ff\",\"builder\":\"0x12\"}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "ok_fundingHistory_reversed",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"fundingHistory\",\"coin\":\"BTC\",\"startTime\":1795212040435,\"endTime\":1795200000000}",
+    "status": 200,
+    "responseContentType": "application/json",
+    "responseBody": "[]"
+  },
+  {
+    "case": "bad_fundingHistory_spot_coin",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"fundingHistory\",\"coin\":\"@107\",\"startTime\":1795212040435}",
+    "status": 500,
+    "responseContentType": "application/json",
+    "responseBody": "null"
+  },
+  {
+    "case": "bad_l2_nsig0",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"l2Book\",\"coin\":\"BTC\",\"nSigFigs\":0}",
+    "status": 500,
+    "responseContentType": "application/json",
+    "responseBody": "null"
+  },
+  {
+    "case": "ok_l2_mantissa_null",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"l2Book\",\"coin\":\"BTC\",\"nSigFigs\":5,\"mantissa\":null}",
+    "status": 200,
+    "responseContentType": "application/json",
+    "responseBody": "{\"coin\":\"BTC\",\"time\":1795216368426,\"levels\":[[{\"px\":\"59162.0\",\"sz\":\"10.39791\",\"n\":44},{\"px\":\"59161.0\",\"sz\":\"2.47377\",\"n\"...[truncated, 1591 bytes total]"
+  },
+  {
+    "case": "bad_l2_coin_number",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"l2Book\",\"coin\":0}",
+    "status": 422,
+    "responseContentType": "text/plain; charset=utf-8",
+    "responseBody": "Failed to deserialize the JSON body into the target type"
+  },
+  {
+    "case": "ok_candle_future_start",
+    "method": "POST",
+    "path": "/info",
+    "requestContentType": "application/json",
+    "requestBody": "{\"type\":\"candleSnapshot\",\"req\":{\"coin\":\"BTC\",\"interval\":\"1h\",\"startTime\":1999999999999}}",
+    "status": 200,
+    "responseContentType": "application/json",
+    "responseBody": "[]"
+  }
+]

@@ -1,0 +1,174 @@
+[
+  {
+    "universe": [
+      {
+        "tokens": [
+          1,
+          0
+        ],
+        "name": "PURR/USDC",
+        "index": 0,
+        "isCanonical": true
+      },
+      {
+        "tokens": [
+          2,
+          0
+        ],
+        "name": "@1",
+        "index": 1,
+        "isCanonical": false
+      },
+      {
+        "tokens": [
+          105,
+          0
+        ],
+        "name": "@72",
+        "index": 72,
+        "isCanonical": false
+      },
+      {
+        "tokens": [
+          150,
+          0
+        ],
+        "name": "@107",
+        "index": 107,
+        "isCanonical": false
+      }
+    ],
+    "tokens": [
+      {
+        "name": "USDC",
+        "szDecimals": 8,
+        "weiDecimals": 8,
+        "index": 0,
+        "tokenId": "0x6d1e7cde53ba9467b783cb7c530ce054",
+        "isCanonical": true,
+        "evmContract": {
+          "address": "0x6b9e773128f453f5c2c60935ee2de2cbc5390a24",
+          "evm_extra_wei_decimals": -2
+        },
+        "fullName": null,
+        "deployerTradingFeeShare": "0.0"
+      },
+      {
+        "name": "PURR",
+        "szDecimals": 0,
+        "weiDecimals": 5,
+        "index": 1,
+        "tokenId": "0xc1fb593aeffbeb02f85e0308e9956a90",
+        "isCanonical": true,
+        "evmContract": {
+          "address": "0x9b498c3c8a0b8cd8ba1d9851d40d186f1872b44e",
+          "evm_extra_wei_decimals": 13
+        },
+        "fullName": null,
+        "deployerTradingFeeShare": "0.0"
+      },
+      {
+        "name": "HFUN",
+        "szDecimals": 2,
+        "weiDecimals": 8,
+        "index": 2,
+        "tokenId": "0xbaf265ef389da684513d98d68edf4eae",
+        "isCanonical": false,
+        "evmContract": {
+          "address": "0xa320d9f65ec992eff38622c63627856382db726c",
+          "evm_extra_wei_decimals": 10
+        },
+        "fullName": null,
+        "deployerTradingFeeShare": "0.0"
+      },
+      {
+        "name": "HYPE",
+        "szDecimals": 2,
+        "weiDecimals": 8,
+        "index": 150,
+        "tokenId": "0x0d01dc56dcaaca66ad901c959b4011ec",
+        "isCanonical": false,
+        "evmContract": null,
+        "fullName": "Hyperliquid",
+        "deployerTradingFeeShare": "0.0"
+      },
+      {
+        "name": "RAT",
+        "szDecimals": 2,
+        "weiDecimals": 8,
+        "index": 253,
+        "tokenId": "0xd7f58d3c744fbc0100f7d86f3e283d11",
+        "isCanonical": false,
+        "evmContract": {
+          "address": "0xfdc42f844f3aa19f8fc0b2d67d3276cf1efdc4ca",
+          "evm_extra_wei_decimals": 10
+        },
+        "fullName": "Rat Race Combat: Skill, Gems, Crypto. 🐀💎",
+        "deployerTradingFeeShare": "1.0",
+        "deployerLabel": "rrc"
+      }
+    ]
+  },
+  [
+    {
+      "prevDayPx": "0.079424",
+      "dayNtlVlm": "1361612.3382560001",
+      "markPx": "0.070348",
+      "midPx": "0.0702785",
+      "circulatingSupply": "594612596.5750900507",
+      "coin": "PURR/USDC",
+      "totalSupply": "594612607.8816100359",
+      "dayBaseVlm": "18525772.0"
+    },
+    {
+      "prevDayPx": "9.5441",
+      "dayNtlVlm": "38521.382113",
+      "markPx": "9.1513",
+      "midPx": "9.1472",
+      "circulatingSupply": "995695.65650649",
+      "coin": "@1",
+      "totalSupply": "995695.70733265",
+      "dayBaseVlm": "4136.61"
+    },
+    {
+      "prevDayPx": "0.0",
+      "dayNtlVlm": "0.0",
+      "markPx": "1.0",
+      "midPx": null,
+      "circulatingSupply": "0.0",
+      "coin": "@71",
+      "totalSupply": "0.0",
+      "dayBaseVlm": "0.0"
+    },
+    {
+      "prevDayPx": "0.81366",
+      "dayNtlVlm": "668.7684798",
+      "markPx": "0.79681",
+      "midPx": "0.795715",
+      "circulatingSupply": "511551.09220495",
+      "coin": "@72",
+      "totalSupply": "998326.66220495",
+      "dayBaseVlm": "831.39"
+    },
+    {
+      "prevDayPx": "67.1",
+      "dayNtlVlm": "140707025.3016501367",
+      "markPx": "61.531",
+      "midPx": "61.5305",
+      "circulatingSupply": "301492742.5761131048",
+      "coin": "@107",
+      "totalSupply": "998706961.7866120338",
+      "dayBaseVlm": "2244682.5999999996"
+    },
+    {
+      "prevDayPx": "0.0",
+      "dayNtlVlm": "0.0",
+      "markPx": "0.5",
+      "midPx": "0.495315",
+      "circulatingSupply": "0.0",
+      "coin": "#373830",
+      "totalSupply": "184467440737095.53125",
+      "dayBaseVlm": "0.0"
+    }
+  ]
+]

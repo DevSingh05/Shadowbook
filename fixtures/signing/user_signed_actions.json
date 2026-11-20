@@ -1,0 +1,888 @@
+{
+  "meta": {
+    "generator": "fixtures/signing/generate.py",
+    "sdk": "hyperliquid-python-sdk",
+    "sdkCommit": "2fdb18f9517675ea03695a0962bd19eece9c83f0",
+    "keys": {
+      "user": {
+        "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+        "address": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "source": "python-sdk tests/signing_test.py"
+      },
+      "agent": {
+        "privateKey": "0xe908f86dbb4d55ac876378565aafeabc187f6690f046459397b17d9b9a19688e",
+        "address": "0xcD49bbAc6E85fdEB167EB7cA41A945d2b8758F6F",
+        "source": "rust-sdk src/signature/create_signature.rs tests"
+      }
+    },
+    "l1Domain": {
+      "chainId": 1337,
+      "name": "Exchange",
+      "verifyingContract": "0x0000000000000000000000000000000000000000",
+      "version": "1"
+    },
+    "l1Types": {
+      "Agent": [
+        {
+          "name": "source",
+          "type": "string"
+        },
+        {
+          "name": "connectionId",
+          "type": "bytes32"
+        }
+      ],
+      "EIP712Domain": [
+        {
+          "name": "name",
+          "type": "string"
+        },
+        {
+          "name": "version",
+          "type": "string"
+        },
+        {
+          "name": "chainId",
+          "type": "uint256"
+        },
+        {
+          "name": "verifyingContract",
+          "type": "address"
+        }
+      ]
+    },
+    "userSignedDomainTemplate": {
+      "name": "HyperliquidSignTransaction",
+      "version": "1",
+      "chainId": "int(action.signatureChainId, 16)",
+      "verifyingContract": "0x0000000000000000000000000000000000000000"
+    }
+  },
+  "vectors": [
+    {
+      "name": "approve_agent_named",
+      "scheme": "userSigned",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "primaryType": "HyperliquidTransaction:ApproveAgent",
+      "eip712Types": [
+        {
+          "name": "hyperliquidChain",
+          "type": "string"
+        },
+        {
+          "name": "agentAddress",
+          "type": "address"
+        },
+        {
+          "name": "agentName",
+          "type": "string"
+        },
+        {
+          "name": "nonce",
+          "type": "uint64"
+        }
+      ],
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "note": "agentAddress is sent checksummed by the SDK (account.address).",
+      "mainnet": {
+        "domainSeparator": "0xfeb1393ca4412a4ca577bd51d04f0a77033514c602f4d0a11490fb95f7428df6",
+        "structHash": "0xffabae761a124bf91ef1c9b120e11f66731fb6e36cdcb8ef8b70b8b4b0d1c78a",
+        "signingDigest": "0xb6e0c856acd7f2e75c6d5a1902a71c6f8789e25bbc56b1ab635a793c7920e23d",
+        "signature": {
+          "r": "0xf9622cab9cf41068bdb659f8cf58cf3e657a3904a7512eff553bdbad49d2e26",
+          "s": "0x47a725cba67730955b3c14d87b5d905a28f27377f23de6cb77514c016ee0855f",
+          "v": 28
+        },
+        "r32": "0x0f9622cab9cf41068bdb659f8cf58cf3e657a3904a7512eff553bdbad49d2e26",
+        "s32": "0x47a725cba67730955b3c14d87b5d905a28f27377f23de6cb77514c016ee0855f",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "hyperliquidChain": "Mainnet",
+        "signatureChainId": "0x66eee",
+        "signedMessage": {
+          "hyperliquidChain": "Mainnet",
+          "agentAddress": "0xcD49bbAc6E85fdEB167EB7cA41A945d2b8758F6F",
+          "agentName": "shadowbook",
+          "nonce": 1795215440760
+        },
+        "action": {
+          "type": "approveAgent",
+          "agentAddress": "0xcD49bbAc6E85fdEB167EB7cA41A945d2b8758F6F",
+          "agentName": "shadowbook",
+          "nonce": 1795215440760,
+          "signatureChainId": "0x66eee",
+          "hyperliquidChain": "Mainnet"
+        }
+      },
+      "testnet": {
+        "domainSeparator": "0xfeb1393ca4412a4ca577bd51d04f0a77033514c602f4d0a11490fb95f7428df6",
+        "structHash": "0x5e6b17d82063aa3020f28b706d3bc3f5b6f397673cbcae7397cc71ee60fbd65b",
+        "signingDigest": "0xdd612769ffbc305b8fcc204a7654dc2d49f20cd66eebcd57438d575b5c5caf9b",
+        "signature": {
+          "r": "0x51fe245222468f1d0185c602996dcde3f71fa41392cd47f5c54363f7eef76fae",
+          "s": "0x34a84d5419366c25dba153adc74def4469bdd05c7f9c267ae98f04dee560117c",
+          "v": 28
+        },
+        "r32": "0x51fe245222468f1d0185c602996dcde3f71fa41392cd47f5c54363f7eef76fae",
+        "s32": "0x34a84d5419366c25dba153adc74def4469bdd05c7f9c267ae98f04dee560117c",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "hyperliquidChain": "Testnet",
+        "signatureChainId": "0x66eee",
+        "signedMessage": {
+          "hyperliquidChain": "Testnet",
+          "agentAddress": "0xcD49bbAc6E85fdEB167EB7cA41A945d2b8758F6F",
+          "agentName": "shadowbook",
+          "nonce": 1795215440760
+        },
+        "action": {
+          "type": "approveAgent",
+          "agentAddress": "0xcD49bbAc6E85fdEB167EB7cA41A945d2b8758F6F",
+          "agentName": "shadowbook",
+          "nonce": 1795215440760,
+          "signatureChainId": "0x66eee",
+          "hyperliquidChain": "Testnet"
+        }
+      }
+    },
+    {
+      "name": "approve_agent_unnamed",
+      "scheme": "userSigned",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "primaryType": "HyperliquidTransaction:ApproveAgent",
+      "eip712Types": [
+        {
+          "name": "hyperliquidChain",
+          "type": "string"
+        },
+        {
+          "name": "agentAddress",
+          "type": "address"
+        },
+        {
+          "name": "agentName",
+          "type": "string"
+        },
+        {
+          "name": "nonce",
+          "type": "uint64"
+        }
+      ],
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "note": "python-sdk approve_agent(name=None): signed with agentName '' and then the agentName key is DELETED from the posted action. The server must treat a missing agentName as the empty string when verifying.",
+      "mainnet": {
+        "domainSeparator": "0xfeb1393ca4412a4ca577bd51d04f0a77033514c602f4d0a11490fb95f7428df6",
+        "structHash": "0xb8a12a975c983f4a5f2cd9814d14e4fe61d443f1ca4bf3491af5e0fc2567edce",
+        "signingDigest": "0x93b80089dfdba7687076b83fcb4054beb0e3ac6f7d9bcbaafac43d6c181ac13f",
+        "signature": {
+          "r": "0x503f20367741df737d350e570748bd255367fa0c422c996bc3cbbb7551bc6a02",
+          "s": "0x5a7496e5e7c23006a4a25fa5b39ba25a8e2515735c9d59f6ca7cd58efaba5350",
+          "v": 27
+        },
+        "r32": "0x503f20367741df737d350e570748bd255367fa0c422c996bc3cbbb7551bc6a02",
+        "s32": "0x5a7496e5e7c23006a4a25fa5b39ba25a8e2515735c9d59f6ca7cd58efaba5350",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "hyperliquidChain": "Mainnet",
+        "signatureChainId": "0x66eee",
+        "signedMessage": {
+          "hyperliquidChain": "Mainnet",
+          "agentAddress": "0xcD49bbAc6E85fdEB167EB7cA41A945d2b8758F6F",
+          "agentName": "",
+          "nonce": 1795215440760
+        },
+        "action": {
+          "type": "approveAgent",
+          "agentAddress": "0xcD49bbAc6E85fdEB167EB7cA41A945d2b8758F6F",
+          "nonce": 1795215440760,
+          "signatureChainId": "0x66eee",
+          "hyperliquidChain": "Mainnet"
+        }
+      },
+      "testnet": {
+        "domainSeparator": "0xfeb1393ca4412a4ca577bd51d04f0a77033514c602f4d0a11490fb95f7428df6",
+        "structHash": "0x9973bc7a947735852106495bf576c6933d18cacc52d7ee6875385f877011bd1d",
+        "signingDigest": "0x4389933b032d088e4c1c358e7ac0b8dae6ac26b4db2aea13c751fdae8c7eb14f",
+        "signature": {
+          "r": "0x3ffd309af6647fed8a2b7c2c1e01d47acaff9e39b9fda7b95709bec7b5f178f9",
+          "s": "0x3aa5426b8e15cec13359691159b756489cdde5aab57e9f976ea00fb2c0b40800",
+          "v": 27
+        },
+        "r32": "0x3ffd309af6647fed8a2b7c2c1e01d47acaff9e39b9fda7b95709bec7b5f178f9",
+        "s32": "0x3aa5426b8e15cec13359691159b756489cdde5aab57e9f976ea00fb2c0b40800",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "hyperliquidChain": "Testnet",
+        "signatureChainId": "0x66eee",
+        "signedMessage": {
+          "hyperliquidChain": "Testnet",
+          "agentAddress": "0xcD49bbAc6E85fdEB167EB7cA41A945d2b8758F6F",
+          "agentName": "",
+          "nonce": 1795215440760
+        },
+        "action": {
+          "type": "approveAgent",
+          "agentAddress": "0xcD49bbAc6E85fdEB167EB7cA41A945d2b8758F6F",
+          "nonce": 1795215440760,
+          "signatureChainId": "0x66eee",
+          "hyperliquidChain": "Testnet"
+        }
+      }
+    },
+    {
+      "name": "approve_agent_named_valid_until",
+      "scheme": "userSigned",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "primaryType": "HyperliquidTransaction:ApproveAgent",
+      "eip712Types": [
+        {
+          "name": "hyperliquidChain",
+          "type": "string"
+        },
+        {
+          "name": "agentAddress",
+          "type": "address"
+        },
+        {
+          "name": "agentName",
+          "type": "string"
+        },
+        {
+          "name": "nonce",
+          "type": "uint64"
+        }
+      ],
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "note": "Expiry is encoded inside agentName per docs ('valid_until {timestamp}' appended after the name).",
+      "mainnet": {
+        "domainSeparator": "0xfeb1393ca4412a4ca577bd51d04f0a77033514c602f4d0a11490fb95f7428df6",
+        "structHash": "0xbbe03d4518dddcb5a1d8665416367c322354403a5e72e1772ed68c44da719b98",
+        "signingDigest": "0xb414159af4bf3b2ef3f8048bc43933de0cfcb699d3da6cb455fc668e961122ff",
+        "signature": {
+          "r": "0x149ece2fd15816a9769bfb550ab2fde464813d9516d6dba3ff8e33fc9cd3b244",
+          "s": "0x63364b7a94f1fb84664111449681b562073f502827cac68a9ea7691b1b9eb79d",
+          "v": 28
+        },
+        "r32": "0x149ece2fd15816a9769bfb550ab2fde464813d9516d6dba3ff8e33fc9cd3b244",
+        "s32": "0x63364b7a94f1fb84664111449681b562073f502827cac68a9ea7691b1b9eb79d",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "hyperliquidChain": "Mainnet",
+        "signatureChainId": "0x66eee",
+        "signedMessage": {
+          "hyperliquidChain": "Mainnet",
+          "agentAddress": "0xcD49bbAc6E85fdEB167EB7cA41A945d2b8758F6F",
+          "agentName": "shadowbook valid_until 1800000000000",
+          "nonce": 1795215440760
+        },
+        "action": {
+          "type": "approveAgent",
+          "agentAddress": "0xcD49bbAc6E85fdEB167EB7cA41A945d2b8758F6F",
+          "agentName": "shadowbook valid_until 1800000000000",
+          "nonce": 1795215440760,
+          "signatureChainId": "0x66eee",
+          "hyperliquidChain": "Mainnet"
+        }
+      },
+      "testnet": {
+        "domainSeparator": "0xfeb1393ca4412a4ca577bd51d04f0a77033514c602f4d0a11490fb95f7428df6",
+        "structHash": "0xe9b635a3d09d42f66700bb4766bffffd6fd0e76e78272e44010cd05d03611527",
+        "signingDigest": "0x469d57af4ad8fa97ec7b116a36c1e60b17e78f216ade89361c18223e9501a0aa",
+        "signature": {
+          "r": "0x337c596740baee4df6d9e72b2ed599b372dc1df391bbd1e401048e41995fc44e",
+          "s": "0x1714463514870da03fadf969feeadf7b97a8de290b1efa64df1a6d4d01077f17",
+          "v": 28
+        },
+        "r32": "0x337c596740baee4df6d9e72b2ed599b372dc1df391bbd1e401048e41995fc44e",
+        "s32": "0x1714463514870da03fadf969feeadf7b97a8de290b1efa64df1a6d4d01077f17",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "hyperliquidChain": "Testnet",
+        "signatureChainId": "0x66eee",
+        "signedMessage": {
+          "hyperliquidChain": "Testnet",
+          "agentAddress": "0xcD49bbAc6E85fdEB167EB7cA41A945d2b8758F6F",
+          "agentName": "shadowbook valid_until 1800000000000",
+          "nonce": 1795215440760
+        },
+        "action": {
+          "type": "approveAgent",
+          "agentAddress": "0xcD49bbAc6E85fdEB167EB7cA41A945d2b8758F6F",
+          "agentName": "shadowbook valid_until 1800000000000",
+          "nonce": 1795215440760,
+          "signatureChainId": "0x66eee",
+          "hyperliquidChain": "Testnet"
+        }
+      }
+    },
+    {
+      "name": "approve_builder_fee",
+      "scheme": "userSigned",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "primaryType": "HyperliquidTransaction:ApproveBuilderFee",
+      "eip712Types": [
+        {
+          "name": "hyperliquidChain",
+          "type": "string"
+        },
+        {
+          "name": "maxFeeRate",
+          "type": "string"
+        },
+        {
+          "name": "builder",
+          "type": "address"
+        },
+        {
+          "name": "nonce",
+          "type": "uint64"
+        }
+      ],
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "mainnet": {
+        "domainSeparator": "0xfeb1393ca4412a4ca577bd51d04f0a77033514c602f4d0a11490fb95f7428df6",
+        "structHash": "0x59cccd02803b878262c772725a9221ae50208c483e356378cf58e46d933e033f",
+        "signingDigest": "0x01556f8ca835e425a29d7ad7bbcbe9ce753166a3aacbcb7745027876e5159ee3",
+        "signature": {
+          "r": "0xc2ce87eb172c8a2ae014ec01d39e8bc8e29226b17325c65b291d02174b64b7e7",
+          "s": "0x4a94aa65e09207fc9b81ef5aa6a7449ace731a1c7d187a9a840109a1179a98d",
+          "v": 28
+        },
+        "r32": "0xc2ce87eb172c8a2ae014ec01d39e8bc8e29226b17325c65b291d02174b64b7e7",
+        "s32": "0x04a94aa65e09207fc9b81ef5aa6a7449ace731a1c7d187a9a840109a1179a98d",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "hyperliquidChain": "Mainnet",
+        "signatureChainId": "0x66eee",
+        "signedMessage": {
+          "hyperliquidChain": "Mainnet",
+          "maxFeeRate": "0.001%",
+          "builder": "0x8c967e73e7b15087c42a10d344cff4c96d877f1d",
+          "nonce": 1795215440760
+        },
+        "action": {
+          "maxFeeRate": "0.001%",
+          "builder": "0x8c967e73e7b15087c42a10d344cff4c96d877f1d",
+          "nonce": 1795215440760,
+          "type": "approveBuilderFee",
+          "signatureChainId": "0x66eee",
+          "hyperliquidChain": "Mainnet"
+        }
+      },
+      "testnet": {
+        "domainSeparator": "0xfeb1393ca4412a4ca577bd51d04f0a77033514c602f4d0a11490fb95f7428df6",
+        "structHash": "0x399fd92ff71b61643b06c7aca43f45bc4a31d1caa7ab795490cbe9f9567c9337",
+        "signingDigest": "0x01d76d17140d2308125ca8dfa476916e21f305ea808c66b0da92e504bde7894a",
+        "signature": {
+          "r": "0x5c8b739c67c174f978c2cd845c2be59c0afaf909bd19634ce4457c27374fd512",
+          "s": "0x45c53fa5a5cf16637811f282ae94ce6e1bbde8e58818c18dc514817fd96176a8",
+          "v": 27
+        },
+        "r32": "0x5c8b739c67c174f978c2cd845c2be59c0afaf909bd19634ce4457c27374fd512",
+        "s32": "0x45c53fa5a5cf16637811f282ae94ce6e1bbde8e58818c18dc514817fd96176a8",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "hyperliquidChain": "Testnet",
+        "signatureChainId": "0x66eee",
+        "signedMessage": {
+          "hyperliquidChain": "Testnet",
+          "maxFeeRate": "0.001%",
+          "builder": "0x8c967e73e7b15087c42a10d344cff4c96d877f1d",
+          "nonce": 1795215440760
+        },
+        "action": {
+          "maxFeeRate": "0.001%",
+          "builder": "0x8c967e73e7b15087c42a10d344cff4c96d877f1d",
+          "nonce": 1795215440760,
+          "type": "approveBuilderFee",
+          "signatureChainId": "0x66eee",
+          "hyperliquidChain": "Testnet"
+        }
+      }
+    },
+    {
+      "name": "usd_class_transfer_to_perp",
+      "scheme": "userSigned",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "primaryType": "HyperliquidTransaction:UsdClassTransfer",
+      "eip712Types": [
+        {
+          "name": "hyperliquidChain",
+          "type": "string"
+        },
+        {
+          "name": "amount",
+          "type": "string"
+        },
+        {
+          "name": "toPerp",
+          "type": "bool"
+        },
+        {
+          "name": "nonce",
+          "type": "uint64"
+        }
+      ],
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "note": "python-sdk uses str(amount) for a float, so 100.0 is sent as '100.0' (NOT normalised like order px/sz).",
+      "mainnet": {
+        "domainSeparator": "0xfeb1393ca4412a4ca577bd51d04f0a77033514c602f4d0a11490fb95f7428df6",
+        "structHash": "0xd2b7e14d113914d6e466b4c20af7dec921ae7dd11f31fef622cfac897cc8c91e",
+        "signingDigest": "0x0cdf52aac1485a882a2863ef5ed21b8abdf4488d32b4f64ff581d12b9141cd50",
+        "signature": {
+          "r": "0x6af61ce03baebb46c1eca847c6c054aa4086570e1a9fff86bfdbf23884e9e420",
+          "s": "0xf9c02a42d2eed0a88b7199326af37368692b334fbdb298a82e67768f8cfd0a4",
+          "v": 27
+        },
+        "r32": "0x6af61ce03baebb46c1eca847c6c054aa4086570e1a9fff86bfdbf23884e9e420",
+        "s32": "0x0f9c02a42d2eed0a88b7199326af37368692b334fbdb298a82e67768f8cfd0a4",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "hyperliquidChain": "Mainnet",
+        "signatureChainId": "0x66eee",
+        "signedMessage": {
+          "hyperliquidChain": "Mainnet",
+          "amount": "100.0",
+          "toPerp": true,
+          "nonce": 1795215440760
+        },
+        "action": {
+          "type": "usdClassTransfer",
+          "amount": "100.0",
+          "toPerp": true,
+          "nonce": 1795215440760,
+          "signatureChainId": "0x66eee",
+          "hyperliquidChain": "Mainnet"
+        }
+      },
+      "testnet": {
+        "domainSeparator": "0xfeb1393ca4412a4ca577bd51d04f0a77033514c602f4d0a11490fb95f7428df6",
+        "structHash": "0xdd69e099b58d77d0fe9b23fb8924c8789f6e40b33c88dd94c85f2c393a9961e5",
+        "signingDigest": "0x0408d67ad40d0c76726a318f329be357ef20e70badb5226866d6dade6b21fb01",
+        "signature": {
+          "r": "0xcdb3e155e91ee3fdbcc025f9f2532bb63b61796510d8b31a68faccabca289b1b",
+          "s": "0x5f11a0041f40a5ce4ebe1204146392ef51a797c080fcddf250cfc7e3b16af061",
+          "v": 27
+        },
+        "r32": "0xcdb3e155e91ee3fdbcc025f9f2532bb63b61796510d8b31a68faccabca289b1b",
+        "s32": "0x5f11a0041f40a5ce4ebe1204146392ef51a797c080fcddf250cfc7e3b16af061",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "hyperliquidChain": "Testnet",
+        "signatureChainId": "0x66eee",
+        "signedMessage": {
+          "hyperliquidChain": "Testnet",
+          "amount": "100.0",
+          "toPerp": true,
+          "nonce": 1795215440760
+        },
+        "action": {
+          "type": "usdClassTransfer",
+          "amount": "100.0",
+          "toPerp": true,
+          "nonce": 1795215440760,
+          "signatureChainId": "0x66eee",
+          "hyperliquidChain": "Testnet"
+        }
+      }
+    },
+    {
+      "name": "usd_class_transfer_to_spot_subaccount",
+      "scheme": "userSigned",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "primaryType": "HyperliquidTransaction:UsdClassTransfer",
+      "eip712Types": [
+        {
+          "name": "hyperliquidChain",
+          "type": "string"
+        },
+        {
+          "name": "amount",
+          "type": "string"
+        },
+        {
+          "name": "toPerp",
+          "type": "bool"
+        },
+        {
+          "name": "nonce",
+          "type": "uint64"
+        }
+      ],
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "note": "With vault_address set the SDK appends ' subaccount:<addr>' to amount and posts vaultAddress null.",
+      "mainnet": {
+        "domainSeparator": "0xfeb1393ca4412a4ca577bd51d04f0a77033514c602f4d0a11490fb95f7428df6",
+        "structHash": "0x75a8f603ab11249f31d56cc8baf56bd7129cf6823c3f42524d6b7f1543251073",
+        "signingDigest": "0x7e5c7d019c338ce40cab0719959e7fac20478d92f1d2aea1ce4480f5c56dfe79",
+        "signature": {
+          "r": "0x8638946537aa684f2e3ea682d671fc880a3d7b5933f3d68468bdeeee8a5c665e",
+          "s": "0x46a66bfb90ee22121b8640363cda297aed118af8aa0108f65a6c484a006b4a41",
+          "v": 27
+        },
+        "r32": "0x8638946537aa684f2e3ea682d671fc880a3d7b5933f3d68468bdeeee8a5c665e",
+        "s32": "0x46a66bfb90ee22121b8640363cda297aed118af8aa0108f65a6c484a006b4a41",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "hyperliquidChain": "Mainnet",
+        "signatureChainId": "0x66eee",
+        "signedMessage": {
+          "hyperliquidChain": "Mainnet",
+          "amount": "25.5 subaccount:0x1719884eb866cb12b2287399b15f7db5e7d775ea",
+          "toPerp": false,
+          "nonce": 1795215440760
+        },
+        "action": {
+          "type": "usdClassTransfer",
+          "amount": "25.5 subaccount:0x1719884eb866cb12b2287399b15f7db5e7d775ea",
+          "toPerp": false,
+          "nonce": 1795215440760,
+          "signatureChainId": "0x66eee",
+          "hyperliquidChain": "Mainnet"
+        }
+      },
+      "testnet": {
+        "domainSeparator": "0xfeb1393ca4412a4ca577bd51d04f0a77033514c602f4d0a11490fb95f7428df6",
+        "structHash": "0x742f61656a8dd74cc029c17245c94d1ef797cd520824437121d04555ad74f199",
+        "signingDigest": "0xcafc9bd82336491655682348d21b9533a6ffb5388b0350ad94951edaf2277cc1",
+        "signature": {
+          "r": "0x1d7e41e17f02ae5894318ddb82de37f609fb6510948e15903c57e518baea9f1d",
+          "s": "0x5c15d418d9ba306a511c1cfde5bfad606d8bf0c7f5fc748de2bdf41e415a3831",
+          "v": 27
+        },
+        "r32": "0x1d7e41e17f02ae5894318ddb82de37f609fb6510948e15903c57e518baea9f1d",
+        "s32": "0x5c15d418d9ba306a511c1cfde5bfad606d8bf0c7f5fc748de2bdf41e415a3831",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "hyperliquidChain": "Testnet",
+        "signatureChainId": "0x66eee",
+        "signedMessage": {
+          "hyperliquidChain": "Testnet",
+          "amount": "25.5 subaccount:0x1719884eb866cb12b2287399b15f7db5e7d775ea",
+          "toPerp": false,
+          "nonce": 1795215440760
+        },
+        "action": {
+          "type": "usdClassTransfer",
+          "amount": "25.5 subaccount:0x1719884eb866cb12b2287399b15f7db5e7d775ea",
+          "toPerp": false,
+          "nonce": 1795215440760,
+          "signatureChainId": "0x66eee",
+          "hyperliquidChain": "Testnet"
+        }
+      }
+    },
+    {
+      "name": "usd_send_sdk_test",
+      "scheme": "userSigned",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "primaryType": "HyperliquidTransaction:UsdSend",
+      "eip712Types": [
+        {
+          "name": "hyperliquidChain",
+          "type": "string"
+        },
+        {
+          "name": "destination",
+          "type": "string"
+        },
+        {
+          "name": "amount",
+          "type": "string"
+        },
+        {
+          "name": "time",
+          "type": "uint64"
+        }
+      ],
+      "nonce": 1687816341423,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "note": "Reproduces python-sdk test_sign_usd_transfer_action (testnet).",
+      "mainnet": {
+        "domainSeparator": "0xfeb1393ca4412a4ca577bd51d04f0a77033514c602f4d0a11490fb95f7428df6",
+        "structHash": "0x642601f9557be0ad615f57f66a7b08abb34d5ddfcd667302d1e64c4ed5eadf7f",
+        "signingDigest": "0x943b1369bb51cea410b9fdd71b6fbf7baa14a5ba7476166b877bd56315732643",
+        "signature": {
+          "r": "0x9adbd066e8ae671f06b5d18e51fd2ec11b5443d64b13718028c7ff06905c71fb",
+          "s": "0x1eba4172075f8a8037481400ae86ed56c5e5f672e3db084528a8e3b2daeff976",
+          "v": 28
+        },
+        "r32": "0x9adbd066e8ae671f06b5d18e51fd2ec11b5443d64b13718028c7ff06905c71fb",
+        "s32": "0x1eba4172075f8a8037481400ae86ed56c5e5f672e3db084528a8e3b2daeff976",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "hyperliquidChain": "Mainnet",
+        "signatureChainId": "0x66eee",
+        "signedMessage": {
+          "hyperliquidChain": "Mainnet",
+          "destination": "0x5e9ee1089755c3435139848e47e6635505d5a13a",
+          "amount": "1",
+          "time": 1687816341423
+        },
+        "action": {
+          "destination": "0x5e9ee1089755c3435139848e47e6635505d5a13a",
+          "amount": "1",
+          "time": 1687816341423,
+          "type": "usdSend",
+          "signatureChainId": "0x66eee",
+          "hyperliquidChain": "Mainnet"
+        }
+      },
+      "testnet": {
+        "domainSeparator": "0xfeb1393ca4412a4ca577bd51d04f0a77033514c602f4d0a11490fb95f7428df6",
+        "structHash": "0xe81f1691f350bb9a59d2b40b3d16c9526a8f93407dd72bcb9ea95e291a5de6da",
+        "signingDigest": "0xcacf7585cc49ca60c6c5fb3001e226c0ca03c46252c893eea574c78907b7cebe",
+        "signature": {
+          "r": "0x637b37dd731507cdd24f46532ca8ba6eec616952c56218baeff04144e4a77073",
+          "s": "0x11a6a24900e6e314136d2592e2f8d502cd89b7c15b198e1bee043c9589f9fad7",
+          "v": 27
+        },
+        "r32": "0x637b37dd731507cdd24f46532ca8ba6eec616952c56218baeff04144e4a77073",
+        "s32": "0x11a6a24900e6e314136d2592e2f8d502cd89b7c15b198e1bee043c9589f9fad7",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "hyperliquidChain": "Testnet",
+        "signatureChainId": "0x66eee",
+        "signedMessage": {
+          "hyperliquidChain": "Testnet",
+          "destination": "0x5e9ee1089755c3435139848e47e6635505d5a13a",
+          "amount": "1",
+          "time": 1687816341423
+        },
+        "action": {
+          "destination": "0x5e9ee1089755c3435139848e47e6635505d5a13a",
+          "amount": "1",
+          "time": 1687816341423,
+          "type": "usdSend",
+          "signatureChainId": "0x66eee",
+          "hyperliquidChain": "Testnet"
+        }
+      }
+    },
+    {
+      "name": "withdraw3_sdk_test",
+      "scheme": "userSigned",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "primaryType": "HyperliquidTransaction:Withdraw",
+      "eip712Types": [
+        {
+          "name": "hyperliquidChain",
+          "type": "string"
+        },
+        {
+          "name": "destination",
+          "type": "string"
+        },
+        {
+          "name": "amount",
+          "type": "string"
+        },
+        {
+          "name": "time",
+          "type": "uint64"
+        }
+      ],
+      "nonce": 1687816341423,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "note": "Reproduces python-sdk test_sign_withdraw_from_bridge_action (testnet). Primary type is 'Withdraw', action type is 'withdraw3'.",
+      "mainnet": {
+        "domainSeparator": "0xfeb1393ca4412a4ca577bd51d04f0a77033514c602f4d0a11490fb95f7428df6",
+        "structHash": "0xfa1fb9e8f901119cf773e0e3431cc8671296305d3ba81f86c23123ba87e916a2",
+        "signingDigest": "0xa839ad8096ec1d2ea72ed4a323af626c1bf55525a211058a644506fc0daa5c86",
+        "signature": {
+          "r": "0xa155eccb6deecc343d5ce1d69ca20a6b8959cc3f21ffff6b82790e2e9f7fe888",
+          "s": "0x6e78708de0806beceab552e1a97378fa80090d902bfffa8b6ee6b35d713f58c4",
+          "v": 28
+        },
+        "r32": "0xa155eccb6deecc343d5ce1d69ca20a6b8959cc3f21ffff6b82790e2e9f7fe888",
+        "s32": "0x6e78708de0806beceab552e1a97378fa80090d902bfffa8b6ee6b35d713f58c4",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "hyperliquidChain": "Mainnet",
+        "signatureChainId": "0x66eee",
+        "signedMessage": {
+          "hyperliquidChain": "Mainnet",
+          "destination": "0x5e9ee1089755c3435139848e47e6635505d5a13a",
+          "amount": "1",
+          "time": 1687816341423
+        },
+        "action": {
+          "destination": "0x5e9ee1089755c3435139848e47e6635505d5a13a",
+          "amount": "1",
+          "time": 1687816341423,
+          "type": "withdraw3",
+          "signatureChainId": "0x66eee",
+          "hyperliquidChain": "Mainnet"
+        }
+      },
+      "testnet": {
+        "domainSeparator": "0xfeb1393ca4412a4ca577bd51d04f0a77033514c602f4d0a11490fb95f7428df6",
+        "structHash": "0xbb36a2adff957df448a8f3da0bcb708a2687fdc0644784bce37a1fd28e251a3c",
+        "signingDigest": "0x8080d06f566813165cec60d85300445133b3439e9c92e10b93ed510372608899",
+        "signature": {
+          "r": "0x8363524c799e90ce9bc41022f7c39b4e9bdba786e5f9c72b20e43e1462c37cf9",
+          "s": "0x58b1411a775938b83e29182e8ef74975f9054c8e97ebf5ec2dc8d51bfc893881",
+          "v": 28
+        },
+        "r32": "0x8363524c799e90ce9bc41022f7c39b4e9bdba786e5f9c72b20e43e1462c37cf9",
+        "s32": "0x58b1411a775938b83e29182e8ef74975f9054c8e97ebf5ec2dc8d51bfc893881",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "hyperliquidChain": "Testnet",
+        "signatureChainId": "0x66eee",
+        "signedMessage": {
+          "hyperliquidChain": "Testnet",
+          "destination": "0x5e9ee1089755c3435139848e47e6635505d5a13a",
+          "amount": "1",
+          "time": 1687816341423
+        },
+        "action": {
+          "destination": "0x5e9ee1089755c3435139848e47e6635505d5a13a",
+          "amount": "1",
+          "time": 1687816341423,
+          "type": "withdraw3",
+          "signatureChainId": "0x66eee",
+          "hyperliquidChain": "Testnet"
+        }
+      }
+    },
+    {
+      "name": "approve_agent_signature_chain_arbitrum",
+      "scheme": "userSigned",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "primaryType": "HyperliquidTransaction:ApproveAgent",
+      "eip712Types": [
+        {
+          "name": "hyperliquidChain",
+          "type": "string"
+        },
+        {
+          "name": "agentAddress",
+          "type": "address"
+        },
+        {
+          "name": "agentName",
+          "type": "string"
+        },
+        {
+          "name": "nonce",
+          "type": "uint64"
+        }
+      ],
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "note": "signatureChainId 0xa4b1 (42161) instead of the SDK's 0x66eee (421614): the EIP-712 domain chainId must be read from the action. Built with the SDK's user_signed_payload/sign_inner.",
+      "mainnet": {
+        "domainSeparator": "0x2f54e643b38c9c2b65cb731aaf11c54f01705ee0cdf45aea16e2ac0a5ce7531a",
+        "structHash": "0xffabae761a124bf91ef1c9b120e11f66731fb6e36cdcb8ef8b70b8b4b0d1c78a",
+        "signingDigest": "0xd4877c1eb2f1ba8252f1763e301f3d39cbaa66ca76e3ab537210a00746ddec53",
+        "signature": {
+          "r": "0xde1f9d4ac9571973b1331a39a9f19387b693cb1dbcfc35469136f480f47ec056",
+          "s": "0x3022fe30fbdff1218f99f1db7d8cd5172af025991a1910355deabf97658a204",
+          "v": 27
+        },
+        "r32": "0xde1f9d4ac9571973b1331a39a9f19387b693cb1dbcfc35469136f480f47ec056",
+        "s32": "0x03022fe30fbdff1218f99f1db7d8cd5172af025991a1910355deabf97658a204",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "hyperliquidChain": "Mainnet",
+        "signatureChainId": "0xa4b1",
+        "signedMessage": {
+          "hyperliquidChain": "Mainnet",
+          "agentAddress": "0xcd49bbac6e85fdeb167eb7ca41a945d2b8758f6f",
+          "agentName": "shadowbook",
+          "nonce": 1795215440760
+        },
+        "action": {
+          "type": "approveAgent",
+          "agentAddress": "0xcd49bbac6e85fdeb167eb7ca41a945d2b8758f6f",
+          "agentName": "shadowbook",
+          "nonce": 1795215440760,
+          "signatureChainId": "0xa4b1",
+          "hyperliquidChain": "Mainnet"
+        }
+      },
+      "testnet": {
+        "domainSeparator": "0x2f54e643b38c9c2b65cb731aaf11c54f01705ee0cdf45aea16e2ac0a5ce7531a",
+        "structHash": "0x5e6b17d82063aa3020f28b706d3bc3f5b6f397673cbcae7397cc71ee60fbd65b",
+        "signingDigest": "0x522c26eafc27042ab4a4731e1abf8d4cf0018f0bb71fc73dd0b7abc4fa37fd0a",
+        "signature": {
+          "r": "0x7b90bd33eda82f960fd21fcebe077e09cb84a2644e7f60037c69a99a3c0dc3ea",
+          "s": "0xcaa86fff99ac4a31ba6597cbcf136fbc20eb93d53f594d4c3a9f8b6501b7f25",
+          "v": 27
+        },
+        "r32": "0x7b90bd33eda82f960fd21fcebe077e09cb84a2644e7f60037c69a99a3c0dc3ea",
+        "s32": "0x0caa86fff99ac4a31ba6597cbcf136fbc20eb93d53f594d4c3a9f8b6501b7f25",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "hyperliquidChain": "Testnet",
+        "signatureChainId": "0xa4b1",
+        "signedMessage": {
+          "hyperliquidChain": "Testnet",
+          "agentAddress": "0xcd49bbac6e85fdeb167eb7ca41a945d2b8758f6f",
+          "agentName": "shadowbook",
+          "nonce": 1795215440760
+        },
+        "action": {
+          "type": "approveAgent",
+          "agentAddress": "0xcd49bbac6e85fdeb167eb7ca41a945d2b8758f6f",
+          "agentName": "shadowbook",
+          "nonce": 1795215440760,
+          "signatureChainId": "0xa4b1",
+          "hyperliquidChain": "Testnet"
+        }
+      }
+    }
+  ]
+}

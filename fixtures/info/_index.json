@@ -1,0 +1,722 @@
+[
+  {
+    "fixture": "meta",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215390281,
+    "trimmed": true,
+    "originalBodyBytes": 17743,
+    "note": "universe trimmed from 235 entries to original positions [0, 1, 2, 3, 33, 234]; marginTables complete"
+  },
+  {
+    "fixture": "metaAndAssetCtxs",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215416639,
+    "trimmed": true,
+    "originalBodyBytes": 72829,
+    "note": "universe and ctxs trimmed to the same original positions [0, 1, 2, 3, 33, 234] (arrays stay index-aligned)"
+  },
+  {
+    "fixture": "meta__dex_xyz",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215427688,
+    "trimmed": true,
+    "originalBodyBytes": 30962,
+    "note": "universe trimmed from 147 to positions [0, 3, 4, 17, 32, 117, 118] (one per distinct key set); marginTables trimmed to first 3"
+  },
+  {
+    "fixture": "metaAndAssetCtxs__dex_xyz",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215428282,
+    "trimmed": true,
+    "originalBodyBytes": 65720,
+    "note": "same positions [0, 3, 4, 17, 32, 117, 118] for universe and ctxs"
+  },
+  {
+    "fixture": "allMids",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215391516,
+    "trimmed": true,
+    "originalBodyBytes": 25590,
+    "note": "object trimmed from 1428 keys to a representative subset; original key order (byte-wise sorted) preserved"
+  },
+  {
+    "fixture": "allMids__dex_xyz",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215428948,
+    "trimmed": true,
+    "originalBodyBytes": 3010,
+    "note": "trimmed from 147 keys to first 5"
+  },
+  {
+    "fixture": "allMids__unknown_dex",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215686874,
+    "trimmed": false,
+    "originalBodyBytes": 4,
+    "note": "unknown dex name returns HTTP 200 with JSON null"
+  },
+  {
+    "fixture": "l2Book",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215392107,
+    "trimmed": false,
+    "originalBodyBytes": 1579,
+    "note": "complete: 20 levels per side"
+  },
+  {
+    "fixture": "l2Book__nSigFigs_5",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215419856,
+    "trimmed": false,
+    "originalBodyBytes": 1593,
+    "note": null
+  },
+  {
+    "fixture": "l2Book__nSigFigs_4",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215420440,
+    "trimmed": false,
+    "originalBodyBytes": 1663,
+    "note": null
+  },
+  {
+    "fixture": "l2Book__nSigFigs_3",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215421090,
+    "trimmed": false,
+    "originalBodyBytes": 1715,
+    "note": null
+  },
+  {
+    "fixture": "l2Book__nSigFigs_2",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215421670,
+    "trimmed": false,
+    "originalBodyBytes": 1730,
+    "note": null
+  },
+  {
+    "fixture": "l2Book__nSigFigs_null",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215422259,
+    "trimmed": false,
+    "originalBodyBytes": 1582,
+    "note": null
+  },
+  {
+    "fixture": "l2Book__nSigFigs_5_mantissa_2",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215423482,
+    "trimmed": false,
+    "originalBodyBytes": 1638,
+    "note": null
+  },
+  {
+    "fixture": "l2Book__nSigFigs_5_mantissa_5",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215424139,
+    "trimmed": false,
+    "originalBodyBytes": 1658,
+    "note": null
+  },
+  {
+    "fixture": "l2Book__spot_PURR",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215424731,
+    "trimmed": false,
+    "originalBodyBytes": 1559,
+    "note": null
+  },
+  {
+    "fixture": "l2Book__spot_at107",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215425324,
+    "trimmed": false,
+    "originalBodyBytes": 1447,
+    "note": null
+  },
+  {
+    "fixture": "l2Book__hip3_xyz",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215425914,
+    "trimmed": false,
+    "originalBodyBytes": 1534,
+    "note": null
+  },
+  {
+    "fixture": "l2Book__delisted_empty",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215766327,
+    "trimmed": false,
+    "originalBodyBytes": 54,
+    "note": "delisted perp: both sides empty"
+  },
+  {
+    "fixture": "candleSnapshot",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215426495,
+    "trimmed": false,
+    "originalBodyBytes": 840,
+    "note": null
+  },
+  {
+    "fixture": "candleSnapshot__hip3_xyz",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215774768,
+    "trimmed": false,
+    "originalBodyBytes": 431,
+    "note": null
+  },
+  {
+    "fixture": "candleSnapshot__spot_at107",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215775558,
+    "trimmed": false,
+    "originalBodyBytes": 417,
+    "note": null
+  },
+  {
+    "fixture": "candleSnapshot__no_endTime",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215675698,
+    "trimmed": false,
+    "originalBodyBytes": 417,
+    "note": null
+  },
+  {
+    "fixture": "fundingHistory",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215427095,
+    "trimmed": false,
+    "originalBodyBytes": 538,
+    "note": null
+  },
+  {
+    "fixture": "fundingHistory__hip3_xyz",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215773908,
+    "trimmed": false,
+    "originalBodyBytes": 291,
+    "note": null
+  },
+  {
+    "fixture": "fundingHistory__startTime_0",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215768681,
+    "trimmed": true,
+    "originalBodyBytes": 44817,
+    "note": "500 rows returned (page cap); trimmed to first 2 and last 1"
+  },
+  {
+    "fixture": "predictedFundings",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215419238,
+    "trimmed": true,
+    "originalBodyBytes": 64442,
+    "note": "trimmed from 235 coins to positions [0, 1, 6] (last one shows a null venue)"
+  },
+  {
+    "fixture": "spotMeta",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215392690,
+    "trimmed": true,
+    "originalBodyBytes": 143531,
+    "note": "universe trimmed from 354 to pair indexes 0,1,72,107; tokens trimmed from 519 to token indexes 0,1,2,150 plus one with deployerLabel"
+  },
+  {
+    "fixture": "spotMetaAndAssetCtxs",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215417404,
+    "trimmed": true,
+    "originalBodyBytes": 366911,
+    "note": "meta trimmed as in spotMeta; ctxs trimmed from 1193 to coins PURR/USDC,@1,@71,@72,@107 and the first '#' outcome ctx (original relative order kept). NOTE ctxs are NOT index-aligned with universe"
+  },
+  {
+    "fixture": "perpDexs",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215390928,
+    "trimmed": true,
+    "originalBodyBytes": 22645,
+    "note": "trimmed from 11 entries to original positions 0 (null), 1 (xyz), 2 (flx), 6 (abcd, empty dex); every inner list trimmed to 2 entries"
+  },
+  {
+    "fixture": "exchangeStatus",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215418650,
+    "trimmed": false,
+    "originalBodyBytes": 45,
+    "note": null
+  },
+  {
+    "fixture": "clearinghouseState",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215441690,
+    "trimmed": true,
+    "originalBodyBytes": 65654,
+    "note": "assetPositions trimmed from 177 to first 3"
+  },
+  {
+    "fixture": "clearinghouseState__empty",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215596151,
+    "trimmed": false,
+    "originalBodyBytes": 309,
+    "note": null
+  },
+  {
+    "fixture": "clearinghouseState__dex_xyz_empty",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215606500,
+    "trimmed": false,
+    "originalBodyBytes": 309,
+    "note": null
+  },
+  {
+    "fixture": "spotClearinghouseState",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215837462,
+    "trimmed": true,
+    "originalBodyBytes": 1037,
+    "note": "balances trimmed from 11 to first 4; tokenToAvailableAfterMaintenance complete"
+  },
+  {
+    "fixture": "spotClearinghouseState__empty",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215596756,
+    "trimmed": false,
+    "originalBodyBytes": 15,
+    "note": null
+  },
+  {
+    "fixture": "openOrders",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215462631,
+    "trimmed": true,
+    "originalBodyBytes": 358884,
+    "note": "trimmed from 2876 to first 3"
+  },
+  {
+    "fixture": "openOrders__empty",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215597354,
+    "trimmed": false,
+    "originalBodyBytes": 2,
+    "note": null
+  },
+  {
+    "fixture": "openOrders__dex_xyz_empty",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215607100,
+    "trimmed": false,
+    "originalBodyBytes": 2,
+    "note": null
+  },
+  {
+    "fixture": "frontendOpenOrders",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215463387,
+    "trimmed": true,
+    "originalBodyBytes": 28470,
+    "note": "trimmed from 100 to first 3"
+  },
+  {
+    "fixture": "frontendOpenOrders__empty",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215597962,
+    "trimmed": false,
+    "originalBodyBytes": 2,
+    "note": null
+  },
+  {
+    "fixture": "userFills",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215730097,
+    "trimmed": true,
+    "originalBodyBytes": 124064,
+    "note": "trimmed from 387 to original positions [0, 3, 16, 20, 84, 171, 339]: spot sell/buy, dust conversion, liquidation fill, perp open/close"
+  },
+  {
+    "fixture": "userFills__hlp_vault",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215503940,
+    "trimmed": true,
+    "originalBodyBytes": 646575,
+    "note": "2000 rows (cap) trimmed to first 2 plus one 'Net Child Vaults' row"
+  },
+  {
+    "fixture": "userFills__empty",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215598566,
+    "trimmed": false,
+    "originalBodyBytes": 2,
+    "note": null
+  },
+  {
+    "fixture": "userFillsByTime",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215483503,
+    "trimmed": true,
+    "originalBodyBytes": 38751,
+    "note": "trimmed from 120 to first 3 (oldest first)"
+  },
+  {
+    "fixture": "userFillsByTime__aggregateByTime",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215829023,
+    "trimmed": true,
+    "originalBodyBytes": 152135,
+    "note": "trimmed from 457 to positions [0, 5]; second row shows the optional cloid key"
+  },
+  {
+    "fixture": "userFillsByTime__startTime_0_cap",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215806724,
+    "trimmed": true,
+    "originalBodyBytes": 646180,
+    "note": "2000 rows (cap); trimmed to first and last"
+  },
+  {
+    "fixture": "userFillsByTime__empty",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215599151,
+    "trimmed": false,
+    "originalBodyBytes": 2,
+    "note": null
+  },
+  {
+    "fixture": "orderStatus",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215804299,
+    "trimmed": false,
+    "originalBodyBytes": 403,
+    "note": "by oid"
+  },
+  {
+    "fixture": "orderStatus__cloid",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215803382,
+    "trimmed": false,
+    "originalBodyBytes": 403,
+    "note": "by cloid; identical response to the oid lookup"
+  },
+  {
+    "fixture": "orderStatus__canceled",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215566885,
+    "trimmed": false,
+    "originalBodyBytes": 377,
+    "note": null
+  },
+  {
+    "fixture": "orderStatus__unknownOid",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215568071,
+    "trimmed": false,
+    "originalBodyBytes": 23,
+    "note": null
+  },
+  {
+    "fixture": "orderStatus__unknownCloid",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215568703,
+    "trimmed": false,
+    "originalBodyBytes": 23,
+    "note": null
+  },
+  {
+    "fixture": "orderStatus__empty",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215599744,
+    "trimmed": false,
+    "originalBodyBytes": 23,
+    "note": null
+  },
+  {
+    "fixture": "historicalOrders",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215729229,
+    "trimmed": true,
+    "originalBodyBytes": 286946,
+    "note": "trimmed from 838 to original positions [0, 1, 16, 22, 297, 781, 784, 787, 788, 789, 811]: one per status/order-type variety incl. trigger, children, rejected"
+  },
+  {
+    "fixture": "historicalOrders__cloid",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215741391,
+    "trimmed": true,
+    "originalBodyBytes": 723410,
+    "note": "2000 rows (cap) trimmed to positions [898, 899], showing cloid set"
+  },
+  {
+    "fixture": "historicalOrders__empty",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215600329,
+    "trimmed": false,
+    "originalBodyBytes": 2,
+    "note": null
+  },
+  {
+    "fixture": "userFunding",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215468302,
+    "trimmed": true,
+    "originalBodyBytes": 77623,
+    "note": "trimmed from 354 to first 3"
+  },
+  {
+    "fixture": "userFunding__startTime_0_cap",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215823740,
+    "trimmed": true,
+    "originalBodyBytes": 110819,
+    "note": "500 rows (cap); first and last kept"
+  },
+  {
+    "fixture": "userFunding__empty",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215600913,
+    "trimmed": false,
+    "originalBodyBytes": 2,
+    "note": null
+  },
+  {
+    "fixture": "userFees",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215463978,
+    "trimmed": true,
+    "originalBodyBytes": 3254,
+    "note": "dailyUserVlm trimmed from 15 to first 3"
+  },
+  {
+    "fixture": "userFees__empty",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215601545,
+    "trimmed": true,
+    "originalBodyBytes": 2873,
+    "note": "dailyUserVlm trimmed to first 3"
+  },
+  {
+    "fixture": "userRateLimit",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215745532,
+    "trimmed": false,
+    "originalBodyBytes": 85,
+    "note": null
+  },
+  {
+    "fixture": "userRateLimit__empty",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215602160,
+    "trimmed": false,
+    "originalBodyBytes": 76,
+    "note": null
+  },
+  {
+    "fixture": "portfolio",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215465204,
+    "trimmed": true,
+    "originalBodyBytes": 30941,
+    "note": "each accountValueHistory/pnlHistory trimmed to first 3 points; all 8 periods kept"
+  },
+  {
+    "fixture": "portfolio__empty",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215602765,
+    "trimmed": true,
+    "originalBodyBytes": 4391,
+    "note": "histories trimmed to first 3 points (11 per period originally)"
+  },
+  {
+    "fixture": "extraAgents",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215743934,
+    "trimmed": false,
+    "originalBodyBytes": 102,
+    "note": null
+  },
+  {
+    "fixture": "extraAgents__empty",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215603389,
+    "trimmed": false,
+    "originalBodyBytes": 2,
+    "note": null
+  },
+  {
+    "fixture": "userRole",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215744731,
+    "trimmed": false,
+    "originalBodyBytes": 15,
+    "note": null
+  },
+  {
+    "fixture": "userRole__vault",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215393942,
+    "trimmed": false,
+    "originalBodyBytes": 16,
+    "note": null
+  },
+  {
+    "fixture": "userRole__empty",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215604070,
+    "trimmed": false,
+    "originalBodyBytes": 18,
+    "note": null
+  },
+  {
+    "fixture": "maxBuilderFee",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215467699,
+    "trimmed": false,
+    "originalBodyBytes": 1,
+    "note": null
+  },
+  {
+    "fixture": "maxBuilderFee__empty",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215604675,
+    "trimmed": false,
+    "originalBodyBytes": 1,
+    "note": null
+  },
+  {
+    "fixture": "referral",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215742332,
+    "trimmed": false,
+    "originalBodyBytes": 407,
+    "note": null
+  },
+  {
+    "fixture": "referral__vault",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215466470,
+    "trimmed": false,
+    "originalBodyBytes": 316,
+    "note": null
+  },
+  {
+    "fixture": "referral__empty",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215605275,
+    "trimmed": false,
+    "originalBodyBytes": 212,
+    "note": null
+  },
+  {
+    "fixture": "subAccounts",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215583103,
+    "trimmed": false,
+    "originalBodyBytes": 4,
+    "note": "user with no sub-accounts returns JSON null (no populated example captured)"
+  },
+  {
+    "fixture": "subAccounts__empty",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795215605895,
+    "trimmed": false,
+    "originalBodyBytes": 4,
+    "note": null
+  },
+  {
+    "fixture": "allPerpMetas",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795216335866,
+    "trimmed": true,
+    "originalBodyBytes": 89302,
+    "note": "array of 11 meta objects, one per perpDexs position (0 = first dex); each universe trimmed to first 2, marginTables to first 1; collateralToken kept"
+  },
+  {
+    "fixture": "userRole__agent",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795216358780,
+    "trimmed": false,
+    "originalBodyBytes": 77,
+    "note": "agent (API wallet) address; data.user is the master, lowercased"
+  }
+]

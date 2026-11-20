@@ -1,0 +1,422 @@
+{
+  "exchangeStatus": {
+    "method": "POST",
+    "path": "/info",
+    "requestHeaders": {
+      "Content-Type": "application/json",
+      "User-Agent": "info-research/1.0",
+      "Accept": "*/*"
+    },
+    "status": 200,
+    "responseHeaders": [
+      [
+        "Content-Type",
+        "application/json"
+      ],
+      [
+        "Content-Length",
+        "45"
+      ],
+      [
+        "Connection",
+        "close"
+      ],
+      [
+        "Server",
+        "nginx/1.22.1"
+      ],
+      [
+        "access-control-expose-headers",
+        "*"
+      ],
+      [
+        "access-control-allow-origin",
+        "*"
+      ],
+      [
+        "vary",
+        "origin"
+      ],
+      [
+        "vary",
+        "access-control-request-method"
+      ],
+      [
+        "vary",
+        "access-control-request-headers"
+      ],
+      [
+        "X-Cache",
+        "Miss from cloudfront"
+      ]
+    ]
+  },
+  "bad_unknown_type": {
+    "method": "POST",
+    "path": "/info",
+    "requestHeaders": {
+      "Content-Type": "application/json",
+      "User-Agent": "info-research/1.0",
+      "Accept": "*/*"
+    },
+    "status": 422,
+    "responseHeaders": [
+      [
+        "Content-Type",
+        "text/plain; charset=utf-8"
+      ],
+      [
+        "Content-Length",
+        "56"
+      ],
+      [
+        "Connection",
+        "close"
+      ],
+      [
+        "Server",
+        "nginx/1.22.1"
+      ],
+      [
+        "access-control-expose-headers",
+        "*"
+      ],
+      [
+        "access-control-allow-origin",
+        "*"
+      ],
+      [
+        "vary",
+        "origin"
+      ],
+      [
+        "vary",
+        "access-control-request-method"
+      ],
+      [
+        "vary",
+        "access-control-request-headers"
+      ],
+      [
+        "X-Cache",
+        "Error from cloudfront"
+      ]
+    ]
+  },
+  "bad_l2_unknown_coin": {
+    "method": "POST",
+    "path": "/info",
+    "requestHeaders": {
+      "Content-Type": "application/json",
+      "User-Agent": "info-research/1.0",
+      "Accept": "*/*"
+    },
+    "status": 500,
+    "responseHeaders": [
+      [
+        "Content-Type",
+        "application/json"
+      ],
+      [
+        "Content-Length",
+        "4"
+      ],
+      [
+        "Connection",
+        "close"
+      ],
+      [
+        "Server",
+        "nginx/1.30.3"
+      ],
+      [
+        "access-control-expose-headers",
+        "*"
+      ],
+      [
+        "access-control-allow-origin",
+        "*"
+      ],
+      [
+        "vary",
+        "origin"
+      ],
+      [
+        "vary",
+        "access-control-request-method"
+      ],
+      [
+        "vary",
+        "access-control-request-headers"
+      ],
+      [
+        "X-Cache",
+        "Error from cloudfront"
+      ]
+    ]
+  },
+  "bad_get": {
+    "method": "GET",
+    "path": "/info",
+    "requestHeaders": {
+      "Content-Type": "application/json",
+      "User-Agent": "info-research/1.0",
+      "Accept": "*/*"
+    },
+    "status": 405,
+    "responseHeaders": [
+      [
+        "Content-Length",
+        "0"
+      ],
+      [
+        "Connection",
+        "close"
+      ],
+      [
+        "Server",
+        "nginx/1.30.3"
+      ],
+      [
+        "allow",
+        "POST"
+      ],
+      [
+        "access-control-allow-origin",
+        "*"
+      ],
+      [
+        "vary",
+        "origin"
+      ],
+      [
+        "vary",
+        "access-control-request-method"
+      ],
+      [
+        "vary",
+        "access-control-request-headers"
+      ],
+      [
+        "access-control-expose-headers",
+        "*"
+      ],
+      [
+        "X-Cache",
+        "Error from cloudfront"
+      ]
+    ]
+  },
+  "bad_path": {
+    "method": "POST",
+    "path": "/nope",
+    "requestHeaders": {
+      "Content-Type": "application/json",
+      "User-Agent": "info-research/1.0",
+      "Accept": "*/*"
+    },
+    "status": 404,
+    "responseHeaders": [
+      [
+        "Content-Length",
+        "0"
+      ],
+      [
+        "Connection",
+        "close"
+      ],
+      [
+        "Server",
+        "nginx/1.30.3"
+      ],
+      [
+        "access-control-expose-headers",
+        "*"
+      ],
+      [
+        "access-control-allow-origin",
+        "*"
+      ],
+      [
+        "vary",
+        "origin"
+      ],
+      [
+        "vary",
+        "access-control-request-method"
+      ],
+      [
+        "vary",
+        "access-control-request-headers"
+      ],
+      [
+        "X-Cache",
+        "Error from cloudfront"
+      ]
+    ]
+  },
+  "options_preflight": {
+    "method": "OPTIONS",
+    "path": "/info",
+    "requestHeaders": {
+      "User-Agent": "info-research/1.0",
+      "Accept": "*/*",
+      "Origin": "https://example.com",
+      "Access-Control-Request-Method": "POST",
+      "Access-Control-Request-Headers": "content-type"
+    },
+    "status": 200,
+    "responseHeaders": [
+      [
+        "Content-Length",
+        "0"
+      ],
+      [
+        "Connection",
+        "close"
+      ],
+      [
+        "Server",
+        "nginx/1.22.1"
+      ],
+      [
+        "allow",
+        "POST"
+      ],
+      [
+        "access-control-allow-origin",
+        "*"
+      ],
+      [
+        "vary",
+        "origin"
+      ],
+      [
+        "vary",
+        "access-control-request-method"
+      ],
+      [
+        "vary",
+        "access-control-request-headers"
+      ],
+      [
+        "access-control-allow-methods",
+        "*"
+      ],
+      [
+        "access-control-allow-headers",
+        "*"
+      ],
+      [
+        "X-Cache",
+        "Miss from cloudfront"
+      ]
+    ]
+  },
+  "ok_with_origin": {
+    "method": "POST",
+    "path": "/info",
+    "requestHeaders": {
+      "Content-Type": "application/json",
+      "User-Agent": "info-research/1.0",
+      "Accept": "*/*",
+      "Origin": "https://example.com"
+    },
+    "status": 200,
+    "responseHeaders": [
+      [
+        "Content-Type",
+        "application/json"
+      ],
+      [
+        "Content-Length",
+        "45"
+      ],
+      [
+        "Connection",
+        "close"
+      ],
+      [
+        "Server",
+        "nginx/1.22.1"
+      ],
+      [
+        "access-control-expose-headers",
+        "*"
+      ],
+      [
+        "access-control-allow-origin",
+        "*"
+      ],
+      [
+        "vary",
+        "origin"
+      ],
+      [
+        "vary",
+        "access-control-request-method"
+      ],
+      [
+        "vary",
+        "access-control-request-headers"
+      ],
+      [
+        "X-Cache",
+        "Miss from cloudfront"
+      ]
+    ]
+  },
+  "ok_gzip": {
+    "method": "POST",
+    "path": "/info",
+    "requestHeaders": {
+      "Content-Type": "application/json",
+      "User-Agent": "info-research/1.0",
+      "Accept": "*/*",
+      "Accept-Encoding": "gzip, br"
+    },
+    "status": 200,
+    "responseHeaders": [
+      [
+        "Content-Type",
+        "application/json"
+      ],
+      [
+        "Content-Length",
+        "17743"
+      ],
+      [
+        "Connection",
+        "close"
+      ],
+      [
+        "Server",
+        "nginx/1.22.1"
+      ],
+      [
+        "access-control-expose-headers",
+        "*"
+      ],
+      [
+        "access-control-allow-origin",
+        "*"
+      ],
+      [
+        "vary",
+        "origin"
+      ],
+      [
+        "vary",
+        "access-control-request-method"
+      ],
+      [
+        "vary",
+        "access-control-request-headers"
+      ],
+      [
+        "X-Cache",
+        "Miss from cloudfront"
+      ]
+    ]
+  }
+}

@@ -1,0 +1,1912 @@
+{
+  "meta": {
+    "generator": "fixtures/signing/generate.py",
+    "sdk": "hyperliquid-python-sdk",
+    "sdkCommit": "2fdb18f9517675ea03695a0962bd19eece9c83f0",
+    "keys": {
+      "user": {
+        "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+        "address": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "source": "python-sdk tests/signing_test.py"
+      },
+      "agent": {
+        "privateKey": "0xe908f86dbb4d55ac876378565aafeabc187f6690f046459397b17d9b9a19688e",
+        "address": "0xcD49bbAc6E85fdEB167EB7cA41A945d2b8758F6F",
+        "source": "rust-sdk src/signature/create_signature.rs tests"
+      }
+    },
+    "l1Domain": {
+      "chainId": 1337,
+      "name": "Exchange",
+      "verifyingContract": "0x0000000000000000000000000000000000000000",
+      "version": "1"
+    },
+    "l1Types": {
+      "Agent": [
+        {
+          "name": "source",
+          "type": "string"
+        },
+        {
+          "name": "connectionId",
+          "type": "bytes32"
+        }
+      ],
+      "EIP712Domain": [
+        {
+          "name": "name",
+          "type": "string"
+        },
+        {
+          "name": "version",
+          "type": "string"
+        },
+        {
+          "name": "chainId",
+          "type": "uint256"
+        },
+        {
+          "name": "verifyingContract",
+          "type": "address"
+        }
+      ]
+    },
+    "userSignedDomainTemplate": {
+      "name": "HyperliquidSignTransaction",
+      "version": "1",
+      "chainId": "int(action.signatureChainId, 16)",
+      "verifyingContract": "0x0000000000000000000000000000000000000000"
+    }
+  },
+  "vectors": [
+    {
+      "name": "order_gtc_sdk_test",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "order",
+        "orders": [
+          {
+            "a": 1,
+            "b": true,
+            "p": "100",
+            "s": "100",
+            "r": false,
+            "t": {
+              "limit": {
+                "tif": "Gtc"
+              }
+            }
+          }
+        ],
+        "grouping": "na"
+      },
+      "nonce": 0,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "actionMsgpack": "0x83a474797065a56f72646572a66f72646572739186a16101a162c3a170a3313030a173a3313030a172c2a17481a56c696d697481a3746966a3477463a867726f7570696e67a26e61",
+      "hashPreimage": "0x83a474797065a56f72646572a66f72646572739186a16101a162c3a170a3313030a173a3313030a172c2a17481a56c696d697481a3746966a3477463a867726f7570696e67a26e61000000000000000000",
+      "actionHash": "0x884f2c32bb6dbdd65f6033e32fb28c0cb6f5b345db0f6471fd3366d85c9252c1",
+      "note": "Reproduces python-sdk test_l1_action_signing_order_matches",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x56a652ccec8b12829fce3495c42fc8428b58e3ad04d124c8f46d1955a4da1fbc",
+        "signingDigest": "0xa5cfed1f2d7948de30aecacc7fea3c5e05c1e759020e96239847879b906f801e",
+        "signature": {
+          "r": "0xd65369825a9df5d80099e513cce430311d7d26ddf477f5b3a33d2806b100d78e",
+          "s": "0x2b54116ff64054968aa237c20ca9ff68000f977c93289157748a3162b6ea940e",
+          "v": 28
+        },
+        "r32": "0xd65369825a9df5d80099e513cce430311d7d26ddf477f5b3a33d2806b100d78e",
+        "s32": "0x2b54116ff64054968aa237c20ca9ff68000f977c93289157748a3162b6ea940e",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0xd0eb023fe47eea33b30ddfee82a932d7089b31c36d8e52fd0b8284f9d90bd08c",
+        "signingDigest": "0x606be2d25f68768f876dc04a2c3c86ceafd2d6a3c3cbb963454462d6734ebfa6",
+        "signature": {
+          "r": "0x82b2ba28e76b3d761093aaded1b1cdad4960b3af30212b343fb2e6cdfa4e3d54",
+          "s": "0x6b53878fc99d26047f4d7e8c90eb98955a109f44209163f52d8dc4278cbbd9f5",
+          "v": 27
+        },
+        "r32": "0x82b2ba28e76b3d761093aaded1b1cdad4960b3af30212b343fb2e6cdfa4e3d54",
+        "s32": "0x6b53878fc99d26047f4d7e8c90eb98955a109f44209163f52d8dc4278cbbd9f5",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "order_gtc_with_cloid_sdk_test",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "order",
+        "orders": [
+          {
+            "a": 1,
+            "b": true,
+            "p": "100",
+            "s": "100",
+            "r": false,
+            "t": {
+              "limit": {
+                "tif": "Gtc"
+              }
+            },
+            "c": "0x00000000000000000000000000000001"
+          }
+        ],
+        "grouping": "na"
+      },
+      "nonce": 0,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "actionMsgpack": "0x83a474797065a56f72646572a66f72646572739187a16101a162c3a170a3313030a173a3313030a172c2a17481a56c696d697481a3746966a3477463a163d92230783030303030303030303030303030303030303030303030303030303030303031a867726f7570696e67a26e61",
+      "hashPreimage": "0x83a474797065a56f72646572a66f72646572739187a16101a162c3a170a3313030a173a3313030a172c2a17481a56c696d697481a3746966a3477463a163d92230783030303030303030303030303030303030303030303030303030303030303031a867726f7570696e67a26e61000000000000000000",
+      "actionHash": "0x0ba500cedd8f4ba6ded620a0b1cd04f124d9ba745e2e2893fcc763bcc1444af5",
+      "note": "Reproduces python-sdk test_l1_action_signing_order_with_cloid_matches. mainnet r has a leading zero nibble: the wire r is 63 hex digits.",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x54bba731728703dc3c467405572ee1fccce2835d2c27c23ac402ca0ae98e3a01",
+        "signingDigest": "0x54a60f6e5107c3ebbd5600ce51c5c208b66c4acdaddf159d34f380f4985f4a3f",
+        "signature": {
+          "r": "0x41ae18e8239a56cacbc5dad94d45d0b747e5da11ad564077fcac71277a946e3",
+          "s": "0x3c61f667e747404fe7eea8f90ab0e76cc12ce60270438b2058324681a00116da",
+          "v": 27
+        },
+        "r32": "0x041ae18e8239a56cacbc5dad94d45d0b747e5da11ad564077fcac71277a946e3",
+        "s32": "0x3c61f667e747404fe7eea8f90ab0e76cc12ce60270438b2058324681a00116da",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x63c7f4323482629cc64ec4856e24329eb3d8e13e786f63588a5788bd1b50ef73",
+        "signingDigest": "0x40529778f312dd898fe2e3b86a6f8ad38db2e4fb6e2d8012349b6021407c5328",
+        "signature": {
+          "r": "0xeba0664bed2676fc4e5a743bf89e5c7501aa6d870bdb9446e122c9466c5cd16d",
+          "s": "0x7f3e74825c9114bc59086f1eebea2928c190fdfbfde144827cb02b85bbe90988",
+          "v": 28
+        },
+        "r32": "0xeba0664bed2676fc4e5a743bf89e5c7501aa6d870bdb9446e122c9466c5cd16d",
+        "s32": "0x7f3e74825c9114bc59086f1eebea2928c190fdfbfde144827cb02b85bbe90988",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "order_trigger_sl_market_sdk_test",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "order",
+        "orders": [
+          {
+            "a": 1,
+            "b": true,
+            "p": "100",
+            "s": "100",
+            "r": false,
+            "t": {
+              "trigger": {
+                "isMarket": true,
+                "triggerPx": "103",
+                "tpsl": "sl"
+              }
+            }
+          }
+        ],
+        "grouping": "na"
+      },
+      "nonce": 0,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "actionMsgpack": "0x83a474797065a56f72646572a66f72646572739186a16101a162c3a170a3313030a173a3313030a172c2a17481a77472696767657283a869734d61726b6574c3a9747269676765725078a3313033a47470736ca2736ca867726f7570696e67a26e61",
+      "hashPreimage": "0x83a474797065a56f72646572a66f72646572739186a16101a162c3a170a3313030a173a3313030a172c2a17481a77472696767657283a869734d61726b6574c3a9747269676765725078a3313033a47470736ca2736ca867726f7570696e67a26e61000000000000000000",
+      "actionHash": "0x430a86fb9876e901920d931f5bb20c9d011f6389bd179f39a73c09e6219adcad",
+      "note": "Reproduces python-sdk test_l1_action_signing_tpsl_order_matches",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0xb8e6b772aeca9d171f8cb226392c2a99f91c1f00a51ee31375d373c49189a4dd",
+        "signingDigest": "0x012ce9a26d8326e9de0e2e76709c076b94cec6b137031928ec7334c8f3c4028f",
+        "signature": {
+          "r": "0x98343f2b5ae8e26bb2587daad3863bc70d8792b09af1841b6fdd530a2065a3f9",
+          "s": "0x6b5bb6bb0633b710aa22b721dd9dee6d083646a5f8e581a20b545be6c1feb405",
+          "v": 27
+        },
+        "r32": "0x98343f2b5ae8e26bb2587daad3863bc70d8792b09af1841b6fdd530a2065a3f9",
+        "s32": "0x6b5bb6bb0633b710aa22b721dd9dee6d083646a5f8e581a20b545be6c1feb405",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0xe9fb7182d896cd2a4a9be6e6805689e8c2e088be8591cfcf5e7730fddf60a84b",
+        "signingDigest": "0x28f89042e8188e26f18fb164d9c705db8dcfd6a7e74e793d4917a318dd45f799",
+        "signature": {
+          "r": "0x971c554d917c44e0e1b6cc45d8f9404f32172a9d3b3566262347d0302896a2e4",
+          "s": "0x206257b104788f80450f8e786c329daa589aa0b32ba96948201ae556d5637eac",
+          "v": 28
+        },
+        "r32": "0x971c554d917c44e0e1b6cc45d8f9404f32172a9d3b3566262347d0302896a2e4",
+        "s32": "0x206257b104788f80450f8e786c329daa589aa0b32ba96948201ae556d5637eac",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "dummy_with_vault_sdk_test",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "dummy",
+        "num": 100000000000
+      },
+      "nonce": 0,
+      "vaultAddress": "0x1719884eb866cb12b2287399b15f7db5e7d775ea",
+      "expiresAfter": null,
+      "actionMsgpack": "0x82a474797065a564756d6d79a36e756dcf000000174876e800",
+      "hashPreimage": "0x82a474797065a564756d6d79a36e756dcf000000174876e8000000000000000000011719884eb866cb12b2287399b15f7db5e7d775ea",
+      "actionHash": "0xde9e09a7a3da45cc694096d4bfdcd89bc1b892d05497c5ecc1f56c335945184c",
+      "note": "Reproduces python-sdk test_l1_action_signing_matches_with_vault",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x00a823bddd6d1f3310e67bee6174c3968f33c595e3f42dad9d83d978b2a5dd06",
+        "signingDigest": "0xfc2d745b97fc2d89fbca951d3665f56f14e8b2fa19d21dbd137ab115fcd5b4f1",
+        "signature": {
+          "r": "0x3c548db75e479f8012acf3000ca3a6b05606bc2ec0c29c50c515066a326239",
+          "s": "0x4d402be7396ce74fbba3795769cda45aec00dc3125a984f2a9f23177b190da2c",
+          "v": 28
+        },
+        "r32": "0x003c548db75e479f8012acf3000ca3a6b05606bc2ec0c29c50c515066a326239",
+        "s32": "0x4d402be7396ce74fbba3795769cda45aec00dc3125a984f2a9f23177b190da2c",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x0b3fe238994e17f950351b4d9a302bee836a788585796b628d5ff61dc0094fff",
+        "signingDigest": "0xae91fb8ce73153ef15612f60dea044c325a342b9a8b0cbd0df8d3c8c66bef395",
+        "signature": {
+          "r": "0xe281d2fb5c6e25ca01601f878e4d69c965bb598b88fac58e475dd1f5e56c362b",
+          "s": "0x7ddad27e9a238d045c035bc606349d075d5c5cd00a6cd1da23ab5c39d4ef0f60",
+          "v": 27
+        },
+        "r32": "0xe281d2fb5c6e25ca01601f878e4d69c965bb598b88fac58e475dd1f5e56c362b",
+        "s32": "0x7ddad27e9a238d045c035bc606349d075d5c5cd00a6cd1da23ab5c39d4ef0f60",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "schedule_cancel_unset_sdk_test",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "scheduleCancel"
+      },
+      "nonce": 0,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "actionMsgpack": "0x81a474797065ae7363686564756c6543616e63656c",
+      "hashPreimage": "0x81a474797065ae7363686564756c6543616e63656c000000000000000000",
+      "actionHash": "0xa2887a3147b6542306b61d311a056fd1753913d63cc904f30cba61712a98f4ae",
+      "note": "Reproduces python-sdk test_schedule_cancel_action (no time)",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x017e2787cdfdce7b0fcd7f75015e2e804810d01a6394c6042654e43296f061b7",
+        "signingDigest": "0xb2501a589d58456ff3fcb01a4b5e82f70745856837c35dc88c9dc8eb0262cd4f",
+        "signature": {
+          "r": "0x6cdfb286702f5917e76cd9b3b8bf678fcc49aec194c02a73e6d4f16891195df9",
+          "s": "0x6557ac307fa05d25b8d61f21fb8a938e703b3d9bf575f6717ba21ec61261b2a0",
+          "v": 27
+        },
+        "r32": "0x6cdfb286702f5917e76cd9b3b8bf678fcc49aec194c02a73e6d4f16891195df9",
+        "s32": "0x6557ac307fa05d25b8d61f21fb8a938e703b3d9bf575f6717ba21ec61261b2a0",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x67a364bf703a1f720f239f8009f7d71c247c82095c2d2bc4ce203fd22a659001",
+        "signingDigest": "0x7ed5032a58c1a14bffb06942a63f6ea3cbc688352cb7cf0b76c26ec80c6a16ee",
+        "signature": {
+          "r": "0xc75bb195c3f6a4e06b7d395acc20bbb224f6d23ccff7c6a26d327304e6efaeed",
+          "s": "0x342f8ede109a29f2c0723bd5efb9e9100e3bbb493f8fb5164ee3d385908233df",
+          "v": 28
+        },
+        "r32": "0xc75bb195c3f6a4e06b7d395acc20bbb224f6d23ccff7c6a26d327304e6efaeed",
+        "s32": "0x342f8ede109a29f2c0723bd5efb9e9100e3bbb493f8fb5164ee3d385908233df",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "schedule_cancel_time_sdk_test",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "scheduleCancel",
+        "time": 123456789
+      },
+      "nonce": 0,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "actionMsgpack": "0x82a474797065ae7363686564756c6543616e63656ca474696d65ce075bcd15",
+      "hashPreimage": "0x82a474797065ae7363686564756c6543616e63656ca474696d65ce075bcd15000000000000000000",
+      "actionHash": "0x4be18e445114437c5d1d9dd35a09f5601a3cc34ed4ac94a0281251b9bd8f6832",
+      "note": "Reproduces python-sdk test_schedule_cancel_action (with time)",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x110bda42e406d289b8248d87b2a973792ca4cae948bcc0f5531e4c31cec27297",
+        "signingDigest": "0x9393b4b91056b0153438d4e16380db88f41a0e56d8d9e508084748b19e475598",
+        "signature": {
+          "r": "0x609cb20c737945d070716dcc696ba030e9976fcf5edad87afa7d877493109d55",
+          "s": "0x16c685d63b5c7a04512d73f183b3d7a00da5406ff1f8aad33f8ae2163bab758b",
+          "v": 28
+        },
+        "r32": "0x609cb20c737945d070716dcc696ba030e9976fcf5edad87afa7d877493109d55",
+        "s32": "0x16c685d63b5c7a04512d73f183b3d7a00da5406ff1f8aad33f8ae2163bab758b",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x1c93868c4c2bc5edb7b99b679b7ca7c2f569b2948d939009bd7793d9681fccbe",
+        "signingDigest": "0x40daefeaa4ffca7e11aa99be35f1afc0a15ec5137f3240f778284d8bd6d42639",
+        "signature": {
+          "r": "0x4e4f2dbd4107c69783e251b7e1057d9f2b9d11cee213441ccfa2be63516dc5bc",
+          "s": "0x706c656b23428c8ba356d68db207e11139ede1670481a9e01ae2dfcdb0e1a678",
+          "v": 27
+        },
+        "r32": "0x4e4f2dbd4107c69783e251b7e1057d9f2b9d11cee213441ccfa2be63516dc5bc",
+        "s32": "0x706c656b23428c8ba356d68db207e11139ede1670481a9e01ae2dfcdb0e1a678",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "order_ioc_market_style",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "order",
+        "orders": [
+          {
+            "a": 0,
+            "b": true,
+            "p": "62083",
+            "s": "0.001",
+            "r": false,
+            "t": {
+              "limit": {
+                "tif": "Ioc"
+              }
+            }
+          }
+        ],
+        "grouping": "na"
+      },
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "actionMsgpack": "0x83a474797065a56f72646572a66f72646572739186a16100a162c3a170a53632303833a173a5302e303031a172c2a17481a56c696d697481a3746966a3496f63a867726f7570696e67a26e61",
+      "hashPreimage": "0x83a474797065a56f72646572a66f72646572739186a16100a162c3a170a53632303833a173a5302e303031a172c2a17481a56c696d697481a3746966a3496f63a867726f7570696e67a26e61000001a1fb2dbb7800",
+      "actionHash": "0x593267179a2be207649d845972198a8d3478b1347ce36fbb87efd0564836ebb9",
+      "note": "What market_open() sends: an aggressive Ioc limit. limit_px 62083.0 -> wire '62083'.",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0xb5b1ff83eb5d89cae295c80423ef34e4d739c72ee0f615033606b81d8e34e020",
+        "signingDigest": "0x8e2e425a53f787460a9251769262f465a9454fc7260940307ed467510fc4884c",
+        "signature": {
+          "r": "0xecba048e786fd0e7372f99dc2dc958f164a3cd20a10cffd44e9be7d8cd79394d",
+          "s": "0x3ed8a4da95730844776251d7298e229536b117b61c6cda605b11670958041b04",
+          "v": 27
+        },
+        "r32": "0xecba048e786fd0e7372f99dc2dc958f164a3cd20a10cffd44e9be7d8cd79394d",
+        "s32": "0x3ed8a4da95730844776251d7298e229536b117b61c6cda605b11670958041b04",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0xf40cce2caf74308ea52aac2074f2f663dff664eee8967030add157ec40d9f1fb",
+        "signingDigest": "0x04e2254d8974df76bbfc6bc8a6500932308c99719bd646ce9b4d3d501f246165",
+        "signature": {
+          "r": "0x47f8cc425b09f97b6b14b9b2acfa174823d3e510bf8b4df65ecced7ddf359c16",
+          "s": "0xbe1c67eea9f72c30ca1e157fe621404aade2710634d5bb8ff2af3dad9e94002",
+          "v": 27
+        },
+        "r32": "0x47f8cc425b09f97b6b14b9b2acfa174823d3e510bf8b4df65ecced7ddf359c16",
+        "s32": "0x0be1c67eea9f72c30ca1e157fe621404aade2710634d5bb8ff2af3dad9e94002",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "order_alo_sell_reduce_only",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "order",
+        "orders": [
+          {
+            "a": 4,
+            "b": false,
+            "p": "1670.1",
+            "s": "0.0147",
+            "r": true,
+            "t": {
+              "limit": {
+                "tif": "Alo"
+              }
+            }
+          }
+        ],
+        "grouping": "na"
+      },
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "actionMsgpack": "0x83a474797065a56f72646572a66f72646572739186a16104a162c2a170a6313637302e31a173a6302e30313437a172c3a17481a56c696d697481a3746966a3416c6fa867726f7570696e67a26e61",
+      "hashPreimage": "0x83a474797065a56f72646572a66f72646572739186a16104a162c2a170a6313637302e31a173a6302e30313437a172c3a17481a56c696d697481a3746966a3416c6fa867726f7570696e67a26e61000001a1fb2dbb7800",
+      "actionHash": "0x0eeebf64a6db90b863c16d79f7b3ba1cd98f07e67cc5cf237e145b7bfa316e79",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x5f60b22b5a1c0bdb94677dd544cf51b2ef96cc1669d35e2b352612714a21e499",
+        "signingDigest": "0x4c9ee6b22dda57afdaf36702da8f5cd08cf9ce9c16616c42b6f70cc918f2dc1d",
+        "signature": {
+          "r": "0xeb47ff32176a2595b53f1f899218b6a5ab8c028dd02420e33a86c6b712261e65",
+          "s": "0x38e05062625af18d5eb3fca7da5e4d756da06c47719f34b05a387ef3bc6e5ad9",
+          "v": 27
+        },
+        "r32": "0xeb47ff32176a2595b53f1f899218b6a5ab8c028dd02420e33a86c6b712261e65",
+        "s32": "0x38e05062625af18d5eb3fca7da5e4d756da06c47719f34b05a387ef3bc6e5ad9",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x72f3a6679e7179c576b388d228ca11125924eb494398ee2b4b18e6be57fa8695",
+        "signingDigest": "0x43665cef5bcdd2f1e46d396ccf866d3ce8bc115bed418dbdf35541ace3f18f85",
+        "signature": {
+          "r": "0x90eaa6d621b119015c8c7295ee50a4e30c542da8beceed1fdde2308ff4ed410",
+          "s": "0x41cf0ac7ff4444d341182ff510b0d649d85cbe867565d872270f2a2f10febee5",
+          "v": 27
+        },
+        "r32": "0x090eaa6d621b119015c8c7295ee50a4e30c542da8beceed1fdde2308ff4ed410",
+        "s32": "0x41cf0ac7ff4444d341182ff510b0d649d85cbe867565d872270f2a2f10febee5",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "order_gtc_with_cloid",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "order",
+        "orders": [
+          {
+            "a": 0,
+            "b": true,
+            "p": "50000",
+            "s": "0.001",
+            "r": false,
+            "t": {
+              "limit": {
+                "tif": "Gtc"
+              }
+            },
+            "c": "0x1234567890abcdef1234567890abcdef"
+          }
+        ],
+        "grouping": "na"
+      },
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "actionMsgpack": "0x83a474797065a56f72646572a66f72646572739187a16100a162c3a170a53530303030a173a5302e303031a172c2a17481a56c696d697481a3746966a3477463a163d92230783132333435363738393061626364656631323334353637383930616263646566a867726f7570696e67a26e61",
+      "hashPreimage": "0x83a474797065a56f72646572a66f72646572739187a16100a162c3a170a53530303030a173a5302e303031a172c2a17481a56c696d697481a3746966a3477463a163d92230783132333435363738393061626364656631323334353637383930616263646566a867726f7570696e67a26e61000001a1fb2dbb7800",
+      "actionHash": "0x823c8f5bc4e2670638e579a04a3c2555ae89f4da58a4f7e7ce7b4879a38da8ff",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0xbba662f8cd0a75be62e138bcafab190f2f1ce377e501d50c6cbd56d03e57308a",
+        "signingDigest": "0x1ae5742ecbc35ef65a5d033a63367d3af15510eb678fb1ddb137afed94ba679c",
+        "signature": {
+          "r": "0x5103325c72eb131cbbe7df875bf3ce867e04e6d2e14f070548d58a683c9389ca",
+          "s": "0x82df4f153ca340d35b81ca64e2b280f0ef72d22251a2f196b09f17f44bb6ca4",
+          "v": 27
+        },
+        "r32": "0x5103325c72eb131cbbe7df875bf3ce867e04e6d2e14f070548d58a683c9389ca",
+        "s32": "0x082df4f153ca340d35b81ca64e2b280f0ef72d22251a2f196b09f17f44bb6ca4",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0xa59888ffce8d04fd60692747209fbd292ce79f84f78bec6c3505f09e10e4ccda",
+        "signingDigest": "0x5b6e09a7d5e8a09f7dcc8002ede4ec7dd94c1fca71ea14bfa5b903352507cc56",
+        "signature": {
+          "r": "0xc15cab04f994d834ad9d67e2ecc7967a70a25b025e64595a3f78b6dba1c66d5c",
+          "s": "0x2b10c767ed0f25f99d53e6044a62f56c9c89c41be0413fafe300ceb9b0e8e3bd",
+          "v": 28
+        },
+        "r32": "0xc15cab04f994d834ad9d67e2ecc7967a70a25b025e64595a3f78b6dba1c66d5c",
+        "s32": "0x2b10c767ed0f25f99d53e6044a62f56c9c89c41be0413fafe300ceb9b0e8e3bd",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "order_with_builder",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "order",
+        "orders": [
+          {
+            "a": 0,
+            "b": true,
+            "p": "50000",
+            "s": "0.001",
+            "r": false,
+            "t": {
+              "limit": {
+                "tif": "Gtc"
+              }
+            }
+          }
+        ],
+        "grouping": "na",
+        "builder": {
+          "b": "0x8c967e73e7b15087c42a10d344cff4c96d877f1d",
+          "f": 10
+        }
+      },
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "actionMsgpack": "0x84a474797065a56f72646572a66f72646572739186a16100a162c3a170a53530303030a173a5302e303031a172c2a17481a56c696d697481a3746966a3477463a867726f7570696e67a26e61a76275696c64657282a162d92a307838633936376537336537623135303837633432613130643334346366663463393664383737663164a1660a",
+      "hashPreimage": "0x84a474797065a56f72646572a66f72646572739186a16100a162c3a170a53530303030a173a5302e303031a172c2a17481a56c696d697481a3746966a3477463a867726f7570696e67a26e61a76275696c64657282a162d92a307838633936376537336537623135303837633432613130643334346366663463393664383737663164a1660a000001a1fb2dbb7800",
+      "actionHash": "0xf7a7e72ac3beb86ce7cc747ea455dc38511a93d13d25d9e9017aaf080e317761",
+      "note": "builder.f = 10 means 1 bp. SDK lowercases builder.b before signing.",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x7ab561f809025fe1b78dec34e73063ffd5090f921ef3dcb4a089ad920da160ad",
+        "signingDigest": "0x6ebd61fe360302c1efa9123a5c86242140d1c7f5f0e041f26ebd8efbdf08fa17",
+        "signature": {
+          "r": "0x5e297c432e51c3844b05767585bb224d14f4ce99a5fcbd3f19a3e3fb24ea6ef6",
+          "s": "0x636cfb5e01a4e4422dcad40cbf3a734a8491433437deb185fdca3a6f61c8c1f2",
+          "v": 28
+        },
+        "r32": "0x5e297c432e51c3844b05767585bb224d14f4ce99a5fcbd3f19a3e3fb24ea6ef6",
+        "s32": "0x636cfb5e01a4e4422dcad40cbf3a734a8491433437deb185fdca3a6f61c8c1f2",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x8264288e0f66023bcd3bca989822cbec71b7aa9bf9c7c15746417a483e2f4836",
+        "signingDigest": "0x93ed236ce0853fb66859468368f915bf539424d1f070c69be896e6956dd44f0f",
+        "signature": {
+          "r": "0xccdd09cecb41b4cec6a98a4e8df733ce0644e30d28bfb34c5f6848e49c86fac9",
+          "s": "0x17b73442523f7cb49149c60beddac84b452251f8f023c8d437393e3fda3eb4bc",
+          "v": 28
+        },
+        "r32": "0xccdd09cecb41b4cec6a98a4e8df733ce0644e30d28bfb34c5f6848e49c86fac9",
+        "s32": "0x17b73442523f7cb49149c60beddac84b452251f8f023c8d437393e3fda3eb4bc",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "order_with_builder_and_cloid",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "order",
+        "orders": [
+          {
+            "a": 0,
+            "b": true,
+            "p": "50000",
+            "s": "0.001",
+            "r": false,
+            "t": {
+              "limit": {
+                "tif": "Gtc"
+              }
+            },
+            "c": "0x1234567890abcdef1234567890abcdef"
+          }
+        ],
+        "grouping": "na",
+        "builder": {
+          "b": "0x8c967e73e7b15087c42a10d344cff4c96d877f1d",
+          "f": 10
+        }
+      },
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "actionMsgpack": "0x84a474797065a56f72646572a66f72646572739187a16100a162c3a170a53530303030a173a5302e303031a172c2a17481a56c696d697481a3746966a3477463a163d92230783132333435363738393061626364656631323334353637383930616263646566a867726f7570696e67a26e61a76275696c64657282a162d92a307838633936376537336537623135303837633432613130643334346366663463393664383737663164a1660a",
+      "hashPreimage": "0x84a474797065a56f72646572a66f72646572739187a16100a162c3a170a53530303030a173a5302e303031a172c2a17481a56c696d697481a3746966a3477463a163d92230783132333435363738393061626364656631323334353637383930616263646566a867726f7570696e67a26e61a76275696c64657282a162d92a307838633936376537336537623135303837633432613130643334346366663463393664383737663164a1660a000001a1fb2dbb7800",
+      "actionHash": "0xe4c681ab39847de18457d4e439fe0ef96517ea19ca96dd4a0e0f02984ae12af5",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x948b41252889fa3231e4204554e67bbc78a277637cbb368165246d27cfa57ed5",
+        "signingDigest": "0xf0ae819e7d0f1d7a432bef86807a4d02e9b6ceb5cf55128916a96c229de40d66",
+        "signature": {
+          "r": "0xfbf3b051f28702bcfbfbef9ad6bb11b5c593242cccafd0e49456820ededc2ad2",
+          "s": "0x5afeb65ddf673116f0727aacf72bb00e6e99e10bbefe42ca64a1f859fd1c4859",
+          "v": 27
+        },
+        "r32": "0xfbf3b051f28702bcfbfbef9ad6bb11b5c593242cccafd0e49456820ededc2ad2",
+        "s32": "0x5afeb65ddf673116f0727aacf72bb00e6e99e10bbefe42ca64a1f859fd1c4859",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0xb32c58e96afc9f1b1a487fd3a6b1a5508837cc8e5671008382ead05ed4879272",
+        "signingDigest": "0x1b64c35d506a8ae66a7e81df3243e7f8e23c1af1a479f4f542f8f1079da084dc",
+        "signature": {
+          "r": "0x303cdffbf42012abd656a38fe9a1e6e5269bd5cec21d700a2c241567494c6737",
+          "s": "0x17177af0a859fe6b54c23fcde8b03d31c72b88cf86388043f75513c0f068713",
+          "v": 28
+        },
+        "r32": "0x303cdffbf42012abd656a38fe9a1e6e5269bd5cec21d700a2c241567494c6737",
+        "s32": "0x017177af0a859fe6b54c23fcde8b03d31c72b88cf86388043f75513c0f068713",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "order_signed_by_agent",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0xe908f86dbb4d55ac876378565aafeabc187f6690f046459397b17d9b9a19688e",
+      "signerAddress": "0xcD49bbAc6E85fdEB167EB7cA41A945d2b8758F6F",
+      "action": {
+        "type": "order",
+        "orders": [
+          {
+            "a": 0,
+            "b": true,
+            "p": "50000",
+            "s": "0.001",
+            "r": false,
+            "t": {
+              "limit": {
+                "tif": "Gtc"
+              }
+            }
+          }
+        ],
+        "grouping": "na"
+      },
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "actionMsgpack": "0x83a474797065a56f72646572a66f72646572739186a16100a162c3a170a53530303030a173a5302e303031a172c2a17481a56c696d697481a3746966a3477463a867726f7570696e67a26e61",
+      "hashPreimage": "0x83a474797065a56f72646572a66f72646572739186a16100a162c3a170a53530303030a173a5302e303031a172c2a17481a56c696d697481a3746966a3477463a867726f7570696e67a26e61000001a1fb2dbb7800",
+      "actionHash": "0x74b8ac89adbc12e381e14edee2f7af19f7243e1e6c536226d37a6d5eec0a9684",
+      "note": "Signed by an API (agent) wallet. Recovered address is the AGENT; the server must map it to its master account.",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x2846328ee5b9b4cd6e51e0268fc626a116c802c171a483a16ad6e018b935471b",
+        "signingDigest": "0x294ac8b9794e516770fcc0c7f2fe7c4585fa07d39c9fdeb42f7afd632a6178e7",
+        "signature": {
+          "r": "0x878f7228f8e047575ee4e711f8d314bb1f7551f4d32e50244939da92fc659a29",
+          "s": "0xa06237565f062e106274582c3a0e9f75bfd6fb20f9878bc2ab36badc352fb98",
+          "v": 28
+        },
+        "r32": "0x878f7228f8e047575ee4e711f8d314bb1f7551f4d32e50244939da92fc659a29",
+        "s32": "0x0a06237565f062e106274582c3a0e9f75bfd6fb20f9878bc2ab36badc352fb98",
+        "v": 28,
+        "recoveredAddress": "0xcD49bbAc6E85fdEB167EB7cA41A945d2b8758F6F",
+        "recoveredAddressLower": "0xcd49bbac6e85fdeb167eb7ca41a945d2b8758f6f",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0xd02f1dec6650b8ad3de73ebfae0a5d437d774bf85ccf1d3f27f51afed86da354",
+        "signingDigest": "0x6894181d0aebbd4e40677f936dd5dd002763973b70d951aa460af1d09664458e",
+        "signature": {
+          "r": "0x18001a9888bdc397c452f873f7ad9029f9db26dd75e1de8ec834df4fe1928bbd",
+          "s": "0x2461268a7c22876148b1d2f21942d0155595a36476bd3d244b74eb491389321b",
+          "v": 28
+        },
+        "r32": "0x18001a9888bdc397c452f873f7ad9029f9db26dd75e1de8ec834df4fe1928bbd",
+        "s32": "0x2461268a7c22876148b1d2f21942d0155595a36476bd3d244b74eb491389321b",
+        "v": 28,
+        "recoveredAddress": "0xcD49bbAc6E85fdEB167EB7cA41A945d2b8758F6F",
+        "recoveredAddressLower": "0xcd49bbac6e85fdeb167eb7ca41a945d2b8758f6f",
+        "source": "b"
+      }
+    },
+    {
+      "name": "order_with_vault_address",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "order",
+        "orders": [
+          {
+            "a": 0,
+            "b": true,
+            "p": "50000",
+            "s": "0.001",
+            "r": false,
+            "t": {
+              "limit": {
+                "tif": "Gtc"
+              }
+            }
+          }
+        ],
+        "grouping": "na"
+      },
+      "nonce": 1795215440760,
+      "vaultAddress": "0x1719884eb866cb12b2287399b15f7db5e7d775ea",
+      "expiresAfter": null,
+      "actionMsgpack": "0x83a474797065a56f72646572a66f72646572739186a16100a162c3a170a53530303030a173a5302e303031a172c2a17481a56c696d697481a3746966a3477463a867726f7570696e67a26e61",
+      "hashPreimage": "0x83a474797065a56f72646572a66f72646572739186a16100a162c3a170a53530303030a173a5302e303031a172c2a17481a56c696d697481a3746966a3477463a867726f7570696e67a26e61000001a1fb2dbb78011719884eb866cb12b2287399b15f7db5e7d775ea",
+      "actionHash": "0x2f1efa974000a85909d196526f2a4b0699c2f2ca5771834db086071213bbc100",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x96445a3df9d00b2c278cf661675284af653c34e9efcbd340c2464471adb92dfc",
+        "signingDigest": "0x15ae62d44d9be27b1bdf715ee6c59463db1b9ea2ffdd420b3e58cdae4344c585",
+        "signature": {
+          "r": "0x2239303cf28084d2f650f9a4a2b5d02f817061883dd96b06cbb52a70819d9c6",
+          "s": "0x55c39d9b1e9087836094cba07b442cf666046a045f9a20044ccbec7096ab0e8e",
+          "v": 28
+        },
+        "r32": "0x02239303cf28084d2f650f9a4a2b5d02f817061883dd96b06cbb52a70819d9c6",
+        "s32": "0x55c39d9b1e9087836094cba07b442cf666046a045f9a20044ccbec7096ab0e8e",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x85ee50e5c38b23da0739e634492e08cedbca8d78b901f692987913b24433b80f",
+        "signingDigest": "0x4bccd4fa0fca092d68c76e8bbd0df8e78e6476c1a60a6f506035dd880560e556",
+        "signature": {
+          "r": "0x68b46d852956e97c2dee69408931680abe77598cdc76edc3e9bef49532ea0594",
+          "s": "0x1abfc140377135361ce4359a14b412d6bfe77278e551b377896b03ae81b45ea7",
+          "v": 28
+        },
+        "r32": "0x68b46d852956e97c2dee69408931680abe77598cdc76edc3e9bef49532ea0594",
+        "s32": "0x1abfc140377135361ce4359a14b412d6bfe77278e551b377896b03ae81b45ea7",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "order_with_expires_after",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "order",
+        "orders": [
+          {
+            "a": 0,
+            "b": true,
+            "p": "50000",
+            "s": "0.001",
+            "r": false,
+            "t": {
+              "limit": {
+                "tif": "Gtc"
+              }
+            }
+          }
+        ],
+        "grouping": "na"
+      },
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": 1795215500760,
+      "actionMsgpack": "0x83a474797065a56f72646572a66f72646572739186a16100a162c3a170a53530303030a173a5302e303031a172c2a17481a56c696d697481a3746966a3477463a867726f7570696e67a26e61",
+      "hashPreimage": "0x83a474797065a56f72646572a66f72646572739186a16100a162c3a170a53530303030a173a5302e303031a172c2a17481a56c696d697481a3746966a3477463a867726f7570696e67a26e61000001a1fb2dbb780000000001a1fb2ea5d8",
+      "actionHash": "0xd8c0332922c37583169c66d0453d1764f052eedef857fa78f540283862511089",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x2ccbcf3f24192f31926b5ed2765eff2ecc681ef107c4145fa8fb80519393d786",
+        "signingDigest": "0x55643cbea87bf6a7d7e170386e5b2298d58b0cd77c5c00e7791aea4334445807",
+        "signature": {
+          "r": "0x34ceb3713fc7ff926b95bd5f6645cc779f1b1810959f2b065b71c45d5b1016e0",
+          "s": "0x158aa74dd06806143e3e493bcead6a230aace5049d4849d4621153d806413424",
+          "v": 28
+        },
+        "r32": "0x34ceb3713fc7ff926b95bd5f6645cc779f1b1810959f2b065b71c45d5b1016e0",
+        "s32": "0x158aa74dd06806143e3e493bcead6a230aace5049d4849d4621153d806413424",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x14c2fb8fd19cbc45426e6356b3c3f24cb62f7557748ba3bfb6ec7d7f93e97d7b",
+        "signingDigest": "0x2593c275576a9620308defc4af18fe8469e5cff73b5a91476c5b2a613491ff56",
+        "signature": {
+          "r": "0x962ed6be06bde6107c233d88bc3bddef74d490ba3a5514b135bd4b12df4aaa00",
+          "s": "0x5279f77806117f73db62f8181499272df125f906f55989e9ee1296ca82b7479e",
+          "v": 27
+        },
+        "r32": "0x962ed6be06bde6107c233d88bc3bddef74d490ba3a5514b135bd4b12df4aaa00",
+        "s32": "0x5279f77806117f73db62f8181499272df125f906f55989e9ee1296ca82b7479e",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "order_with_vault_and_expires_after",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "order",
+        "orders": [
+          {
+            "a": 0,
+            "b": true,
+            "p": "50000",
+            "s": "0.001",
+            "r": false,
+            "t": {
+              "limit": {
+                "tif": "Gtc"
+              }
+            }
+          }
+        ],
+        "grouping": "na"
+      },
+      "nonce": 1795215440760,
+      "vaultAddress": "0x1719884eb866cb12b2287399b15f7db5e7d775ea",
+      "expiresAfter": 1795215500760,
+      "actionMsgpack": "0x83a474797065a56f72646572a66f72646572739186a16100a162c3a170a53530303030a173a5302e303031a172c2a17481a56c696d697481a3746966a3477463a867726f7570696e67a26e61",
+      "hashPreimage": "0x83a474797065a56f72646572a66f72646572739186a16100a162c3a170a53530303030a173a5302e303031a172c2a17481a56c696d697481a3746966a3477463a867726f7570696e67a26e61000001a1fb2dbb78011719884eb866cb12b2287399b15f7db5e7d775ea00000001a1fb2ea5d8",
+      "actionHash": "0x79bec4f88bcecb3abfff00a96e72aaebecc05b72e899552d890c23e1e211f7be",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x9af3e5881af960befeb0095991375b9cc2e87cef0d6c5d02090004d5819c24ab",
+        "signingDigest": "0xd9e5a3008d240a1dd80d8509c1bd709c87021180ba02dde5e5fc73c691d33380",
+        "signature": {
+          "r": "0x29528c677c5e44a4e63c3b1c47b56386dab0fbc156bd9ec9734288160d4e3a89",
+          "s": "0x208954b7346b5214a7fa3e868915b2731ec0c8ac3c7e606d29e9b59b51df29b8",
+          "v": 28
+        },
+        "r32": "0x29528c677c5e44a4e63c3b1c47b56386dab0fbc156bd9ec9734288160d4e3a89",
+        "s32": "0x208954b7346b5214a7fa3e868915b2731ec0c8ac3c7e606d29e9b59b51df29b8",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x14785b3f5b5ef7384fde6657acce428e06c898cead863613b3f7e46e8ff1b5a5",
+        "signingDigest": "0x16977117457a790ef798e56c9793e97b671914705a30b7fcb49da330fec168a5",
+        "signature": {
+          "r": "0x41dd015f28134cd4a8a702fac70ffa7531dc99a09f4ef146af0831286ba2804d",
+          "s": "0x7ac7b2efa88e71196d5ba4598283dc3b7f90e05deb80a24b3ac30d93c50e940f",
+          "v": 27
+        },
+        "r32": "0x41dd015f28134cd4a8a702fac70ffa7531dc99a09f4ef146af0831286ba2804d",
+        "s32": "0x7ac7b2efa88e71196d5ba4598283dc3b7f90e05deb80a24b3ac30d93c50e940f",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "order_bulk_normal_tpsl",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "order",
+        "orders": [
+          {
+            "a": 0,
+            "b": true,
+            "p": "50000",
+            "s": "0.001",
+            "r": false,
+            "t": {
+              "limit": {
+                "tif": "Gtc"
+              }
+            }
+          },
+          {
+            "a": 0,
+            "b": false,
+            "p": "55000",
+            "s": "0.001",
+            "r": true,
+            "t": {
+              "trigger": {
+                "isMarket": true,
+                "triggerPx": "55000",
+                "tpsl": "tp"
+              }
+            }
+          },
+          {
+            "a": 0,
+            "b": false,
+            "p": "45000",
+            "s": "0.001",
+            "r": true,
+            "t": {
+              "trigger": {
+                "isMarket": true,
+                "triggerPx": "45000",
+                "tpsl": "sl"
+              }
+            }
+          }
+        ],
+        "grouping": "normalTpsl"
+      },
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "actionMsgpack": "0x83a474797065a56f72646572a66f72646572739386a16100a162c3a170a53530303030a173a5302e303031a172c2a17481a56c696d697481a3746966a347746386a16100a162c2a170a53535303030a173a5302e303031a172c3a17481a77472696767657283a869734d61726b6574c3a9747269676765725078a53535303030a47470736ca2747086a16100a162c2a170a53435303030a173a5302e303031a172c3a17481a77472696767657283a869734d61726b6574c3a9747269676765725078a53435303030a47470736ca2736ca867726f7570696e67aa6e6f726d616c5470736c",
+      "hashPreimage": "0x83a474797065a56f72646572a66f72646572739386a16100a162c3a170a53530303030a173a5302e303031a172c2a17481a56c696d697481a3746966a347746386a16100a162c2a170a53535303030a173a5302e303031a172c3a17481a77472696767657283a869734d61726b6574c3a9747269676765725078a53535303030a47470736ca2747086a16100a162c2a170a53435303030a173a5302e303031a172c3a17481a77472696767657283a869734d61726b6574c3a9747269676765725078a53435303030a47470736ca2736ca867726f7570696e67aa6e6f726d616c5470736c000001a1fb2dbb7800",
+      "actionHash": "0x3720bfd8d36424d9176b95d2304d2de50a9248cb09a2d7fc508880d9175ce454",
+      "note": "Parent + TP + SL bracket, as in python-sdk examples/basic_tpsl.py. Trigger key order on the wire is isMarket, triggerPx, tpsl.",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x3432b7075792a19b9b39f4e9f2d17d77ca2e0e94d58452670292eb78d5b24933",
+        "signingDigest": "0xc642ed42e1cb0ad8ac39583645ac4d2865abe5273287636d3580aa083e8c8dc0",
+        "signature": {
+          "r": "0x9cdfe85f507aa3f222e434996d568e487d5d5e75e2cf039119203db6de2fe4b8",
+          "s": "0xc71deea4947bedb3cde1629616f7965b80df3593c1fb853febeefc395b22672",
+          "v": 27
+        },
+        "r32": "0x9cdfe85f507aa3f222e434996d568e487d5d5e75e2cf039119203db6de2fe4b8",
+        "s32": "0x0c71deea4947bedb3cde1629616f7965b80df3593c1fb853febeefc395b22672",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0xcc92b3a8ce9c845d26b7d25572ad247461d0abe9e75768296e50345e2a782d09",
+        "signingDigest": "0xd4c5b4cf6c4dad18fdeb62b861748168ab580125795876a92668310404b413af",
+        "signature": {
+          "r": "0xf6a477f634ce3c66f5c26aa8651d7c6e13a1a8eca922dbd95f142bc4e821f30e",
+          "s": "0x1e6302e9046ce0edb9cc0077487ea6ed962e76317de50954287496be24f24b25",
+          "v": 28
+        },
+        "r32": "0xf6a477f634ce3c66f5c26aa8651d7c6e13a1a8eca922dbd95f142bc4e821f30e",
+        "s32": "0x1e6302e9046ce0edb9cc0077487ea6ed962e76317de50954287496be24f24b25",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "order_position_tpsl",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "order",
+        "orders": [
+          {
+            "a": 0,
+            "b": false,
+            "p": "45000",
+            "s": "0",
+            "r": true,
+            "t": {
+              "trigger": {
+                "isMarket": false,
+                "triggerPx": "45000.5",
+                "tpsl": "sl"
+              }
+            }
+          }
+        ],
+        "grouping": "positionTpsl"
+      },
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "actionMsgpack": "0x83a474797065a56f72646572a66f72646572739186a16100a162c2a170a53435303030a173a130a172c3a17481a77472696767657283a869734d61726b6574c2a9747269676765725078a734353030302e35a47470736ca2736ca867726f7570696e67ac706f736974696f6e5470736c",
+      "hashPreimage": "0x83a474797065a56f72646572a66f72646572739186a16100a162c2a170a53435303030a173a130a172c3a17481a77472696767657283a869734d61726b6574c2a9747269676765725078a734353030302e35a47470736ca2736ca867726f7570696e67ac706f736974696f6e5470736c000001a1fb2dbb7800",
+      "actionHash": "0x51ea5d0f9fe47fbf2915f874294762c3a7032285063aa4863cd4dbb7deb11147",
+      "note": "Position TP/SL: size 0 -> wire '0'.",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x628eef5e2d569592a0c6679a0ed99ee9c99d696cf0df1b868c4c7fd73c440ae3",
+        "signingDigest": "0x364a47859a707add92ffbcdfbac5812a3a5b17209454a4502248050a1f06e1c7",
+        "signature": {
+          "r": "0x8735842b09c2395e528ce863ee768bbef645f87bcadbf9410e381f22763d8764",
+          "s": "0xc000f1903319f32d31e62a52215f5b79ecc5b4eacae6bac3ba1fb92b28b0e4b",
+          "v": 28
+        },
+        "r32": "0x8735842b09c2395e528ce863ee768bbef645f87bcadbf9410e381f22763d8764",
+        "s32": "0x0c000f1903319f32d31e62a52215f5b79ecc5b4eacae6bac3ba1fb92b28b0e4b",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x584fcb072ab0e0e5d34aafeb4d39c8040fe684826875ed5bb29db456dd00f0e5",
+        "signingDigest": "0x34c4c653a8e08fa449ed29b1dffa73bbf89d5d14d68b86f278357da4b2bc1c73",
+        "signature": {
+          "r": "0xed5d2f943d8efbdf09361b8605c7eae4d1e02a501fb5edbc3dda8569ff85c3aa",
+          "s": "0x789004cf9d38117866b5a5b56c1525baa519a8ad44b2ac78fc70746c9260829b",
+          "v": 27
+        },
+        "r32": "0xed5d2f943d8efbdf09361b8605c7eae4d1e02a501fb5edbc3dda8569ff85c3aa",
+        "s32": "0x789004cf9d38117866b5a5b56c1525baa519a8ad44b2ac78fc70746c9260829b",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "cancel",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "cancel",
+        "cancels": [
+          {
+            "a": 0,
+            "o": 612015280901
+          }
+        ]
+      },
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "actionMsgpack": "0x82a474797065a663616e63656ca763616e63656c739182a16100a16fcf0000008e7ef41305",
+      "hashPreimage": "0x82a474797065a663616e63656ca763616e63656c739182a16100a16fcf0000008e7ef41305000001a1fb2dbb7800",
+      "actionHash": "0x0eece246dd49428e069c57598942902ef989398b4677bae45dddd3931236507e",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x8020d4043284aa4b495e29c12816f94901d06a84c0df07f3565e40a94f33796a",
+        "signingDigest": "0x2435f84ebd4ad64dbff80cd3ecd7859e9764e2697613b2a1419783b8c9a1ddc5",
+        "signature": {
+          "r": "0xf163bc2d5ad2e7010c562010394dbb3e0579860aed93c03353be0769e494bea3",
+          "s": "0x1f0df2b536a2a043a3a770ce8fb127e58d80d95d8b3cd4147e7536d288b502f0",
+          "v": 27
+        },
+        "r32": "0xf163bc2d5ad2e7010c562010394dbb3e0579860aed93c03353be0769e494bea3",
+        "s32": "0x1f0df2b536a2a043a3a770ce8fb127e58d80d95d8b3cd4147e7536d288b502f0",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x1941f811fb8a9a51f9f708a9d7ee47857f6932ae45ac4a9514db4dbf4a9df66d",
+        "signingDigest": "0x581d997f63ff548fd4510fe6e924694d26cc830e4ed7263163ede090a0430504",
+        "signature": {
+          "r": "0xc4c1dc4863c456ed70d6fee8f482f978ccded72b11aaf2e10852923a71c53728",
+          "s": "0x6009f77dc81d30ef6e1ff10184f7fb327e89904f2af8e88581d5e06242309481",
+          "v": 28
+        },
+        "r32": "0xc4c1dc4863c456ed70d6fee8f482f978ccded72b11aaf2e10852923a71c53728",
+        "s32": "0x6009f77dc81d30ef6e1ff10184f7fb327e89904f2af8e88581d5e06242309481",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "cancel_bulk",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "cancel",
+        "cancels": [
+          {
+            "a": 0,
+            "o": 77738308
+          },
+          {
+            "a": 10000,
+            "o": 77738309
+          },
+          {
+            "a": 110000,
+            "o": 4294967296
+          }
+        ]
+      },
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "actionMsgpack": "0x82a474797065a663616e63656ca763616e63656c739382a16100a16fce04a2314482a161cd2710a16fce04a2314582a161ce0001adb0a16fcf0000000100000000",
+      "hashPreimage": "0x82a474797065a663616e63656ca763616e63656c739382a16100a16fce04a2314482a161cd2710a16fce04a2314582a161ce0001adb0a16fcf0000000100000000000001a1fb2dbb7800",
+      "actionHash": "0x693f1e5b3cbcd4270bf73613dac225359c91f47e57af35422e713fa0b7e59d7a",
+      "note": "oids exercising msgpack uint32 / uint64 encodings; asset ids for perp, spot and builder-deployed perp.",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x5adefcbd76ce0d2aa7c43aee92d8e71ccdc97341f9dfb9a3746dbffe4b7500e7",
+        "signingDigest": "0x89d36f322b6331ca7ba0d18b052d9a0f8ab6a788ddbb5e768b09e3d407ad108e",
+        "signature": {
+          "r": "0x9d02634aee3384bfbca20d57efeac322cd12d01db45530d389f50ba429fabfb9",
+          "s": "0x4b887e1c2906d96ed8d2c155804945d330c3ac90c51c8fe327a69fe9e4690da8",
+          "v": 28
+        },
+        "r32": "0x9d02634aee3384bfbca20d57efeac322cd12d01db45530d389f50ba429fabfb9",
+        "s32": "0x4b887e1c2906d96ed8d2c155804945d330c3ac90c51c8fe327a69fe9e4690da8",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x262dbce804503fe7e664449c392b08a0bffe8debe5b05e57d359536244ba8a10",
+        "signingDigest": "0xef6e0f6d887b7d41aa831354db759d3044835182078d8ad7e61e046bd5cd8368",
+        "signature": {
+          "r": "0xa6de119857dc884ba45af5d4333043038e4bac40d80311783c5edb21c6958130",
+          "s": "0x153717ee44f122c1edaaae1c981af776b530a3a15209e01bd9202b02e840c8fd",
+          "v": 28
+        },
+        "r32": "0xa6de119857dc884ba45af5d4333043038e4bac40d80311783c5edb21c6958130",
+        "s32": "0x153717ee44f122c1edaaae1c981af776b530a3a15209e01bd9202b02e840c8fd",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "cancel_by_cloid",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "cancelByCloid",
+        "cancels": [
+          {
+            "asset": 0,
+            "cloid": "0x1234567890abcdef1234567890abcdef"
+          }
+        ]
+      },
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "actionMsgpack": "0x82a474797065ad63616e63656c4279436c6f6964a763616e63656c739182a5617373657400a5636c6f6964d92230783132333435363738393061626364656631323334353637383930616263646566",
+      "hashPreimage": "0x82a474797065ad63616e63656c4279436c6f6964a763616e63656c739182a5617373657400a5636c6f6964d92230783132333435363738393061626364656631323334353637383930616263646566000001a1fb2dbb7800",
+      "actionHash": "0x434d90925a6b761b230c81b7aea79768f33ea5d033a9cb0f778c1a324f73b0b2",
+      "note": "Note the long key names asset/cloid here versus a/o in cancel.",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x5ac6b5ce09a92982ea0714099b1a53688ce5dbc293c14f7fdae818576ec2722d",
+        "signingDigest": "0x07518e871ef6a092bcab5e00ad47fe0c294472eeeaeace6d0cd5be6e73b0ddf5",
+        "signature": {
+          "r": "0x775b20cb4f21e5c74059b55240ab839fd23befd19bf5e69fe0811bdf5990a398",
+          "s": "0x3ef462808ea1a541f0ca6750ef60f1f450ed89d302fd3b17cb98aec59fd82251",
+          "v": 27
+        },
+        "r32": "0x775b20cb4f21e5c74059b55240ab839fd23befd19bf5e69fe0811bdf5990a398",
+        "s32": "0x3ef462808ea1a541f0ca6750ef60f1f450ed89d302fd3b17cb98aec59fd82251",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0xc3e0a63c60148da2b88735412de51e64e127382e14ad1d0d6adeaac8503a86fd",
+        "signingDigest": "0xf4f4c3dcdbde5f87ff06718fe2f682809f973db87ce8b8c76fc86c3226230a28",
+        "signature": {
+          "r": "0x2661bb0ed453600daa79c7521b85a40683d339188afa5243041040fafb849d34",
+          "s": "0x574393778b0dda3bb4a35e9f9ff2ae7cfe7c2b0dcc966d8aba62e0b90af7c3a",
+          "v": 27
+        },
+        "r32": "0x2661bb0ed453600daa79c7521b85a40683d339188afa5243041040fafb849d34",
+        "s32": "0x0574393778b0dda3bb4a35e9f9ff2ae7cfe7c2b0dcc966d8aba62e0b90af7c3a",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "batch_modify_by_oid",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "batchModify",
+        "modifies": [
+          {
+            "oid": 612015280901,
+            "order": {
+              "a": 0,
+              "b": true,
+              "p": "50100",
+              "s": "0.002",
+              "r": false,
+              "t": {
+                "limit": {
+                  "tif": "Gtc"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "actionMsgpack": "0x82a474797065ab62617463684d6f64696679a86d6f6469666965739182a36f6964cf0000008e7ef41305a56f7264657286a16100a162c3a170a53530313030a173a5302e303032a172c2a17481a56c696d697481a3746966a3477463",
+      "hashPreimage": "0x82a474797065ab62617463684d6f64696679a86d6f6469666965739182a36f6964cf0000008e7ef41305a56f7264657286a16100a162c3a170a53530313030a173a5302e303032a172c2a17481a56c696d697481a3746966a3477463000001a1fb2dbb7800",
+      "actionHash": "0x0eaacc8de3001b8cb46e058ea1c178de4f6ff5321e383a6485b94967a63a039c",
+      "note": "What python-sdk modify_order()/bulk_modify_orders_new() sends. The SDK never sends type 'modify'.",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x1da3f052836ae969aa3e4fdd2e071328ce6dde14b026bf7e632553eab73e3087",
+        "signingDigest": "0x172a1e97aea669989eea87167783edb27bbebe7888a1a36d3e61b2ae7253f6a2",
+        "signature": {
+          "r": "0xd11b07e012d08712e93280523a75e4e78f356fa524cdcfaca3d3bf0144ed343e",
+          "s": "0x4baee18296d42822b3c33e8fe50d5d31754c21f0d539c710b401032a3b3eae33",
+          "v": 27
+        },
+        "r32": "0xd11b07e012d08712e93280523a75e4e78f356fa524cdcfaca3d3bf0144ed343e",
+        "s32": "0x4baee18296d42822b3c33e8fe50d5d31754c21f0d539c710b401032a3b3eae33",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x89d6a695cdb10dd2b351944c5af85fc787354985856806db9c01a230ecaf58f6",
+        "signingDigest": "0x4c60df70f5a842f36326ed87858609126cc7ce4fcd045b3a624d23cf2475f468",
+        "signature": {
+          "r": "0x255187036dedecb5b29e49bc9f4268d746b14b26cb6f08ae576d324d34740e33",
+          "s": "0x9d504c53c1eff35212bed55c77f09a2f8944de86adf323e3dc6fb27c23c12e3",
+          "v": 28
+        },
+        "r32": "0x255187036dedecb5b29e49bc9f4268d746b14b26cb6f08ae576d324d34740e33",
+        "s32": "0x09d504c53c1eff35212bed55c77f09a2f8944de86adf323e3dc6fb27c23c12e3",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "batch_modify_by_cloid",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "batchModify",
+        "modifies": [
+          {
+            "oid": "0x1234567890abcdef1234567890abcdef",
+            "order": {
+              "a": 0,
+              "b": true,
+              "p": "50100",
+              "s": "0.002",
+              "r": false,
+              "t": {
+                "limit": {
+                  "tif": "Gtc"
+                }
+              },
+              "c": "0x1234567890abcdef1234567890abcdef"
+            }
+          }
+        ]
+      },
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "actionMsgpack": "0x82a474797065ab62617463684d6f64696679a86d6f6469666965739182a36f6964d92230783132333435363738393061626364656631323334353637383930616263646566a56f7264657287a16100a162c3a170a53530313030a173a5302e303032a172c2a17481a56c696d697481a3746966a3477463a163d92230783132333435363738393061626364656631323334353637383930616263646566",
+      "hashPreimage": "0x82a474797065ab62617463684d6f64696679a86d6f6469666965739182a36f6964d92230783132333435363738393061626364656631323334353637383930616263646566a56f7264657287a16100a162c3a170a53530313030a173a5302e303032a172c2a17481a56c696d697481a3746966a3477463a163d92230783132333435363738393061626364656631323334353637383930616263646566000001a1fb2dbb7800",
+      "actionHash": "0xc4df0f705d4397576d5d5cf039b7810ab958f5faff4cc96129bcde08b33ecfa8",
+      "note": "oid may be a cloid hex string.",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x0fa7b71de8313b6113cfb559330459ad54bf2f2e9e0bf28e41188d29750b40da",
+        "signingDigest": "0x36965728eba9ba2bea83a5fffecc69b1f6dfc4fd6517b84966ae411e3a09b2e3",
+        "signature": {
+          "r": "0x5bced721d1a69e0d5ad338d19b71f310bfab796a8b483a37512ef2ddb9ab2bf",
+          "s": "0x1b956881cfaa38f5cc0ee5e1daeaa54f337820d2afaded3b0b3e88ae4d8dee08",
+          "v": 27
+        },
+        "r32": "0x05bced721d1a69e0d5ad338d19b71f310bfab796a8b483a37512ef2ddb9ab2bf",
+        "s32": "0x1b956881cfaa38f5cc0ee5e1daeaa54f337820d2afaded3b0b3e88ae4d8dee08",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0xcad6562483d8602862e1527847ce75026f1c3a1b996279836c96b81df904d028",
+        "signingDigest": "0x3eef1e396de5fe1dfe55386461ae45cdd6784cdb2e4e8972fb336191aeaa374d",
+        "signature": {
+          "r": "0xf1bb54b8986082553be98ebeaf7b1b94f52025703e338a462f5ddcf2b5a9a03",
+          "s": "0x53da29853076baf6fcf2499bf01037466a9fba779c4b327034aeccaca27c541b",
+          "v": 28
+        },
+        "r32": "0x0f1bb54b8986082553be98ebeaf7b1b94f52025703e338a462f5ddcf2b5a9a03",
+        "s32": "0x53da29853076baf6fcf2499bf01037466a9fba779c4b327034aeccaca27c541b",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "modify_single",
+      "scheme": "l1",
+      "origin": "docs",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "modify",
+        "oid": 612015280901,
+        "order": {
+          "a": 0,
+          "b": true,
+          "p": "50100",
+          "s": "0.002",
+          "r": false,
+          "t": {
+            "limit": {
+              "tif": "Gtc"
+            }
+          }
+        }
+      },
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "actionMsgpack": "0x83a474797065a66d6f64696679a36f6964cf0000008e7ef41305a56f7264657286a16100a162c3a170a53530313030a173a5302e303032a172c2a17481a56c696d697481a3746966a3477463",
+      "hashPreimage": "0x83a474797065a66d6f64696679a36f6964cf0000008e7ef41305a56f7264657286a16100a162c3a170a53530313030a173a5302e303032a172c2a17481a56c696d697481a3746966a3477463000001a1fb2dbb7800",
+      "actionHash": "0x739c29ae6f93a859f6d53e1674c3fd25e78b9e28895ee3dc374462524d323d62",
+      "note": "Shape taken from the docs (exchange-endpoint#modify-an-order); no official SDK emits it, so the key order type/oid/order is UNVERIFIED against the real server. The hash is what action_hash() yields for this key order.",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x2723838d77c1c6d3aec8981a70bf72ed461627816c2a0af9a817636163a0ed01",
+        "signingDigest": "0x55d3a554cc64be090d855e8c307c1cbf6abce26fc1756c1873b39a4884be09c1",
+        "signature": {
+          "r": "0x3fad20e8d063dff79d6afc0a583ef1bade385adc6239d6a9a663a1cc850d803e",
+          "s": "0x388111b429323abe04cfe2acf080aaf04004c35251d8524c32c580dd065f232d",
+          "v": 27
+        },
+        "r32": "0x3fad20e8d063dff79d6afc0a583ef1bade385adc6239d6a9a663a1cc850d803e",
+        "s32": "0x388111b429323abe04cfe2acf080aaf04004c35251d8524c32c580dd065f232d",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0xcdd796f45159c2c7274dd0a9b150ccc9f37a54108b0352102dd3c77d1728fbbe",
+        "signingDigest": "0xf8825e0c5ebcb82c8fef733ab90017441c11452dde09227f376dd42715025176",
+        "signature": {
+          "r": "0xb34e75e13711ccbe6275d781ef9d5433635c3c567b6d28b01ff6db6e8039382",
+          "s": "0x45615789d928002509767f20cc21ce9658687582465ab303e1146658691e1b47",
+          "v": 27
+        },
+        "r32": "0x0b34e75e13711ccbe6275d781ef9d5433635c3c567b6d28b01ff6db6e8039382",
+        "s32": "0x45615789d928002509767f20cc21ce9658687582465ab303e1146658691e1b47",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "update_leverage_cross",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "updateLeverage",
+        "asset": 0,
+        "isCross": true,
+        "leverage": 20
+      },
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "actionMsgpack": "0x84a474797065ae7570646174654c65766572616765a5617373657400a7697343726f7373c3a86c6576657261676514",
+      "hashPreimage": "0x84a474797065ae7570646174654c65766572616765a5617373657400a7697343726f7373c3a86c6576657261676514000001a1fb2dbb7800",
+      "actionHash": "0xd44122ba20ebcb7f6d4ac2f6658bb6dd93161e3f998c7746f7bb2ebc7d3b5f4a",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x4ecbe8a5f1c928deb8d1f448ba3ff6afa2fd8e03eed3560ca588401738737d0a",
+        "signingDigest": "0xd5fda9a4075157fd3402d8a6e3ba47be6e2f52c9d5fbb29fd0a58c35ee442d43",
+        "signature": {
+          "r": "0xea59f1daf2298ca878c46df7ee8f6f0a18edd680ee8d9d3343090f7ecb035663",
+          "s": "0x6667f08e382984cf0df177b10685ba173351f9f47a8a41800688a2c2b959e440",
+          "v": 27
+        },
+        "r32": "0xea59f1daf2298ca878c46df7ee8f6f0a18edd680ee8d9d3343090f7ecb035663",
+        "s32": "0x6667f08e382984cf0df177b10685ba173351f9f47a8a41800688a2c2b959e440",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x1f06f1da3f94d75752253288e0d1dee87d26164a844b6f7ba4850450d7ceb137",
+        "signingDigest": "0x6bd6d08c3c8dc0da27e703388971813780eb0f0030700578508a0350c04d3a6b",
+        "signature": {
+          "r": "0xe5dd4a305bdf9e9826ed7125335e52bfa6f36570e31f020105802187534949f",
+          "s": "0x23d2b28a19a3d91ca1b51df76549e75a16ef3c8190d5cf16a59de912d61871e6",
+          "v": 28
+        },
+        "r32": "0x0e5dd4a305bdf9e9826ed7125335e52bfa6f36570e31f020105802187534949f",
+        "s32": "0x23d2b28a19a3d91ca1b51df76549e75a16ef3c8190d5cf16a59de912d61871e6",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "update_leverage_isolated",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "updateLeverage",
+        "asset": 4,
+        "isCross": false,
+        "leverage": 3
+      },
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "actionMsgpack": "0x84a474797065ae7570646174654c65766572616765a5617373657404a7697343726f7373c2a86c6576657261676503",
+      "hashPreimage": "0x84a474797065ae7570646174654c65766572616765a5617373657404a7697343726f7373c2a86c6576657261676503000001a1fb2dbb7800",
+      "actionHash": "0xc854d190f085298f24e20e9c6516bdeec38d1f1595fef025b9275dd9f061fbd6",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0xd7e5a8845baf687d1880666e30f0b192ff230caa2f7dedb048ee885ce6bf122b",
+        "signingDigest": "0xa4d5eff4c9c11a9a38900c8e053c59208f9d334ee32afa906028d9236ba0950e",
+        "signature": {
+          "r": "0x1ffcebdd9c33788561f1d0be1f8c88f86879726cf4fe8418131a8bb47acd1b20",
+          "s": "0x203067769609805546aabf95b5762bb2d9c0fbb89ea5082ab9a0567e4c3f38c2",
+          "v": 28
+        },
+        "r32": "0x1ffcebdd9c33788561f1d0be1f8c88f86879726cf4fe8418131a8bb47acd1b20",
+        "s32": "0x203067769609805546aabf95b5762bb2d9c0fbb89ea5082ab9a0567e4c3f38c2",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0xe1fd04dad798bb4ad5ccbc668010ef028c09d6cd57d55a646563adfb4dee8e41",
+        "signingDigest": "0xc34f3338e2b43ce80cb4c5d5b88baf39fde9406cb0fde3077b5145f5eaec6e40",
+        "signature": {
+          "r": "0xc0957e3ed4079b680aae1f2581ec62bfd00482f0b435047a6b09166f063cdefc",
+          "s": "0x1514db28f14212ac2ee30b17045b2a4d0a058fbb042f6b1eaf16e88a174a289f",
+          "v": 28
+        },
+        "r32": "0xc0957e3ed4079b680aae1f2581ec62bfd00482f0b435047a6b09166f063cdefc",
+        "s32": "0x1514db28f14212ac2ee30b17045b2a4d0a058fbb042f6b1eaf16e88a174a289f",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "update_isolated_margin_add",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "updateIsolatedMargin",
+        "asset": 0,
+        "isBuy": true,
+        "ntli": 1500000
+      },
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "actionMsgpack": "0x84a474797065b475706461746549736f6c617465644d617267696ea5617373657400a56973427579c3a46e746c69ce0016e360",
+      "hashPreimage": "0x84a474797065b475706461746549736f6c617465644d617267696ea5617373657400a56973427579c3a46e746c69ce0016e360000001a1fb2dbb7800",
+      "actionHash": "0xdec7aea82c43cbf70b58258625f485e88c8e1e3a69599f24f74cb2a0c8fd870c",
+      "note": "ntli is USD * 1e6 as an integer (1.5 USD -> 1500000).",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0xdf9fa541e03852447600dc3e6b683b0df8f171ef41e6af2c851b6fd30fef1a31",
+        "signingDigest": "0xa015a97ec91dde4b2ced3529ba9e6af7bd555f217af01e81fb0cdc4b4900ec94",
+        "signature": {
+          "r": "0xeef807f5fc622141ed5a2671f79439ec742ad3f2b14294c2d1c9c3a1a95d70b7",
+          "s": "0x2932408b4f9a9d239bdbab926ece859eec4f9d2c8f977b68c661c1349feed7e1",
+          "v": 28
+        },
+        "r32": "0xeef807f5fc622141ed5a2671f79439ec742ad3f2b14294c2d1c9c3a1a95d70b7",
+        "s32": "0x2932408b4f9a9d239bdbab926ece859eec4f9d2c8f977b68c661c1349feed7e1",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0xd7005631bf31c8e191f4aadd98fc4960eeb1063a8b7ae640343cd65d54383c2e",
+        "signingDigest": "0x664a46add426b2670c24094df7ad34eef2a388c1daf6fc7251b126ae020ae692",
+        "signature": {
+          "r": "0xdb64b6a48775280cac9a92a6d7cf6cc4aaf4fd0d0c33e708fc2b09388798cd1c",
+          "s": "0x136b220e3d11c1b9c8402a994972431d2ecfbb906dab59c80216706989d5a088",
+          "v": 27
+        },
+        "r32": "0xdb64b6a48775280cac9a92a6d7cf6cc4aaf4fd0d0c33e708fc2b09388798cd1c",
+        "s32": "0x136b220e3d11c1b9c8402a994972431d2ecfbb906dab59c80216706989d5a088",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "update_isolated_margin_remove",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "updateIsolatedMargin",
+        "asset": 0,
+        "isBuy": true,
+        "ntli": -2000000
+      },
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "actionMsgpack": "0x84a474797065b475706461746549736f6c617465644d617267696ea5617373657400a56973427579c3a46e746c69d2ffe17b80",
+      "hashPreimage": "0x84a474797065b475706461746549736f6c617465644d617267696ea5617373657400a56973427579c3a46e746c69d2ffe17b80000001a1fb2dbb7800",
+      "actionHash": "0x9823edb27147479b5dab3e1a947e0f4cbc2ee8b823182f207b0af26738e436bd",
+      "note": "Negative ntli removes margin; msgpack encodes it as a signed int.",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x6694ef5c4aa3481f4f6f69487534b31d29d819fdbe07e03202a8e8ac85831dc4",
+        "signingDigest": "0x6da8207f6ea829a6db777e9a6e83366a7c9bfd69669f05b97e6bdd7c0efee7b3",
+        "signature": {
+          "r": "0x39811225fbb12415192e112b2abfa335a2d314251ada4ce9bbbddfabcd74b302",
+          "s": "0x2c667d92814e30cc6f589d294590d04260388bd00483de59809e8c0c35d9c7b0",
+          "v": 27
+        },
+        "r32": "0x39811225fbb12415192e112b2abfa335a2d314251ada4ce9bbbddfabcd74b302",
+        "s32": "0x2c667d92814e30cc6f589d294590d04260388bd00483de59809e8c0c35d9c7b0",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x5591122e88c052a3a42026a67950abefd2c5723f31a8e413957f9768cd186b91",
+        "signingDigest": "0x270076bf3feb2a7904e1b8b98cf5a9f2028acab1524074ee1de4ec282d8735df",
+        "signature": {
+          "r": "0x541014727d550dad6164db51edbf4c30952835fd3aaeb2ef8bd531313e6d9c2e",
+          "s": "0x3dbe4ddd887e040fc58ae364ce808d0dc6c0227d503ba3d50284f8cfd3f57f44",
+          "v": 27
+        },
+        "r32": "0x541014727d550dad6164db51edbf4c30952835fd3aaeb2ef8bd531313e6d9c2e",
+        "s32": "0x3dbe4ddd887e040fc58ae364ce808d0dc6c0227d503ba3d50284f8cfd3f57f44",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "schedule_cancel_time",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "scheduleCancel",
+        "time": 1795215450760
+      },
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "actionMsgpack": "0x82a474797065ae7363686564756c6543616e63656ca474696d65cf000001a1fb2de288",
+      "hashPreimage": "0x82a474797065ae7363686564756c6543616e63656ca474696d65cf000001a1fb2de288000001a1fb2dbb7800",
+      "actionHash": "0xf8995711ea100b0b18ca43d02016dee08c8e271905eeb07fff2e6c30f93754b4",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x18096c5d154ff0bc281452f3a0125a9ebaf0fb222b278cb931580282f1a31bc5",
+        "signingDigest": "0x2247a49e835fc27f0415c854bf1a3bdec63c6bba6a6c6b6d223ef8d69063f608",
+        "signature": {
+          "r": "0xc728242b80caa422018c2878f517e58b0018c7da65f6f45a5ff97166c3e80429",
+          "s": "0x4ce959b74c3cafcc114c54feb32963ecd6488c02d1727077b21f71be6880ad03",
+          "v": 27
+        },
+        "r32": "0xc728242b80caa422018c2878f517e58b0018c7da65f6f45a5ff97166c3e80429",
+        "s32": "0x4ce959b74c3cafcc114c54feb32963ecd6488c02d1727077b21f71be6880ad03",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x0fe0b96b580fcfdc5605bdc066516b53cfde46e22c86fb07e6739a959bd6c4f4",
+        "signingDigest": "0x53f884f220b68c0d78be42da982d599367f7c4d1d0524af64c763f297a4193b9",
+        "signature": {
+          "r": "0x97daecdc7ba2af0d7a5f6da15213b1dc3b302e9bcb6ab9181e00954bcb8c5c27",
+          "s": "0x44d250e5e48b6b9c53d78ced4a06c07e771be5502f04b4e8f8dff20e9e62d03a",
+          "v": 27
+        },
+        "r32": "0x97daecdc7ba2af0d7a5f6da15213b1dc3b302e9bcb6ab9181e00954bcb8c5c27",
+        "s32": "0x44d250e5e48b6b9c53d78ced4a06c07e771be5502f04b4e8f8dff20e9e62d03a",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "schedule_cancel_unset",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "scheduleCancel"
+      },
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "actionMsgpack": "0x81a474797065ae7363686564756c6543616e63656c",
+      "hashPreimage": "0x81a474797065ae7363686564756c6543616e63656c000001a1fb2dbb7800",
+      "actionHash": "0x4cb518d69004c79327666f7c5174d0801767f2bba2ebe3f2bb616e292707fcb8",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0xcf53360fd888c95031c251fe1c545023b9e367bb446a1f6e6b515d5b9f283b58",
+        "signingDigest": "0x9e84ebdc25aef220a944f92d00ff20a1bbcf5a9af12c8bd06cba791164cc383f",
+        "signature": {
+          "r": "0x8f8007b78128848143b353ba91b13b3f40af9354904c7ffc6e3758cfeaed4028",
+          "s": "0x586616ddb5b0d1a7a0fb1d40b499daf1ca21a5fd2fea73021516e093754cb381",
+          "v": 27
+        },
+        "r32": "0x8f8007b78128848143b353ba91b13b3f40af9354904c7ffc6e3758cfeaed4028",
+        "s32": "0x586616ddb5b0d1a7a0fb1d40b499daf1ca21a5fd2fea73021516e093754cb381",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x59dbf8dc7eda59c287b1f74dc40fc39bb5735afcab88da14e8bab183a89cfb30",
+        "signingDigest": "0xaa424db64b04d86609c1ad7f67903c877c391cb081a1c8aa108bab82545f6c23",
+        "signature": {
+          "r": "0x18814606701c90eb4b515a8c422b9c29ffd66a57d4059f4847c1dd14ad4c694f",
+          "s": "0x4190f425f63fd8af9561758e81a14195ba8ccb54b79e40861d6eb6a12c8b6a85",
+          "v": 27
+        },
+        "r32": "0x18814606701c90eb4b515a8c422b9c29ffd66a57d4059f4847c1dd14ad4c694f",
+        "s32": "0x4190f425f63fd8af9561758e81a14195ba8ccb54b79e40861d6eb6a12c8b6a85",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "noop",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "noop"
+      },
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "actionMsgpack": "0x81a474797065a46e6f6f70",
+      "hashPreimage": "0x81a474797065a46e6f6f70000001a1fb2dbb7800",
+      "actionHash": "0x6f68eed5b30512576f3cc8ab9a8ab61860bcec58a076e9d270d77a5c71a1a685",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x6cd0ea96d385758a4d6d234f9fcdd565b47a90cd95c4abca5c9c5f933ee5b21c",
+        "signingDigest": "0x758a60b1542bedc3e77a4717e4ace439b7317b845937abfb45de09122adae5c5",
+        "signature": {
+          "r": "0x5c208cca46e686a7df00f39fef819d5292bc13cf5cadc7ba1abd8e0f3864c81d",
+          "s": "0x1a2c8b7cc23d5af014d6cefa3ed5f73a47a92f3754090161aefba2bc9453ed1a",
+          "v": 28
+        },
+        "r32": "0x5c208cca46e686a7df00f39fef819d5292bc13cf5cadc7ba1abd8e0f3864c81d",
+        "s32": "0x1a2c8b7cc23d5af014d6cefa3ed5f73a47a92f3754090161aefba2bc9453ed1a",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x030d9b94df059662df2239883b2484548765701295b412b943eabf57d1e08070",
+        "signingDigest": "0xfb628060ac986932396692a723c51d9ec42308349dd19bdad81bb812f2b8a682",
+        "signature": {
+          "r": "0xc416326d8454473e2101cb4336d26e309ada77255a237ac97b9474e5c20924d0",
+          "s": "0xe401e65eda7f89565b4c1159cf1a24b4d874b08df552ab463bce25b7f769bfd",
+          "v": 28
+        },
+        "r32": "0xc416326d8454473e2101cb4336d26e309ada77255a237ac97b9474e5c20924d0",
+        "s32": "0x0e401e65eda7f89565b4c1159cf1a24b4d874b08df552ab463bce25b7f769bfd",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    },
+    {
+      "name": "set_referrer",
+      "scheme": "l1",
+      "origin": "python-sdk",
+      "privateKey": "0x0123456789012345678901234567890123456789012345678901234567890123",
+      "signerAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+      "action": {
+        "type": "setReferrer",
+        "code": "TESTCODE"
+      },
+      "nonce": 1795215440760,
+      "vaultAddress": null,
+      "expiresAfter": null,
+      "actionMsgpack": "0x82a474797065ab7365745265666572726572a4636f6465a854455354434f4445",
+      "hashPreimage": "0x82a474797065ab7365745265666572726572a4636f6465a854455354434f4445000001a1fb2dbb7800",
+      "actionHash": "0x1d8a8728f82b38f72de394fba730a0659722f34a0559f7957ba99e1ac4d17dcf",
+      "mainnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0x3e03c5bba2b93a116d64bdf31773e3945049aa3f59b3b2497f7a3704fd65a873",
+        "signingDigest": "0x39a719db69601739d20b93b35248e1aa720bd04285b9c0bb01e51699c0e7b6e4",
+        "signature": {
+          "r": "0x3261c1444bb2f55cd7674af949eecc79a3c14d5fec56de73dee3044d14f653c",
+          "s": "0x7d1029fd54627e9efecdebd711df671323224dd4b42f1004465314cfcce62d7d",
+          "v": 28
+        },
+        "r32": "0x03261c1444bb2f55cd7674af949eecc79a3c14d5fec56de73dee3044d14f653c",
+        "s32": "0x7d1029fd54627e9efecdebd711df671323224dd4b42f1004465314cfcce62d7d",
+        "v": 28,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "a"
+      },
+      "testnet": {
+        "domainSeparator": "0xd79297fcdf2ffcd4ae223d01edaa2ba214ff8f401d7c9300d995d17c82aa4040",
+        "structHash": "0xac880dc65c75a99949d29e80c0d405ad02ce1c82ee122906bf74d91496021fbe",
+        "signingDigest": "0x7d1baa00ea9f8823eb81e8b60d90cff4bb9c599038bd12026e805577fb56c5cb",
+        "signature": {
+          "r": "0xa4d7df9807ba756288cdd77891f7134a9c77afb0122ad9612078aadf4d6cf2f7",
+          "s": "0x65e7ae2cd20b1b82ccdb4304dfb46b57573afd63048b19a1e93d459dab7befc",
+          "v": 27
+        },
+        "r32": "0xa4d7df9807ba756288cdd77891f7134a9c77afb0122ad9612078aadf4d6cf2f7",
+        "s32": "0x065e7ae2cd20b1b82ccdb4304dfb46b57573afd63048b19a1e93d459dab7befc",
+        "v": 27,
+        "recoveredAddress": "0x14791697260E4c9A71f18484C9f997B308e59325",
+        "recoveredAddressLower": "0x14791697260e4c9a71f18484c9f997b308e59325",
+        "source": "b"
+      }
+    }
+  ]
+}

@@ -1,0 +1,263 @@
+[
+  {
+    "order": {
+      "coin": "@107",
+      "side": "A",
+      "limitPx": "71.499",
+      "sz": "0.0",
+      "oid": 601431700842,
+      "timestamp": 1794382326142,
+      "triggerCondition": "N/A",
+      "isTrigger": false,
+      "triggerPx": "0.0",
+      "children": [],
+      "isPositionTpsl": false,
+      "reduceOnly": false,
+      "orderType": "Market",
+      "origSz": "150.0",
+      "tif": "FrontendMarket",
+      "cloid": null
+    },
+    "status": "filled",
+    "statusTimestamp": 1794382326142
+  },
+  {
+    "order": {
+      "coin": "@107",
+      "side": "A",
+      "limitPx": "71.499",
+      "sz": "150.0",
+      "oid": 601431700842,
+      "timestamp": 1794382326142,
+      "triggerCondition": "N/A",
+      "isTrigger": false,
+      "triggerPx": "0.0",
+      "children": [],
+      "isPositionTpsl": false,
+      "reduceOnly": false,
+      "orderType": "Market",
+      "origSz": "150.0",
+      "tif": "FrontendMarket",
+      "cloid": null
+    },
+    "status": "open",
+    "statusTimestamp": 1794382326142
+  },
+  {
+    "order": {
+      "coin": "@125",
+      "side": "A",
+      "limitPx": "0.002933",
+      "sz": "13.91",
+      "oid": 595567302708,
+      "timestamp": 1793884328986,
+      "triggerCondition": "N/A",
+      "isTrigger": false,
+      "triggerPx": "0.0",
+      "children": [],
+      "isPositionTpsl": false,
+      "reduceOnly": false,
+      "orderType": "Market",
+      "origSz": "13.91",
+      "tif": "FrontendMarket",
+      "cloid": null
+    },
+    "status": "iocCancelRejected",
+    "statusTimestamp": 1793884328986
+  },
+  {
+    "order": {
+      "coin": "@125",
+      "side": "A",
+      "limitPx": "0.010509",
+      "sz": "13.91",
+      "oid": 440015561104,
+      "timestamp": 1779614607731,
+      "triggerCondition": "N/A",
+      "isTrigger": false,
+      "triggerPx": "0.0",
+      "children": [],
+      "isPositionTpsl": false,
+      "reduceOnly": false,
+      "orderType": "Limit",
+      "origSz": "13.91",
+      "tif": "Gtc",
+      "cloid": null
+    },
+    "status": "canceled",
+    "statusTimestamp": 1793379001243
+  },
+  {
+    "order": {
+      "coin": "PURR/USDC",
+      "side": "B",
+      "limitPx": "0.09",
+      "sz": "1.0",
+      "oid": 437596838951,
+      "timestamp": 1779459964592,
+      "triggerCondition": "N/A",
+      "isTrigger": false,
+      "triggerPx": "0.0",
+      "children": [],
+      "isPositionTpsl": false,
+      "reduceOnly": false,
+      "orderType": "Limit",
+      "origSz": "1.0",
+      "tif": "Gtc",
+      "cloid": null
+    },
+    "status": "minTradeNtlRejected",
+    "statusTimestamp": 1779459964592
+  },
+  {
+    "order": {
+      "coin": "PURR/USDC",
+      "side": "B",
+      "limitPx": "0.18329",
+      "sz": "33.0",
+      "oid": 33350440065,
+      "timestamp": 1723105953265,
+      "triggerCondition": "N/A",
+      "isTrigger": false,
+      "triggerPx": "0.0",
+      "children": [],
+      "isPositionTpsl": false,
+      "reduceOnly": false,
+      "orderType": "Limit",
+      "origSz": "33.0",
+      "tif": "Gtc",
+      "cloid": null
+    },
+    "status": "rejected",
+    "statusTimestamp": 1723105953265
+  },
+  {
+    "order": {
+      "coin": "ETH",
+      "side": "A",
+      "limitPx": "1795.1",
+      "sz": "0.0",
+      "oid": 5468436580,
+      "timestamp": 1703568834479,
+      "triggerCondition": "N/A",
+      "isTrigger": false,
+      "triggerPx": "0.0",
+      "children": [],
+      "isPositionTpsl": false,
+      "reduceOnly": true,
+      "orderType": "Market",
+      "origSz": "0.5763",
+      "tif": "LiquidationMarket",
+      "cloid": null
+    },
+    "status": "filled",
+    "statusTimestamp": 1703568834479
+  },
+  {
+    "order": {
+      "coin": "TRB",
+      "side": "B",
+      "limitPx": "147.71",
+      "sz": "0.0",
+      "oid": 5036003733,
+      "timestamp": 1703084164284,
+      "triggerCondition": "Price above 136.77",
+      "isTrigger": true,
+      "triggerPx": "136.77",
+      "children": [],
+      "isPositionTpsl": true,
+      "reduceOnly": true,
+      "orderType": "Stop Market",
+      "origSz": "0.0",
+      "tif": null,
+      "cloid": null
+    },
+    "status": "canceled",
+    "statusTimestamp": 1703110032432
+  },
+  {
+    "order": {
+      "coin": "TRB",
+      "side": "B",
+      "limitPx": "134.37",
+      "sz": "0.0",
+      "oid": 5035871898,
+      "timestamp": 1703110032432,
+      "triggerCondition": "Triggered",
+      "isTrigger": false,
+      "triggerPx": "0.0",
+      "children": [],
+      "isPositionTpsl": true,
+      "reduceOnly": true,
+      "orderType": "Take Profit Market",
+      "origSz": "0.0",
+      "tif": "Gtc",
+      "cloid": null
+    },
+    "status": "filled",
+    "statusTimestamp": 1703110032432
+  },
+  {
+    "order": {
+      "coin": "TRB",
+      "side": "B",
+      "limitPx": "131.33",
+      "sz": "0.0",
+      "oid": 5035871898,
+      "timestamp": 1703084045781,
+      "triggerCondition": "Price below 121.6",
+      "isTrigger": true,
+      "triggerPx": "121.6",
+      "children": [],
+      "isPositionTpsl": true,
+      "reduceOnly": true,
+      "orderType": "Take Profit Market",
+      "origSz": "0.0",
+      "tif": null,
+      "cloid": null
+    },
+    "status": "triggered",
+    "statusTimestamp": 1703110032432
+  },
+  {
+    "order": {
+      "coin": "BIGTIME",
+      "side": "B",
+      "limitPx": "0.25",
+      "sz": "427.0",
+      "oid": 3922959955,
+      "timestamp": 1701447780107,
+      "triggerCondition": "N/A",
+      "isTrigger": false,
+      "triggerPx": "0.0",
+      "children": [
+        {
+          "coin": "BIGTIME",
+          "side": "A",
+          "limitPx": "0.2162",
+          "sz": "427.0",
+          "oid": 3922959955,
+          "timestamp": 1701447780107,
+          "triggerCondition": "Price below 0.235",
+          "isTrigger": true,
+          "triggerPx": "0.235",
+          "children": [],
+          "isPositionTpsl": false,
+          "reduceOnly": true,
+          "orderType": "Stop Market",
+          "origSz": "427.0",
+          "tif": null,
+          "cloid": null
+        }
+      ],
+      "isPositionTpsl": false,
+      "reduceOnly": false,
+      "orderType": "Limit",
+      "origSz": "427.0",
+      "tif": "Gtc",
+      "cloid": null
+    },
+    "status": "open",
+    "statusTimestamp": 1701447780107
+  }
+]

@@ -1,0 +1,25 @@
+{
+  "status": "order",
+  "order": {
+    "order": {
+      "coin": "BLUR",
+      "side": "A",
+      "limitPx": "0.007448",
+      "sz": "24586.0",
+      "oid": 612015486056,
+      "timestamp": 1795215516555,
+      "triggerCondition": "N/A",
+      "isTrigger": false,
+      "triggerPx": "0.0",
+      "children": [],
+      "isPositionTpsl": false,
+      "reduceOnly": false,
+      "orderType": "Limit",
+      "origSz": "24586.0",
+      "tif": "Alo",
+      "cloid": null
+    },
+    "status": "canceled",
+    "statusTimestamp": 1795215524757
+  }
+}

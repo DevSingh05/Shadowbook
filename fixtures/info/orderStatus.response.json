@@ -1,0 +1,25 @@
+{
+  "status": "order",
+  "order": {
+    "order": {
+      "coin": "xyz:ANT",
+      "side": "A",
+      "limitPx": "108.56",
+      "sz": "0.0",
+      "oid": 610363722977,
+      "timestamp": 1795105372359,
+      "triggerCondition": "N/A",
+      "isTrigger": false,
+      "triggerPx": "0.0",
+      "children": [],
+      "isPositionTpsl": false,
+      "reduceOnly": true,
+      "orderType": "Limit",
+      "origSz": "4685.36",
+      "tif": "Alo",
+      "cloid": "0xc5ae38bfe5546aff224a000000727413"
+    },
+    "status": "filled",
+    "statusTimestamp": 1795105372935
+  }
+}

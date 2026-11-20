@@ -1,0 +1,37 @@
+[
+  {
+    "coin": "xyz:ANT",
+    "px": "106.9915588764",
+    "sz": "934.84",
+    "side": "B",
+    "time": 1795105280458,
+    "startPosition": "15.31",
+    "dir": "Open Long",
+    "closedPnl": "0.0",
+    "hash": "0xec1694c1aa3311c7ed90044925b7d902027600a7453630998fdf40146936ebb2",
+    "oid": 610362054063,
+    "crossed": true,
+    "fee": "9.001788",
+    "tid": 40558987268802,
+    "feeToken": "USDC",
+    "twapId": null
+  },
+  {
+    "coin": "xyz:ANT",
+    "px": "108.62",
+    "sz": "2.65",
+    "side": "A",
+    "time": 1795105369519,
+    "startPosition": "4688.01",
+    "dir": "Close Long",
+    "closedPnl": "3.89179",
+    "hash": "0xa963e5888dff075caadd044925bcaf020164006e28f2262e4d2c90db4cf2e147",
+    "oid": 610363670229,
+    "crossed": false,
+    "fee": "0.008635",
+    "tid": 211505601285379,
+    "cloid": "0xc5ae38bfe5546aff224a000000727411",
+    "feeToken": "USDC",
+    "twapId": null
+  }
+]

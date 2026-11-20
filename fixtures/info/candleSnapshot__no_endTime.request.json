@@ -1,0 +1,8 @@
+{
+  "type": "candleSnapshot",
+  "req": {
+    "coin": "BTC",
+    "interval": "1h",
+    "startTime": 1795208440435
+  }
+}

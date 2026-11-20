@@ -1,0 +1,30 @@
+{
+  "referredBy": {
+    "referrer": "0xc91cd18f8c998bf574df5ca07596a00f6eae1484",
+    "code": "KFX"
+  },
+  "cumVlm": "274398.81",
+  "unclaimedRewards": "0.0",
+  "claimedRewards": "0.0",
+  "builderRewards": "0.0",
+  "referrerState": {
+    "stage": "ready",
+    "data": {
+      "code": "KLONDIKE",
+      "nReferrals": 0,
+      "referralStates": []
+    }
+  },
+  "rewardHistory": [],
+  "tokenToState": [
+    [
+      0,
+      {
+        "cumVlm": "274398.81",
+        "unclaimedRewards": "0.0",
+        "claimedRewards": "0.0",
+        "builderRewards": "0.0"
+      }
+    ]
+  ]
+}

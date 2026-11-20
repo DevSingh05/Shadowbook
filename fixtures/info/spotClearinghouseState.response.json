@@ -1,0 +1,42 @@
+{
+  "balances": [
+    {
+      "coin": "USDC",
+      "token": 0,
+      "total": "439619.88093416",
+      "hold": "0.0",
+      "entryNtl": "0.0"
+    },
+    {
+      "coin": "CAT",
+      "token": 48,
+      "total": "19744.3369584",
+      "hold": "0.0",
+      "entryNtl": "10822.28550538"
+    },
+    {
+      "coin": "HYPE",
+      "token": 150,
+      "total": "0.26009724",
+      "hold": "0.0",
+      "entryNtl": "10.78463011"
+    },
+    {
+      "coin": "FLY",
+      "token": 187,
+      "total": "16908.17564568",
+      "hold": "0.0",
+      "entryNtl": "236.72590985"
+    }
+  ],
+  "tokenToAvailableAfterMaintenance": [
+    [
+      0,
+      "439619.88093416"
+    ],
+    [
+      235,
+      "2.76457493"
+    ]
+  ]
+}
