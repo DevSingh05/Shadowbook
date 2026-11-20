@@ -1,14 +1,64 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
+//! Signature handling for Shadowbook's `/exchange` endpoint.
+//!
+//! Hyperliquid clients sign requests in one of two ways, and this crate
+//! implements both directions (verify and sign) for each:
+//!
+//! * **L1 actions** (orders, cancels, leverage…): the action is msgpack-encoded
+//!   in the key order the client sent, hashed with the nonce, vault marker and
+//!   optional expiry, and the hash is signed inside a "phantom agent" EIP-712
+//!   struct. See [`l1_action_hash`], [`recover_l1_candidates`], [`sign_l1_action`].
+//! * **User-signed actions** (approvals, transfers): an EIP-712 message built
+//!   from the action's own fields. See [`user_signed_digest`],
+//!   [`recover_user_signed_signer`], [`sign_user_signed_action`].
+//!
+//! [`action_scheme`] tells which one an action uses. Actions are taken as
+//! [`serde_json::Value`] with `preserve_order` enabled, never as typed structs,
+//! because the hash must cover exactly what the client hashed.
+//!
+//! Nothing here touches the network, the clock or randomness.
+
+mod ecdsa;
+mod error;
+mod l1;
+mod msgpack;
+mod primitives;
+mod user_signed;
+
+pub use ecdsa::{address_from_private_key, recover_address, sign_digest};
+pub use error::SigningError;
+pub use l1::{
+    L1_DOMAIN_SEPARATOR, L1Candidates, l1_action_hash, l1_hash_preimage, l1_signing_digest,
+    l1_struct_hash, recover_l1_candidates, recover_l1_signer, sign_l1_action,
+};
+pub use msgpack::msgpack_encode;
+pub use primitives::{Address, Signature, Source, keccak256};
+pub use user_signed::{
+    FieldType, Scheme, USER_SIGNED_TYPES, UserSignedDigest, UserSignedType, action_scheme,
+    action_type, recover_user_signed_signer, scheme_for_action_type, sign_user_signed_action,
+    user_signed_digest, user_signed_domain_separator, user_signed_type,
+};
+
+/// Final EIP-712 digest: `keccak256(0x19 0x01 ‖ domainSeparator ‖ structHash)`.
+pub fn eip712_digest(domain_separator: &[u8; 32], struct_hash: &[u8; 32]) -> [u8; 32] {
+    let mut data = [0u8; 66];
+    data[0] = 0x19;
+    data[1] = 0x01;
+    data[2..34].copy_from_slice(domain_separator);
+    data[34..].copy_from_slice(struct_hash);
+    keccak256(&data)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
+/// Parses an optional address field of the request envelope, such as
+/// `vaultAddress`: JSON `null` or an absent key (`None`) both mean "no address".
+pub fn parse_optional_address(
+    value: Option<&serde_json::Value>,
+    what: &str,
+) -> Result<Option<Address>, SigningError> {
+    match value {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(text)) => Address::parse_named(text, what).map(Some),
+        Some(_) => Err(SigningError::InvalidAddress {
+            what: what.to_owned(),
+        }),
     }
 }
