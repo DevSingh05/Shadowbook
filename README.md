@@ -28,7 +28,7 @@ A paper exchange that answers like Hyperliquid, so your bot can lose imaginary m
 
 ```diff
 - BASE_URL = "https://api.hyperliquid.xyz"
-+ BASE_URL = "http://localhost:7878"
++ BASE_URL = "http://localhost:3001"
 ```
 
 That is the whole migration. Your bot keeps its code, its SDK and its signing key. It sees the live mainnet order book, trades and funding rates. Its orders never leave your machine.
