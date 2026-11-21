@@ -396,6 +396,10 @@ pub fn simulate_with(
         };
     };
     let mut pre_sampled: Option<TimeMs> = None;
+    let jump = priority_jump();
+    // `SB_JUMP_BBO=1`: top-of-book updates also feed the history behind `Market::fresh_sz`, as
+    // they do in the engine.
+    let jump_bbo = std::env::var("SB_JUMP_BBO").is_ok_and(|v| v == "1");
     for (i, ev) in events.iter().enumerate() {
         let te = ev.time_ms();
         while next < orders.len() && orders[next].t0 <= te {
@@ -424,6 +428,9 @@ pub fn simulate_with(
             });
             if let Some(s) = active.last_mut() {
                 s.shown_at_placement = s.q.ahead;
+                if jump && let Some(f) = market.fresh_sz(o.side, o.px, o.t0, VISIBLE_LEVELS) {
+                    s.q.jump_fresh(f, jump_share());
+                }
             }
             next += 1;
         }
@@ -450,6 +457,9 @@ pub fn simulate_with(
             }
             MarketEvent::Bbo { bid, ask, .. } => {
                 market.apply_bbo(bid.as_ref(), ask.as_ref());
+                if jump_bbo {
+                    market.note_touch(te);
+                }
                 for s in &mut active {
                     let o = &orders[s.idx];
                     if let Some(shown) = bbo_displayed(o.side, o.px, bid.as_ref(), ask.as_ref()) {
@@ -728,6 +738,20 @@ pub fn grid() -> Vec<QueueParams> {
 }
 
 /// `SB_CANCEL_FIRST=1` replays each block's cancels before its trades ([`pre_sample`]).
+/// `SB_PRIORITY_JUMP=1`: every real order is treated as a priority-fee ALO that jumps the size
+/// placed at its level within the last 400 ms (`QueueState::jump_fresh`).
+fn priority_jump() -> bool {
+    std::env::var("SB_PRIORITY_JUMP").is_ok_and(|v| v == "1")
+}
+
+/// `SB_JUMP_SHARE`: share of the fresh size the point estimate jumps (default 1).
+fn jump_share() -> Decimal {
+    std::env::var("SB_JUMP_SHARE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(Decimal::ONE)
+}
+
 fn cancel_first() -> bool {
     std::env::var("SB_CANCEL_FIRST").is_ok_and(|v| v == "1")
 }

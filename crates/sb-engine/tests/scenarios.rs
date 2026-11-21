@@ -1402,3 +1402,78 @@ fn state_survives_a_snapshot_round_trip() {
     let engine: Engine = serde_json::from_str(&plain.0).expect("deserialize");
     assert_eq!(serde_json::to_string(&engine).expect("serialize"), plain.0);
 }
+
+#[test]
+fn priority_alo_jumps_the_last_400ms_of_its_level() {
+    let mut h = H::new();
+    h.open(A, dec!(10000));
+    // 59120 grows from 1.0 (t=1000) to 3.0 (t=1500): 2.0 joined within the last 400 ms.
+    h.ev(book(
+        BTC,
+        1500,
+        &[(dec!(59118), dec!(1.0)), (dec!(59117), dec!(2.0))],
+        &[
+            (dec!(59119), dec!(0.5)),
+            (dec!(59120), dec!(3.0)),
+            (dec!(59121), dec!(2.0)),
+        ],
+    ));
+    let ask = |px| limit(BTC, Side::Ask, px, dec!(0.1), Tif::Alo);
+    let plain = h.resting(A, ask(dec!(59120)));
+    let (o, _) = h.cmd(
+        A,
+        Command::Order {
+            orders: vec![ask(dec!(59120))],
+            grouping: Grouping::Priority(1_000),
+            builder: None,
+        },
+    );
+    assert!(matches!(&o, CommandOutcome::Order(s) if matches!(s[0], PlaceStatus::Resting { .. })));
+    let queue = |oid: Oid| {
+        let q =
+            h.e.open_orders(A)
+                .into_iter()
+                .find(|o| o.oid == oid)
+                .and_then(|o| o.queue)
+                .expect("queue");
+        (q.ahead, q.ahead_lo, q.ahead_hi)
+    };
+    assert_eq!(queue(plain), (Some(dec!(3.0)), dec!(3.0), Some(dec!(3.0))));
+    let paid = plain + 1;
+    assert_eq!(queue(paid), (Some(dec!(1.0)), dec!(1.0), Some(dec!(3.0))));
+}
+
+#[test]
+fn priority_grouping_rejects_mixed_reduce_only_and_over_100_percent() {
+    let mut h = H::new();
+    h.open(A, dec!(10000));
+    let mut send = |orders: Vec<OrderRequest>, p: u64| {
+        h.cmd(
+            A,
+            Command::Order {
+                orders,
+                grouping: Grouping::Priority(p),
+                builder: None,
+            },
+        )
+        .0
+    };
+    let alo = limit(BTC, Side::Ask, dec!(59125), dec!(0.1), Tif::Alo);
+    let ioc = limit(BTC, Side::Bid, dec!(59119), dec!(0.1), Tif::Ioc);
+    let gtc = limit(BTC, Side::Ask, dec!(59125), dec!(0.1), Tif::Gtc);
+    let mut ro = alo.clone();
+    ro.reduce_only = true;
+    for (orders, p) in [
+        (vec![alo.clone(), ioc.clone()], 1),
+        (vec![gtc], 1),
+        (vec![ro], 1),
+        (vec![alo.clone()], 100_000_001),
+    ] {
+        assert!(matches!(send(orders, p), CommandOutcome::Error(_)));
+    }
+    assert!(matches!(
+        send(vec![alo], 100_000_000),
+        CommandOutcome::Order(_)
+    ));
+    assert!(matches!(send(vec![ioc], 5), CommandOutcome::Order(_)));
+}

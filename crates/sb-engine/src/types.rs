@@ -67,6 +67,10 @@ pub enum Grouping {
     /// Reduce-only trigger orders attached to the existing position; size `0` means the whole
     /// position at trigger time.
     PositionTpsl,
+    /// Independent orders paying Hyperliquid's priority fee at rate `p / 1e8`. Every order must be
+    /// IOC, or every order a non-reduce-only ALO limit. An ALO jumps the part of its level placed
+    /// within the last 400 ms; the fee itself is not charged, since it comes out of staked HYPE.
+    Priority(u64),
 }
 
 /// A builder fee attached to an order batch.

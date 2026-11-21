@@ -187,9 +187,24 @@ Strict price-time priority cannot produce either. Hyperliquid's ALO priority fee
 What it means:
 
 - **The calibration target is biased early at a busy touch.** It measures fee-paying makers. A paper order pays no fee, so on mainnet it would sit behind the whole tail, plus any fee payer arriving within 400 ms after it. The estimator's "pessimism" at BTC's touch is mostly the right answer for a fee-less bot. SOL, whose level turns over more slowly, shows no such gap.
-- **Fee-paying bots are under-served.** Shadowbook accepts `"grouping": {"p": N}` (it used to reject the request), but does not charge the fee or move the order forward. Modelling it would need each level's age profile over the last 400 ms. See issue #39.
+- **Fee-paying bots are modelled since 2026-11-21.** See the next section.
 - **In-block ordering, checked separately.** Hyperliquid runs a block's cancels before its GTC and IOC orders (order book docs). Replaying each block's cancels before its trades (`SB_CANCEL_FIRST=1 sb-calibrate evaluate`) moves 259 of the 1,345 early BTC fills into the bounds, but changes the point error by under 0.01 points, so it stays an evaluation option, not an engine change.
 - **Churn setting.** On this session the best BTC cell is `churn_share` 0.6 (8.40% vs 8.75%) and the best SOL cell is 0 (1.84%). Given the bias above, the shipped values are left alone.
+
+### Modelling the priority fee
+
+An ALO sent with `"grouping": {"p": N}` (N > 0) now jumps the part of its level that joined within the last 400 ms. Shadowbook keeps the book snapshots and top-of-book updates of the past 400 ms. The fresh size is the level's growth since the last state at or before the window start, or the whole level if it did not exist then. It is a lower bound, since an order that joins while an older one leaves nets out. The optimistic bound and the point estimate drop the fresh size; the pessimistic bound keeps the full queue, because fee payers already in the tail may pay more and their rates are not public. IOC priority (latency ordering) is not modelled. The fee is not charged: Hyperliquid takes it from staked HYPE, which paper accounts do not hold. A grouping whose orders are not all IOC or all non-reduce-only ALO, or whose rate is over 100%, is rejected (Shadowbook's own wording).
+
+Scored on the top five BTC makers, treating every order as fee-paying (`SB_PRIORITY_JUMP=1 SB_JUMP_BBO=1 sb-calibrate evaluate`), shipped settings:
+
+| BTC top five, all orders | error rate | predicted fill rate (real 10.0 %) | real fills before the optimistic bound |
+|---|---|---|---|
+| No jump | 8.75 % | 3.5 % | 1,345 |
+| Jump, snapshots only | 8.01 % | 16.2 % | 160 |
+| Jump, snapshots and top-of-book | 7.32 % | 15.6 % | 143 |
+| Same, point estimate jumps 90 % of the fresh size | 7.84 % | 4.8 % | 143 |
+
+The jump explains nearly all fills that time priority rules out. Jumping the whole fresh size gives the lowest error, but overshoots the fill rate. A level created within the window leaves nothing ahead, while in reality some of it was placed by other fee payers. Treat paper fills of priority-fee orders as optimistic. Applying the jump to the fee-less makers ranked 6-10 raises their predicted touch fill rate from 6.5 % to 29.6 % against 5.4 % real, which is why it is applied only to orders that send the fee.
 
 ### A fee-less target: makers ranked 6-10
 

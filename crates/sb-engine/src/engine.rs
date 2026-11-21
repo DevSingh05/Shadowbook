@@ -394,6 +394,8 @@ pub(crate) struct Link {
     pub children: Vec<Oid>,
     pub position_tpsl: bool,
     pub waiting: bool,
+    /// Priority fee rate (`p / 1e8`) of the batch; 0 for none.
+    pub priority: u64,
 }
 
 /// The paper exchange. See the crate documentation for the shape of the API.
@@ -495,11 +497,15 @@ impl Engine {
                 self.sample_book(coin);
                 self.on_fallback_mark(coin, &mut fx);
             }
-            MarketEvent::Bbo { coin, bid, ask, .. } => {
-                self.markets
-                    .entry(coin.clone())
-                    .or_default()
-                    .apply_bbo(bid.as_ref(), ask.as_ref());
+            MarketEvent::Bbo {
+                coin,
+                time_ms,
+                bid,
+                ask,
+            } => {
+                let market = self.markets.entry(coin.clone()).or_default();
+                market.apply_bbo(bid.as_ref(), ask.as_ref());
+                market.note_touch(*time_ms);
                 self.sample_bbo(coin, bid.as_ref(), ask.as_ref());
                 self.on_fallback_mark(coin, &mut fx);
             }
@@ -917,6 +923,29 @@ impl Engine {
                     .map(|o| self.place(account, o, builder.clone(), hash, Link::default(), fx))
                     .collect(),
             ),
+            Grouping::Priority(p) => {
+                let tif = |o: &OrderRequest| match o.kind {
+                    OrderKind::Limit { tif } => Some(tif),
+                    OrderKind::Trigger { .. } => None,
+                };
+                let all_ioc = orders.iter().all(|o| tif(o) == Some(Tif::Ioc));
+                let all_alo = orders
+                    .iter()
+                    .all(|o| tif(o) == Some(Tif::Alo) && !o.reduce_only);
+                if p > 100_000_000 || !(all_ioc || all_alo) {
+                    return CommandOutcome::Error(policy::ERR_PRIORITY_GROUPING.into());
+                }
+                let link = Link {
+                    priority: p,
+                    ..Link::default()
+                };
+                CommandOutcome::Order(
+                    orders
+                        .into_iter()
+                        .map(|o| self.place(account, o, builder.clone(), hash, link.clone(), fx))
+                        .collect(),
+                )
+            }
             Grouping::PositionTpsl => {
                 if !orders.iter().all(tpsl_leg) {
                     return CommandOutcome::Error(policy::ERR_TPSL_GROUPING.into());
@@ -1339,6 +1368,7 @@ impl Engine {
             OrderKind::Limit { tif } => tif,
             OrderKind::Trigger { .. } => Tif::Gtc,
         };
+        let priority = link.priority;
         let checked = self
             .check_static(&req, builder.as_ref(), link.position_tpsl)
             .and_then(|()| self.check_dynamic(account, &mut req, tif, link.waiting));
@@ -1353,7 +1383,11 @@ impl Engine {
             }
         }
         if order.trigger.is_none() && !order.waiting {
-            return self.match_order(order, true, hash, fx);
+            let status = self.match_order(order, true, hash, fx);
+            if priority > 0 && tif == Tif::Alo {
+                self.priority_jump(oid);
+            }
+            return status;
         }
         // Untriggered trigger orders and waiting children are recorded but not on the book.
         let (coin, waiting, is_trigger) =
@@ -1557,6 +1591,7 @@ impl Engine {
                     children: o.children.clone(),
                     position_tpsl: o.is_position_tpsl,
                     waiting: o.waiting,
+                    priority: 0,
                 };
                 (o.oid, o.builder.clone(), link)
             });
@@ -2432,6 +2467,22 @@ impl Engine {
             self.fill(oid, limit_px, fill_sz, false, time, hash, Some(info), fx);
             paper_used += fill_sz;
             self.sweep_reduce_only(&account, coin, fx);
+        }
+    }
+
+    /// A resting ALO that paid the priority fee goes ahead of the size that joined its level within
+    /// the last 400 ms ([`QueueState::jump_fresh`]).
+    fn priority_jump(&mut self, oid: Oid) {
+        let Some(o) = self.orders.get_mut(&oid) else {
+            return;
+        };
+        let (Some(q), Some(market)) = (o.queue.as_mut(), self.markets.get(&o.coin)) else {
+            return;
+        };
+        if let Some(fresh) =
+            market.fresh_sz(o.side, o.limit_px, self.now, self.config.visible_levels)
+        {
+            q.jump_fresh(fresh, Decimal::ONE);
         }
     }
 

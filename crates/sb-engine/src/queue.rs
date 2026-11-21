@@ -140,6 +140,19 @@ impl QueueState {
         q
     }
 
+    /// ALO priority fee at placement: Hyperliquid sorts the orders that joined the level within the
+    /// last 400 ms by fee, so a fee-paying order can go ahead of the `fresh` size (see
+    /// [`crate::market::Market::fresh_sz`]). The optimistic bound assumes it outbids all of it,
+    /// the point estimate a `share` of it, and the pessimistic bound none, since other fee payers
+    /// may pay more. The fee rates of other orders are not public.
+    pub fn jump_fresh(&mut self, fresh: Sz, share: Decimal) {
+        let zero = Decimal::ZERO;
+        if let Some(a) = self.ahead {
+            self.ahead = Some((a - fresh * share).max(zero));
+        }
+        self.ahead_lo = (self.ahead_lo - fresh).max(zero);
+    }
+
     /// Rules 3-6: a new sample of the displayed size at the price. `None` means the price is
     /// outside the visible range. Same as [`QueueState::on_sample_n`] without an order count.
     pub fn on_sample(&mut self, displayed: Option<Sz>, cancel_share: Decimal) {
@@ -354,6 +367,18 @@ mod tests {
             (q.ahead, q.ahead_lo, q.ahead_hi),
             (Some(dec!(7)), dec!(0), Some(dec!(7)))
         );
+    }
+
+    #[test]
+    fn priority_jump_moves_point_and_optimistic_bound_only() {
+        let mut q = QueueState::at_placement(Some(dec!(10)));
+        q.jump_fresh(dec!(4), dec!(0.5));
+        assert_eq!(
+            (q.ahead, q.ahead_lo, q.ahead_hi),
+            (Some(dec!(8)), dec!(6), Some(dec!(10)))
+        );
+        q.jump_fresh(dec!(20), dec!(1));
+        assert_eq!((q.ahead, q.ahead_lo), (Some(dec!(0)), dec!(0)));
     }
 
     #[test]

@@ -22,7 +22,7 @@ A paper exchange that answers like Hyperliquid, so your bot can lose imaginary m
 ---
 
 > [!NOTE]
-> **It works, and it is still pre-1.0.** The official Python SDK, ccxt, Hummingbot and nofx have each run full paper sessions against it. Trigger orders, cross and isolated margin and liquidations are in. It is in private beta: expect rough edges, wire details that differ from mainnet in places nobody has hit yet, and a queue model measured on only two 31-minute recordings ([accuracy](#accuracy)). Progress is on the [status board](../../issues/27).
+> **It works, and it is still pre-1.0.** The official Python SDK, ccxt, Hummingbot and nofx have each run full paper sessions against it. Trigger orders, cross and isolated margin and liquidations are in. It is in private beta: expect rough edges, wire details that differ from mainnet in places nobody has hit yet, and a queue model checked against about five hours of real maker orders on BTC and SOL, not every market ([accuracy](#accuracy)). Progress is on the [status board](../../issues/27).
 
 ## The pitch
 
@@ -245,7 +245,7 @@ To measure it, `sb-calibrate` follows the real orders of market-making wallets, 
 Read it honestly:
 
 - **For bots like the target users, the fill rate is right.** Against slower makers, the closest thing in the data to a bot resting orders for seconds or minutes, the model's fill rate is within 0.2 points of reality. At the best price it is slightly optimistic (6.5 % vs 5.4 %).
-- **The fastest makers beat it, and a paper order should lose to them.** They pay Hyperliquid's priority fee, which lets an order placed in the last 400 ms jump the queue at its price. A paper order pays no fee, so it waits behind them, as it would on mainnet. Shadowbook accepts the priority-fee field but does not model it.
+- **The fastest makers beat it, and a paper order should lose to them.** They pay Hyperliquid's priority fee, which lets an order placed in the last 400 ms jump the queue at its price. A paper order pays no fee, so it waits behind them, as it would on mainnet. Send the fee yourself (`"grouping": {"p": N}` on ALO orders) and Shadowbook moves your order ahead of what joined its level in the last 400 ms, without charging it, since mainnet takes the fee from staked HYPE.
 - **Narrow sample.** About an hour or two per run, a handful of wallets, BTC, ETH and SOL only. Differences under about 0.3 points are noise.
 
 The per-coin settings from the first run (BTC `cancel_share` 0.8, ETH 0.0) ship as the defaults; later runs did not justify moving them.

@@ -30,11 +30,22 @@ pub struct Market {
     /// Hour (nearest, since the epoch) of the last funding settlement applied to the coin.
     #[serde(default)]
     pub last_funding_hour: Option<u64>,
+    /// Recent full snapshots as received (time, bids, asks, level counts), oldest first, for
+    /// [`Market::fresh_sz`]. Trimmed so the oldest is the last one at or before
+    /// [`PRIORITY_WINDOW_MS`] ago, so it holds a handful of snapshots.
+    #[serde(default)]
+    history: Vec<Snapshot>,
     /// Size paper takers took from bid levels since those levels were last sampled.
     used_bids: Vec<(Px, Sz)>,
     /// Same for asks.
     used_asks: Vec<(Px, Sz)>,
 }
+
+/// Hyperliquid sorts the orders placed at a level within this many milliseconds by ALO priority
+/// fee instead of arrival (docs: for-developers/api/priority-fees).
+pub const PRIORITY_WINDOW_MS: TimeMs = 400;
+
+type Snapshot = (TimeMs, Vec<Level>, Vec<Level>, (usize, usize));
 
 /// True when `a` is a better price than `b` for a resting order on `side`.
 pub fn better(side: Side, a: Px, b: Px) -> bool {
@@ -83,8 +94,32 @@ impl Market {
         self.book_time = time_ms;
         self.depth_known = true;
         self.book_levels = (bids.len(), asks.len());
+        self.remember(time_ms, bids.to_vec(), asks.to_vec());
         self.used_bids.clear();
         self.used_asks.clear();
+    }
+
+    /// Adds the mirrored book as of `time_ms` to the history behind [`Market::fresh_sz`]. Called
+    /// after a top-of-book update, which arrives several times per full snapshot, so the touch's
+    /// growth is timed more finely than snapshots alone allow.
+    pub fn note_touch(&mut self, time_ms: TimeMs) {
+        if self.depth_known {
+            self.remember(time_ms, self.bids.clone(), self.asks.clone());
+        }
+    }
+
+    fn remember(&mut self, time_ms: TimeMs, bids: Vec<Level>, asks: Vec<Level>) {
+        if self.history.last().is_some_and(|h| h.0 > time_ms) {
+            return;
+        }
+        self.history.push((time_ms, bids, asks, self.book_levels));
+        let cutoff = time_ms.saturating_sub(PRIORITY_WINDOW_MS);
+        let keep_from = self
+            .history
+            .iter()
+            .rposition(|h| h.0 <= cutoff)
+            .unwrap_or(0);
+        self.history.drain(..keep_from);
     }
 
     /// Overlay the touch: levels better than the new best are gone, the best level is replaced.
@@ -178,12 +213,59 @@ impl Market {
         // Deeper than the worst visible level: unknown.
         if better(side, worst, px) { None } else { empty }
     }
+
+    /// Size that joined the level at `px` within the last [`PRIORITY_WINDOW_MS`] before `now`, as
+    /// far as snapshots show: the growth since the last snapshot at or before the window start (the
+    /// whole level when it did not exist then). A lower bound, since an order that joined while
+    /// older ones left nets out. `None` when no snapshot is old enough or the price was out of
+    /// view in it or now.
+    pub fn fresh_sz(&self, side: Side, px: Px, now: TimeMs, visible_levels: usize) -> Option<Sz> {
+        let cutoff = now.checked_sub(PRIORITY_WINDOW_MS)?;
+        let (_, bids, asks, counts) = self.history.iter().rev().find(|h| h.0 <= cutoff)?;
+        let (levels, shown) = match side {
+            Side::Bid => (bids, counts.0),
+            Side::Ask => (asks, counts.1),
+        };
+        let then = match levels.iter().find(|l| l.px == px) {
+            Some(l) => l.sz,
+            None if shown < visible_levels => Decimal::ZERO,
+            None if better(side, levels.last()?.px, px) => return None,
+            None => Decimal::ZERO,
+        };
+        let (now_sz, _) = self.displayed_n(side, px, visible_levels)?;
+        Some((now_sz - then).max(Decimal::ZERO))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use rust_decimal_macros::dec;
+
+    #[test]
+    fn fresh_size_is_growth_since_the_window_start() {
+        let mut m = Market::default();
+        m.apply_book(1_000, &[lv(dec!(100), dec!(5))], &[lv(dec!(101), dec!(2))]);
+        // Too early: no snapshot 400 ms old yet.
+        assert_eq!(m.fresh_sz(Side::Bid, dec!(100), 1_300, 20), None);
+        m.apply_book(1_200, &[lv(dec!(100), dec!(6))], &[lv(dec!(101), dec!(2))]);
+        m.apply_book(
+            1_500,
+            &[lv(dec!(100.5), dec!(1)), lv(dec!(100), dec!(8))],
+            &[lv(dec!(101), dec!(1))],
+        );
+        // At 1500 the baseline is the 1000 snapshot: 8 - 5 joined, the new level is all fresh,
+        // a shrinking level has nothing fresh.
+        assert_eq!(m.fresh_sz(Side::Bid, dec!(100), 1_500, 20), Some(dec!(3)));
+        assert_eq!(m.fresh_sz(Side::Bid, dec!(100.5), 1_500, 20), Some(dec!(1)));
+        assert_eq!(m.fresh_sz(Side::Ask, dec!(101), 1_500, 20), Some(dec!(0)));
+        // At 1650 the baseline moves to the 1200 snapshot, and the 1000 one is trimmed.
+        assert_eq!(m.fresh_sz(Side::Bid, dec!(100), 1_650, 20), Some(dec!(2)));
+        m.apply_book(1_700, &[lv(dec!(100), dec!(8))], &[lv(dec!(101), dec!(1))]);
+        assert_eq!(m.history.len(), 3);
+        // A full side deeper than the price in the baseline: unknown.
+        assert_eq!(m.fresh_sz(Side::Bid, dec!(99), 1_650, 1), None);
+    }
 
     fn lv(px: Decimal, sz: Decimal) -> Level {
         Level { px, sz, n: 1 }

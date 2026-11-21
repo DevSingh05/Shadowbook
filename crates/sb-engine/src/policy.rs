@@ -57,6 +57,9 @@ pub const ERR_TPSL_GROUPING: &str =
     "TP/SL orders in a grouping must be reduce-only trigger orders.";
 /// A `normalTpsl` child whose parent was rejected or ended unfilled. Wording is Shadowbook's own.
 pub const ERR_PARENT_NOT_PLACED: &str = "Parent order was not placed.";
+/// A priority grouping whose orders are not all IOC or all non-reduce-only ALO limits, or whose
+/// rate is above 100% (docs: for-developers/api/priority-fees). The wording is Shadowbook's own.
+pub const ERR_PRIORITY_GROUPING: &str = "Priority grouping needs every order IOC, or every order a non-reduce-only ALO, at a rate up to 100%.";
 /// Empty order, cancel or modify batch (`exchange.md` 12.5 names the case, not the string).
 pub const ERR_EMPTY_BATCH: &str = "Empty batch.";
 /// Modify target is not an open order. Recalled string.
