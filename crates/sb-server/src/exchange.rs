@@ -516,7 +516,9 @@ async fn user_signed(
             if a.amount.contains("subaccount:") {
                 return unsupported("Sub-accounts");
             }
-            let Some(amount) = parse_amount(&a.amount) else {
+            let Some(amount) =
+                parse_amount(&a.amount).and_then(|x| fit_precision(x, PERP_USD_DECIMALS))
+            else {
                 return err(eng::policy::ERR_INVALID_AMOUNT);
             };
             class_transfer(state, account, amount, a.to_perp).await
@@ -534,6 +536,20 @@ fn parse_amount(s: &str) -> Option<Decimal> {
         .parse::<Decimal>()
         .ok()
         .filter(|d| *d > Decimal::ZERO)
+}
+
+/// Perp balances are 6-decimal fixed point on mainnet.
+const PERP_USD_DECIMALS: u32 = 6;
+/// Spot balances keep at most this many decimals, fewer when the token's `weiDecimals` is lower.
+const SPOT_MAX_DECIMALS: u32 = 8;
+
+/// Truncates a transfer amount to the digits both sides can hold, so no view ever shows a
+/// balance mainnet could not have (issue #46). `None` when nothing is left. Unverified: mainnet
+/// may reject such an amount instead of truncating it (needs a signed testnet capture, #29);
+/// truncation was picked because it never creates money and keeps perp + spot adding up.
+fn fit_precision(amount: Decimal, decimals: u32) -> Option<Decimal> {
+    let t = amount.trunc_with_scale(decimals).normalize();
+    (t > Decimal::ZERO).then_some(t)
 }
 
 /// USDC of the first perp dex: what `usdClassTransfer` and the legacy `spotUser` move.
@@ -595,8 +611,8 @@ async fn send_asset(state: &AppState, account: &str, a: &sb_types::exchange::Sen
         return err(eng::policy::ERR_INVALID_AMOUNT);
     };
     let name = a.token.split(':').next().unwrap_or_default().to_string();
-    let index = if name == "USDC" {
-        Some(0)
+    let token = if name == "USDC" {
+        Some((0, SPOT_MAX_DECIMALS))
     } else {
         let request = serde_json::json!({"type": "spotMeta"});
         let up = state
@@ -605,9 +621,14 @@ async fn send_asset(state: &AppState, account: &str, a: &sb_types::exchange::Sen
             .await;
         serde_json::from_slice::<sb_types::info::SpotMeta>(&up.body)
             .ok()
-            .and_then(|m| m.tokens.iter().find(|t| t.name == name).map(|t| t.index))
+            .and_then(|m| {
+                m.tokens
+                    .iter()
+                    .find(|t| t.name == name)
+                    .map(|t| (t.index, t.wei_decimals))
+            })
     };
-    let Some(index) = index else {
+    let Some((index, wei_decimals)) = token else {
         return err(ERR_TOKEN_NOT_COLLATERAL);
     };
     let pool = |dex: &str| -> Result<eng::Pool, &'static str> {
@@ -625,6 +646,13 @@ async fn send_asset(state: &AppState, account: &str, a: &sb_types::exchange::Sen
     let (from, to) = match (pool(&a.source_dex), pool(&a.destination_dex)) {
         (Ok(f), Ok(t)) => (f, t),
         (Err(m), _) | (_, Err(m)) => return err(m),
+    };
+    let decimals = |p: &eng::Pool| match p {
+        eng::Pool::Spot => SPOT_MAX_DECIMALS.min(wei_decimals),
+        eng::Pool::Perp(_) => PERP_USD_DECIMALS,
+    };
+    let Some(amount) = fit_precision(amount, decimals(&from).min(decimals(&to))) else {
+        return err(eng::policy::ERR_INVALID_AMOUNT);
     };
     transfer(
         state,

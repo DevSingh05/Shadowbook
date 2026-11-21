@@ -112,6 +112,39 @@ async fn spot_buy_and_sell_against_the_mirrored_book() {
         .await;
     assert_eq!(cs["marginSummary"]["accountValue"], "9000.0");
 
+    // Digits past perp's 6 decimals are cut off, so both views still add up (issue #46).
+    let r = t
+        .exchange(&user_signed(
+            &w,
+            json!({"type": "usdClassTransfer", "amount": "1.23456789", "toPerp": false}),
+        ))
+        .await;
+    assert_eq!(r["status"], "ok", "{r}");
+    let s = t.info(spot.clone()).await;
+    assert_eq!(
+        dec(&balance(&s, "USDC")["total"]),
+        "1001.234567".parse::<Decimal>().unwrap()
+    );
+    let cs = t
+        .info(json!({"type": "clearinghouseState", "user": w.address}))
+        .await;
+    assert_eq!(cs["marginSummary"]["accountValue"], "8998.765433");
+    // Nothing left after truncation: rejected, nothing moves.
+    let r = t
+        .exchange(&user_signed(
+            &w,
+            json!({"type": "usdClassTransfer", "amount": "0.0000001", "toPerp": false}),
+        ))
+        .await;
+    assert_eq!(r["status"], "err", "{r}");
+    let r = t
+        .exchange(&user_signed(
+            &w,
+            json!({"type": "usdClassTransfer", "amount": "1.234567", "toPerp": true}),
+        ))
+        .await;
+    assert_eq!(r["status"], "ok", "{r}");
+
     // The spot book is served from the mirror.
     let book = t.info(json!({"type": "l2Book", "coin": "@107"})).await;
     assert_eq!(book["levels"][1][0]["px"], "71.844", "{book}");
