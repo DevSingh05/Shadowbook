@@ -145,8 +145,10 @@ impl QueueState {
     /// or `through` it (strictly worse for the taker). `remaining` is the order's open size and
     /// `paper_used` the part of this row already given to paper orders with priority over this one.
     ///
-    /// Over one block the fills add up to `min(remaining, max(0, V_at + V_through − ahead))`, with
-    /// one fill per row that overflows. Returns the size to fill from this row, if any.
+    /// Over one block the fills add up to `min(remaining, max(0, V_at − ahead) + V_through)`, with
+    /// one fill per row that overflows. A print through the price proves the level was consumed,
+    /// so that volume reaches the order whatever the estimate says; only volume at the price has
+    /// to clear the estimated queue first. Returns the size to fill from this row, if any.
     pub fn on_trade(
         &mut self,
         time: TimeMs,
@@ -173,9 +175,13 @@ impl QueueState {
         } else if self.ahead.is_none() && !through {
             return self.unknown_at(v);
         }
-        let absorbed = self.blk_left.min(v);
-        self.blk_left -= absorbed;
-        let overflow = v - absorbed;
+        let overflow = if through {
+            v
+        } else {
+            let absorbed = self.blk_left.min(v);
+            self.blk_left -= absorbed;
+            v - absorbed
+        };
         if !through {
             self.traded_since_sample += v;
             if let Some(a) = self.ahead {
@@ -265,13 +271,13 @@ mod tests {
         assert!(q.on_trade(1, dec!(4), false, dec!(3), dec!(0)).is_none());
         assert_eq!(q.ahead, Some(dec!(6)));
         assert_eq!(q.source, QueueSource::Trade);
-        // Next block: 5 at the price and 2 through. fill = min(3, 5 + 2 - 6) = 1, from the
-        // through row; ahead = max(0, 6 - 5) = 1 (only V_at moves it).
+        // Next block: 5 at the price and 2 through. fill = min(3, max(0, 5 - 6) + 2) = 2, from
+        // the through row; ahead = max(0, 6 - 5) = 1 (only V_at moves it).
         assert!(q.on_trade(2, dec!(5), false, dec!(3), dec!(0)).is_none());
         let (sz, info) = q
             .on_trade(2, dec!(2), true, dec!(3), dec!(0))
             .expect("fill");
-        assert_eq!(sz, dec!(1));
+        assert_eq!(sz, dec!(2));
         assert_eq!(info.source, QueueSource::TradeThrough);
         assert_eq!(
             (info.ahead, info.ahead_lo, info.ahead_hi),

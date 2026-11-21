@@ -138,6 +138,9 @@ pub fn liquidation_px(meta: &AssetMeta, szi: Sz, mark_px: Px, margin_available: 
     (px > Decimal::ZERO).then_some(px)
 }
 
+/// Decimals kept when a partial close splits the cost basis.
+const COST_BASIS_DP: u32 = 12;
+
 /// What one fill does to a position.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PositionChange {
@@ -162,29 +165,27 @@ pub fn apply_fill(szi: Sz, entry_ntl: Usd, side: Side, px: Px, sz: Sz) -> Positi
     let reducing = !szi.is_zero() && (szi > zero) != (delta > zero);
     let closed = if reducing { sz.min(szi.abs()) } else { zero };
     let opened = sz - closed;
-    let entry_px = if szi.is_zero() {
-        zero
-    } else {
-        entry_ntl / szi.abs()
-    };
     let pos_sign = if szi > zero {
         Decimal::ONE
     } else {
         Decimal::NEGATIVE_ONE
     };
+    // Cost basis the closed part takes with it. A full close takes all of it, a partial close its
+    // share at a fixed scale, so that realised PnL plus the cost basis left behind always adds up
+    // to the cash that moved, with no division dust.
+    let removed = if !reducing {
+        zero
+    } else if closed == szi.abs() {
+        entry_ntl
+    } else {
+        (entry_ntl * closed / szi.abs()).round_dp(COST_BASIS_DP)
+    };
     let closed_pnl = if reducing {
-        pos_sign * (px - entry_px) * closed
+        pos_sign * (px * closed - removed)
     } else {
         zero
     };
-    let mut ntl = entry_ntl;
-    if reducing {
-        ntl = if closed == szi.abs() {
-            zero
-        } else {
-            ntl - entry_px * closed
-        };
-    }
+    let mut ntl = entry_ntl - removed;
     ntl += px * opened;
     let long = |l: bool| if l { "Long" } else { "Short" };
     let dir = if !reducing {

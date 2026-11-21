@@ -22,6 +22,14 @@ pub struct Market {
     pub oracle_px: Option<Px>,
     /// Price of the last real trade.
     pub last_trade_px: Option<Px>,
+    /// Bid and ask levels in the last full snapshot. A side that arrived with fewer levels than
+    /// the feed delivers is fully visible; the mirrored side itself can be shorter than the
+    /// snapshot because trades and top-of-book updates remove levels from it.
+    #[serde(default)]
+    pub book_levels: (usize, usize),
+    /// Hour (nearest, since the epoch) of the last funding settlement applied to the coin.
+    #[serde(default)]
+    pub last_funding_hour: Option<u64>,
     /// Size paper takers took from bid levels since those levels were last sampled.
     used_bids: Vec<(Px, Sz)>,
     /// Same for asks.
@@ -74,6 +82,7 @@ impl Market {
         self.asks = asks.to_vec();
         self.book_time = time_ms;
         self.depth_known = true;
+        self.book_levels = (bids.len(), asks.len());
         self.used_bids.clear();
         self.used_asks.clear();
     }
@@ -152,7 +161,11 @@ impl Market {
         if let Some(l) = levels.iter().find(|l| l.px == px) {
             return Some(l.sz);
         }
-        if self.depth_known && levels.len() < visible_levels {
+        let shown = match side {
+            Side::Bid => self.book_levels.0,
+            Side::Ask => self.book_levels.1,
+        };
+        if self.depth_known && shown < visible_levels {
             return Some(Decimal::ZERO);
         }
         let worst = levels.last()?.px;

@@ -203,8 +203,10 @@ struct Tracked {
     /// Real volume traded at or through the price since placement.
     traded: Decimal,
     filled: Decimal,
-    /// Current block: its time, the real volume at or through, and the paper fills in it.
+    /// Current block: its time, the real volume at the price, the paper fills in it, and the
+    /// real volume strictly through the price.
     block: (u64, Decimal, Decimal),
+    block_through: Decimal,
 }
 
 impl Tracked {
@@ -357,8 +359,13 @@ fn replay(file: &str, coin: &str) -> (Stats, String) {
                 t.traded += *sz;
                 if t.block.0 != *time_ms {
                     t.block = (*time_ms, Decimal::ZERO, Decimal::ZERO);
+                    t.block_through = Decimal::ZERO;
                 }
-                t.block.1 += *sz;
+                if *px == t.px {
+                    t.block.1 += *sz;
+                } else {
+                    t.block_through += *sz;
+                }
             }
         }
         let fx = e.apply_event(ev);
@@ -403,17 +410,20 @@ fn replay(file: &str, coin: &str) -> (Stats, String) {
                 t.filled,
                 t.traded
             );
-            // Within the block: fills <= volume at-or-through minus the optimistic queue ahead.
+            // Within the block: fills <= volume at the price beyond the optimistic queue ahead,
+            // plus all volume through the price (a print through the price proves the level was
+            // consumed, so it is not offset by the queue estimate).
             let info = f.queue.expect("resting fills carry estimator details");
             assert!(
                 info.ahead_lo >= Decimal::ZERO && info.ahead.is_none_or(|a| a >= info.ahead_lo)
             );
             assert!(
-                t.block.2 <= (t.block.1 - info.ahead_lo).max(Decimal::ZERO),
-                "block fills {} > traded {} - ahead_lo {}",
+                t.block.2 <= (t.block.1 - info.ahead_lo).max(Decimal::ZERO) + t.block_through,
+                "block fills {} > max(0, at {} - ahead_lo {}) + through {}",
                 t.block.2,
                 t.block.1,
-                info.ahead_lo
+                info.ahead_lo,
+                t.block_through
             );
             stats.resting_fills += 1;
         }
@@ -561,6 +571,7 @@ fn replay(file: &str, coin: &str) -> (Stats, String) {
                             traded: Decimal::ZERO,
                             filled: Decimal::ZERO,
                             block,
+                            block_through: Decimal::ZERO,
                         },
                     );
                     stats.resting_orders += 1;

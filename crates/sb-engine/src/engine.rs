@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rust_decimal::Decimal;
+use rust_decimal::{Decimal, RoundingStrategy};
 use rust_decimal_macros::dec;
 use sb_core::{Address, AssetMeta, Coin, Level, MarketEvent, Px, Side, Sz, TimeMs, Usd};
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,7 @@ use crate::rules;
 use crate::types::*;
 
 const MS_PER_DAY: u64 = 86_400_000;
+const MS_PER_HOUR: u64 = 3_600_000;
 /// The cancel error of `exchange.md` 13.1.
 const ERR_MISSING_ORDER: &str = "Order was never placed, already canceled, or filled.";
 
@@ -250,8 +251,15 @@ impl Engine {
                 rate,
                 oracle_px,
             } => {
-                self.markets.entry(coin.clone()).or_default().oracle_px = Some(*oracle_px);
-                self.settle_funding(coin, *time_ms, *rate, *oracle_px, &mut fx);
+                let m = self.markets.entry(coin.clone()).or_default();
+                m.oracle_px = Some(*oracle_px);
+                // Funding settles once per hour (trading-rules 8.2). A settlement delivered again
+                // (a feed reconnect, a replayed recording) must not be paid twice.
+                let hour = time_ms.saturating_add(MS_PER_HOUR / 2) / MS_PER_HOUR;
+                if m.last_funding_hour.is_none_or(|h| hour > h) {
+                    m.last_funding_hour = Some(hour);
+                    self.settle_funding(coin, *time_ms, *rate, *oracle_px, &mut fx);
+                }
             }
             MarketEvent::Gap { coin, reason, .. } => {
                 for o in self.orders.values_mut().filter(|o| o.status.is_open()) {
@@ -634,8 +642,13 @@ impl Engine {
         order.status = reason.status();
         let oid = order.oid;
         if let Some(acct) = self.accounts.get_mut(&order.account) {
+            // A cloid keeps naming its live order: a rejected reuse must not take it over.
             if let Some(c) = &order.cloid
-                && reason != RejectReason::DuplicateCloid
+                && !acct
+                    .cloids
+                    .get(c)
+                    .and_then(|o| self.orders.get(o))
+                    .is_some_and(|o| o.status.is_open())
             {
                 acct.cloids.insert(c.clone(), oid);
             }
@@ -1064,6 +1077,15 @@ impl Engine {
             else {
                 continue;
             };
+            // The estimate is a real number but an execution is a whole number of lots: round the
+            // overflow down, so no fill or position ever has a size the lot rule forbids.
+            if let Some(meta) = self.assets.get(coin) {
+                fill_sz =
+                    fill_sz.round_dp_with_strategy(meta.sz_decimals, RoundingStrategy::ToZero);
+                if fill_sz.is_zero() {
+                    continue;
+                }
+            }
             let (account, reduce_only) = (order.account.clone(), order.reduce_only);
             let szi = self
                 .accounts
