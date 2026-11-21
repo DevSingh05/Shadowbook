@@ -71,6 +71,11 @@ pub struct ServerConfig {
     pub starting_balance: Decimal,
     /// Create and fund a paper account the first time an unknown address signs an action.
     pub auto_create: bool,
+    /// Create and fund a paper account the first time a user-scoped `/info` request
+    /// (`clearinghouseState`, `openOrders`, `userFills`, ...) or user websocket subscription
+    /// names an address that is neither an account nor a registered agent. Bots such as nofx
+    /// read their balance before they sign anything and refuse to start on zero (issue #34).
+    pub fund_on_read: bool,
     /// Modelled order latency: a command lands at the feed's latest exchange time plus this many
     /// milliseconds, and the HTTP reply is sent once the feed has moved past that time. 200 ms is
     /// roughly what a request to mainnet costs between arriving at an API server and being
@@ -82,7 +87,9 @@ pub struct ServerConfig {
     /// Reject orders whose builder was not approved with `approveBuilderFee` (mainnet behaviour).
     /// Off by default because nofx, ccxt and Hummingbot attach a builder unasked.
     pub strict_builder: bool,
-    /// The chain assumed for an L1 signature when neither candidate signer is known.
+    /// The chain assumed for an L1 signature when neither candidate signer is known. It is also
+    /// the network the mirror presents as: a user-signed action whose `hyperliquidChain` names
+    /// the other one is refused, as Hyperliquid does.
     pub default_source: DefaultSource,
     /// Where engine snapshots are kept. `None` disables persistence.
     pub data_dir: Option<PathBuf>,
@@ -122,6 +129,7 @@ impl Default for ServerConfig {
             upstream_ws: sb_feed::config::MAINNET_WS_URL.to_string(),
             starting_balance: Decimal::from(10_000),
             auto_create: true,
+            fund_on_read: true,
             latency_ms: 200,
             cancel_share: Decimal::new(5, 1),
             strict_builder: false,

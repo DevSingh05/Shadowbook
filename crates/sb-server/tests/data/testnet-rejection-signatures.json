@@ -1,0 +1,204 @@
+{
+  "signer": "0x3ea062171b57713acbbf933359f2735e23612dfd",
+  "01-valid-order-unfunded": {
+    "r": "0x5c4d6b5a1fa91b701ad6c35273350696dd83bccf4b66cfb0a1828dcf001cb3a5",
+    "s": "0x64207a15f8081ee479962fccb4efd75a6bfcfa8935b93d3c0c732d10f0f0a762",
+    "v": 28
+  },
+  "02-tick-size": {
+    "r": "0x908c551fc02d6188e063d2ac601acc77fa8eae47b14c0406f6b2b3cf76e638b2",
+    "s": "0x1d023b530c58252541da4d5f4685ea91d12a4667d0e340e808a2cb9efea93cdd",
+    "v": 27
+  },
+  "03-lot-size": {
+    "r": "0x1fcf1823ec4f667425f7844ffe9b61b7e58a3ba4294451146b49f5098403fb7a",
+    "s": "0x798d8fd876ed6ad527611c4a5b58787d8e19e4c209d4fdb1884846c9b86cf708",
+    "v": 28
+  },
+  "04-min-notional": {
+    "r": "0xb941f2b6e5d8c1b50c124ef9afda2ed2f344ffdb35f26b0a8886a03ce172b88",
+    "s": "0x45527803b4036abfc96ec5f1e052440fcd76e1802845cf3d8d1555abfb68e4f6",
+    "v": 28
+  },
+  "05-bad-asset": {
+    "r": "0xd1612bf91b03409b18300832aa45d7f839a7c8800387abfee8adde8ffa70757f",
+    "s": "0x3b5fd84bb26b4d046c4052568bc1e1cf8ed92c81ea66138cd9b795f7d95e924b",
+    "v": 27
+  },
+  "06-price-band": {
+    "r": "0xb2c4f6e6a39734c94dfc909000e1634c414b1e2909aad0cd46e3dbe5d977b25c",
+    "s": "0x3dcd3c3e61065c601e2ec61dd171c537f463270933b4a7a366abb925e3fff7be",
+    "v": 27
+  },
+  "07-invalid-tif": {
+    "r": "0x79e614c833b6c46052b149bb9a97e3b815829267d88b20765b243b6f02ecf4a5",
+    "s": "0x43faf59ab1ac29764927b84cca4d0f51436c7caf292b0dfac1f88cc9a8fa8890",
+    "v": 28
+  },
+  "08-reduce-only-no-position": {
+    "r": "0xe9e219925d5c5ea6c03ee5fe368fa62e5a0216fb0a31bffc72d94906be5680b8",
+    "s": "0x1e555d04e2218e582a0521443a574762d18abfb82748d64760df8d0680f74a78",
+    "v": 27
+  },
+  "09-bad-trigger-px": {
+    "r": "0xda83241deca396988d0c694e16d67cf5f81fbc27d67f5b57d73a0cb38869e1f3",
+    "s": "0x31dab8f27a95178f58d076b5f3463f0aa98f65a3735155f243c2ac1fe39c6618",
+    "v": 28
+  },
+  "10-cancel-unknown-oid": {
+    "r": "0xad51225dc446ee63e0cc4fe45c3ade064173e70bedd42b81ab3e94970b6acc98",
+    "s": "0x79cb3ce6f80dcd472989640897ed515e8f5c916f06b46b0ca7c59afa3eeb5e4c",
+    "v": 28
+  },
+  "11-modify-unknown-oid": {
+    "r": "0x1eb65f0cdd406cbba2d067d9982238671e8051319a2f0731934e593f66ead78",
+    "s": "0x3ea2ce26895d6821ed277ae29dc17f868eb573bf1d58b34df3e3ba5030811835",
+    "v": 28
+  },
+  "12-leverage-above-max": {
+    "r": "0xef95677dee93816147b4170a0d285aad09952cf37be09ffb4397e76d4433eeea",
+    "s": "0x60dbb154b7c8d5e51466ac28a9f0910ae330eb30c2b03169b9465c3099c183c0",
+    "v": 28
+  },
+  "13-isolated-margin-no-position": {
+    "r": "0x87e17bd9700ef7771d9fe00a27478a3ec87532a3e09ba3d20f0282e00d333cb2",
+    "s": "0x7fdc6bd6a7181e3ce016f13657543c555cbae9a746562c367a17063be3a02ff2",
+    "v": 28
+  },
+  "14-nonce-too-old": {
+    "r": "0x9bef1656b4b8073c602656588fcb3b06446900ed8c046a9143d28805bf0afa86",
+    "s": "0x50028d94fe45350cd3b42678e5828b319ab6e92aa2fbc2a26d73383323bc1f81",
+    "v": 27
+  },
+  "15-nonce-too-new": {
+    "r": "0xad25e7daa0399f450ab7dc34063848913316e224184954a351d81e909427f405",
+    "s": "0x7e8e75913321adc2b484804ac01256f67286b3f8a05b8412a61ccbf67f7e00c0",
+    "v": 28
+  },
+  "16-expires-after-past": {
+    "r": "0x4801a7c3c16011df60488167949ad1022bdc72216737eef2602fec1c51e04d2a",
+    "s": "0x3482ea73908237f3429efe9ac15f6ca8463f24abb729de50ab799bf3979cadb3",
+    "v": 27
+  },
+  "17-wrong-signature-r-flipped": {
+    "r": "0x7450e5671e0e5e2a098b73243ce2955224a667cc5da9d457eb0104453a5e58a0",
+    "s": "0x1fabb36926e26f7b7bd9e0ccc86732abef768013964118c20c7a72e94c4285f5",
+    "v": 28
+  },
+  "18-mainnet-source-signature": {
+    "r": "0x2a9a8853fa9f1b9b54d5f00d7aede744fbd0fff3d697061a9bc827b16d446009",
+    "s": "0x5b7b82384d3d5ec205b497c0748628f677d4d85a4e5c7837aaaab43fc9f8ee2e",
+    "v": 28
+  },
+  "19-zero-size": {
+    "r": "0xc58706e28bd4e1d5a089a8643cac3122e29173732d20c259daf1c1988eaeb5a3",
+    "s": "0x17e432374e59df7d3a6242275a867d80a86d2a0a30323a76c2f336cde6f0398a",
+    "v": 27
+  },
+  "20-zero-price": {
+    "r": "0xa5533cb496d11a043257fe3bde047d86ba2b1c65403e10df72c90e1d7db38954",
+    "s": "0x54786cb564748fc1bf79083ba0522ff946d7d05358849a53b9814895e9075a00",
+    "v": 27
+  },
+  "21-trailing-zero-price": {
+    "r": "0xea64f67e94a897193938417f475a306eb8bb9bc1e08c2ba8d1ab6d8c7e54d1cf",
+    "s": "0x45d483450de9a53696ff9548064826cf8417365832317d21e26ff9a65360fbac",
+    "v": 27
+  },
+  "22-schedule-cancel-too-soon": {
+    "r": "0xcd9ac2cae24d8ce6021b3014685bc69552365563fec725481a83c49d990c19aa",
+    "s": "0x7db9462717e69b838510a514ced6bfee89f03cda1c2983d270a9756a4e1d58c8",
+    "v": 27
+  },
+  "23-noop": {
+    "r": "0x6ba1f15de11cd3ae47fd864f245f4d8446d8293b9ce3c3619398fb96ffc9b539",
+    "s": "0x1f037b5dd47ef8f6eecee37007a77131c396a338eeb8450eb97f43eeb97d9dc3",
+    "v": 27
+  },
+  "24-empty-order-batch": {
+    "r": "0x39885f259496bad58a07465f6abdea7fd463e59632087674c69e221a130e0782",
+    "s": "0x770c7a840cbdd3eae06f765fac0b8b942d9404255289d3e36f920a7684f8758c",
+    "v": 28
+  },
+  "25-unknown-action-type": {
+    "r": "0xaaec7919fc2319f86a14653ec2832b6e2d14d2b71d12462969384dc8180125e0",
+    "s": "0x725e857f866e44e83d6e24485c9b00a5a77509484faa7bbe25877d44121a758c",
+    "v": 28
+  },
+  "26-missing-signature": null,
+  "27-usd-class-transfer-unfunded": {
+    "r": "0x6f6bfa3cccd5d96198ba2ed92a801a7ba7a92d7dfdce2b8229ebdb55547d88e0",
+    "s": "0x8c87b759350b2a523f0bd6736e147d9fd9b62ec538c1453260ad764534b94cb",
+    "v": 28
+  },
+  "28-approve-agent-unfunded": {
+    "r": "0x5cea50276cdd97e4608ce7187872b38a7d98d08b0797f42b6fc855f5f35ddc4a",
+    "s": "0x127540d7c045f4abc6d5ff6bf2f0341cd467b78de533050ec20192bc91570bbb",
+    "v": 27
+  },
+  "29-vault-address-unknown": {
+    "r": "0x665996df72512ec122e71b68d1b2f466e5da55a20ba69e1991cafb229b8cc740",
+    "s": "0x7a50f8cd04686eb86052de5710dfce58b12af08b85a98ac0ba1184647d27aa7f",
+    "v": 28
+  },
+  "30-user-signed-mainnet-chain-on-testnet": {
+    "r": "0x9533e5a74cfb1397adfed8f27b9f354f91b7b5db021dc20764b65f9aa86a1ad0",
+    "s": "0x63a771c25c17aab21ff8db587628579bb54e732b4cf1932db40bd09c73c2bc07",
+    "v": 27
+  },
+  "31-price-as-number": {
+    "r": "0x3402296ee070aa8ae55c8e9c4605f415bf53a1a456738d0c76506890c64b9313",
+    "s": "0x39894de0e1b1cc9de818e3481e736822431bfa9538b46691fb8c95ce9aab9aa5",
+    "v": 28
+  },
+  "32-negative-size": {
+    "r": "0x6d6608ef4cf1454cc067d78602ccaa460c3bf599dbc0430010d1f72136a681df",
+    "s": "0x23cc6f6c5b7a0872ff941d14040be7125a45e372051eb3d03e43a775f9bcefce",
+    "v": 27
+  },
+  "33-cloid-malformed": {
+    "r": "0x2d9ceda1ee855a93abbcce704278d6ede9cbc5a7720979037705893653e24692",
+    "s": "0x3c9da5de29694e910e79b331ba78499e0ee50457bff29d86e50560e1ccdf17f",
+    "v": 28
+  },
+  "34-missing-grouping": {
+    "r": "0x2a435ad617eadb68fd22b6af3727a5e10b65e26a96a0137cdc1397cf4c48a937",
+    "s": "0x361f2d0a13343471ec790b369b77f038050d1f29fa334d3fefc0f6445815f222",
+    "v": 28
+  },
+  "35-sig-v-as-0-1": {
+    "r": "0xe30e1b45c607db58fe14294c575a6f74824d9d3b2bcf0fa3b209ea61b0fcd134",
+    "s": "0x328e3ca05ad3b7861b9686bf995b62b1ec6884f071663a4067f8cdd3179f8c37",
+    "v": 0
+  },
+  "36-sig-r-s-zero-padded-68": {
+    "r": "0x0071aa6065af75b16c7307ecd922fd66007e1e830955c19b4f3be44dc65db90124",
+    "s": "0x000d377c64307af266bf547e0c195b64edbe96ba4f3d59f77437d12fce4cbf48a4",
+    "v": 27
+  },
+  "37-sig-r-uppercase-hex": {
+    "r": "0xAC57D7C2A4A380FF0C2A9064B72D8F2CC5799AB4FAEE47B7B458A821A7AD756A",
+    "s": "0x6bf51b8dbe0d14d958b05bceaec4b4acd7c8cf5ea8ea21d3ac4dd2d49bb3be28",
+    "v": 27
+  },
+  "38-sig-v-29": {
+    "r": "0x92947b707a5b6e046acbe361fa683196be007805c477adb16884dd4352bc0344",
+    "s": "0x30131d170181db87f073f348ed146c936fdcb33a001d869d74e0a0a6f979859b",
+    "v": 29
+  },
+  "39-nonce-as-string": {
+    "r": "0x45fa8ef2da78ecc8ace0fdda9172223a1a2838165de39ec8cc1d06ae75c87d0a",
+    "s": "0x724a2d3c4fe552fc33df5de59c17b89fa0aff62a6bbb65031e704b794908691",
+    "v": 27
+  },
+  "40-builder-unapproved": {
+    "r": "0x31184ed11186e585bb254a48e52305fabf37fba99c0067541144358249c31dec",
+    "s": "0x33d2e972a64abbb22fba20b40035669ff61641d500e1a7d9cddee00bd89824fd",
+    "v": 27
+  },
+  "41-sig-r-no-0x-prefix": {
+    "r": "6c944225d2a4291395c8454232b34114fa6e29b8ee6396e3ff5c8ebb24eaaf09",
+    "s": "0x4817a212213dfb504d030b856cba133e474b81c9b740a8209afbbac6a56bf858",
+    "v": 28
+  }
+}

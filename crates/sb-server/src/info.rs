@@ -244,7 +244,7 @@ async fn extra(state: &AppState, ty: &str, body: &Value) -> Reply {
     else {
         return Reply::e422();
     };
-    state.registry().seen.insert(user.as_str().to_string());
+    state.note_user(user.as_str()).await;
     match ty {
         // Paper accounts are standard mode (ARCHITECTURE: "Accounts are standard mode").
         "userAbstraction" => Reply::json(&"default"),
@@ -368,7 +368,7 @@ async fn account_request(state: &AppState, request: InfoRequest) -> Reply {
         | InfoRequest::SubAccounts { user } => user.as_str().to_string(),
         _ => return Reply::e422(),
     };
-    state.registry().seen.insert(user.clone());
+    state.note_user(&user).await;
 
     match request {
         InfoRequest::ClearinghouseState { dex, .. } => {
@@ -504,16 +504,12 @@ async fn account_request(state: &AppState, request: InfoRequest) -> Reply {
             Reply::json(&agents)
         }
         InfoRequest::UserRole { .. } => {
-            view(state, move |e| {
-                if e.has_account(&user) {
-                    winfo::UserRole::User
-                } else if let Some(master) = e.resolve_signer(&user) {
-                    winfo::UserRole::Agent {
-                        user: master.to_string(),
-                    }
-                } else {
-                    winfo::UserRole::Missing
-                }
+            view(state, move |e| match e.resolve_signer(&user) {
+                Some(master) if master != user => winfo::UserRole::Agent {
+                    user: master.to_string(),
+                },
+                Some(_) => winfo::UserRole::User,
+                None => winfo::UserRole::Missing,
             })
             .await
         }

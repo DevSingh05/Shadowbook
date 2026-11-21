@@ -4,7 +4,7 @@
 //! implements both directions (verify and sign) for each:
 //!
 //! * **L1 actions** (orders, cancels, leverage…): the action is msgpack-encoded
-//!   in the key order the client sent, hashed with the nonce, vault marker and
+//!   in the key order of the `Value` given, hashed with the nonce, vault marker and
 //!   optional expiry, and the hash is signed inside a "phantom agent" EIP-712
 //!   struct. See [`l1_action_hash`], [`recover_l1_candidates`], [`sign_l1_action`].
 //! * **User-signed actions** (approvals, transfers): an EIP-712 message built
@@ -13,7 +13,10 @@
 //!
 //! [`action_scheme`] tells which one an action uses. Actions are taken as
 //! [`serde_json::Value`] with `preserve_order` enabled, never as typed structs,
-//! because the hash must cover exactly what the client hashed.
+//! so this crate hashes exactly the bytes it is given. Hyperliquid hashes its
+//! own typed re-serialisation of an L1 action rather than the received text;
+//! `sb-server` reproduces that by passing `sb_types::L1Action::canonical`
+//! serialised to a `Value` (testnet captures 21 and 34).
 //!
 //! Nothing here touches the network, the clock or randomness.
 

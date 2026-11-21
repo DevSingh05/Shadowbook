@@ -49,8 +49,10 @@ Config file (TOML), every key optional:
   latency_ms = 200
   cancel_share = \"0.5\"
   auto_create = true
+  fund_on_read = true              # fund an address the first time a user-scoped read names it
   strict_builder = false
-  default_source = \"testnet\"      # chain assumed for a first-seen signer: testnet | mainnet
+  default_source = \"testnet\"      # chain clients sign for: testnet | mainnet (also the
+                                   # hyperliquidChain user-signed actions must carry)
   data_dir = \"data\"
   liquidations = true              # liquidate below maintenance margin on mark updates
   liquidation_partial_threshold = \"100000\"   # notional above which 20% goes at a time
@@ -122,13 +124,18 @@ struct ServeArgs {
     #[arg(long, action = ArgAction::SetTrue)]
     no_auto_create: bool,
 
+    /// Do not fund an address the first time a user-scoped /info request or websocket
+    /// subscription names it; such an address then reads as an empty account until it signs.
+    #[arg(long, action = ArgAction::SetTrue)]
+    no_fund_on_read: bool,
+
     /// Reject orders whose builder fee was not approved, as mainnet does. Off by default
     /// because several clients attach a builder without asking.
     #[arg(long, action = ArgAction::SetTrue)]
     strict_builder: bool,
 
-    /// Chain assumed for an L1 signature from a signer seen for the first time
-    /// [default: testnet].
+    /// Chain assumed for an L1 signature from a signer seen for the first time, and the
+    /// `hyperliquidChain` user-signed actions must name [default: testnet].
     #[arg(long, value_enum, value_name = "CHAIN")]
     default_source: Option<SourceArg>,
 
@@ -223,6 +230,9 @@ fn build_config(args: &ServeArgs) -> anyhow::Result<ServerConfig> {
     }
     if args.no_auto_create {
         cfg.auto_create = false;
+    }
+    if args.no_fund_on_read {
+        cfg.fund_on_read = false;
     }
     if args.strict_builder {
         cfg.strict_builder = true;

@@ -268,6 +268,8 @@ fn typed_l1_actions_msgpack_to_the_hashed_bytes() {
             continue;
         }
         let typed: L1Action = serde_json::from_value(v["action"].clone()).expect("parse action");
+        // Every SDK already signs the canonical form, so canonicalizing changes nothing.
+        assert_eq!(typed.canonical(), typed, "{name}");
         let bytes = rmp_serde::to_vec_named(&typed).expect("msgpack");
         let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(
@@ -278,4 +280,52 @@ fn typed_l1_actions_msgpack_to_the_hashed_bytes() {
         checked += 1;
     }
     assert_eq!(checked, 30);
+}
+
+/// What Hyperliquid's typed parse accepts and how it re-serializes it (testnet captures 21, 32,
+/// 33 and 34; `L1Action::canonical`).
+#[test]
+fn canonical_reserialization_matches_the_testnet_captures() {
+    let parse = |text: &str| serde_json::from_str::<L1Action>(text);
+    // 34: a missing grouping is defaulted and then part of the hashed action.
+    let a = parse(
+        r#"{"type":"order","orders":[{"a":3,"b":true,"p":"50000","s":"0.001","r":false,"t":{"limit":{"tif":"Gtc"}}}]}"#,
+    )
+    .expect("grouping defaults");
+    assert_eq!(
+        serde_json::to_string(&a.canonical()).expect("ser"),
+        r#"{"type":"order","orders":[{"a":3,"b":true,"p":"50000","s":"0.001","r":false,"t":{"limit":{"tif":"Gtc"}}}],"grouping":"na"}"#
+    );
+    // 21: numbers are printed back canonically; hex in lower case; key order is the struct's.
+    let a = parse(
+        r#"{"grouping":"na","type":"order","orders":[{"b":true,"a":3,"p":"50000.0","s":"1e-3","r":false,"t":{"trigger":{"tpsl":"sl","triggerPx":"-0","isMarket":true}},"c":"0x000000000000000000000000000000AB"}],"builder":{"b":"0x000000000000000000000000000000000000DEAD","f":10}}"#,
+    )
+    .expect("parses");
+    assert_eq!(
+        serde_json::to_string(&a.canonical()).expect("ser"),
+        r#"{"type":"order","orders":[{"a":3,"b":true,"p":"50000","s":"0.001","r":false,"t":{"trigger":{"isMarket":true,"triggerPx":"0","tpsl":"sl"}},"c":"0x000000000000000000000000000000ab"}],"grouping":"na","builder":{"b":"0x000000000000000000000000000000000000dead","f":10}}"#
+    );
+    // `f: false` is dropped by the re-serialization (`exchange.md` 4.2).
+    let a = parse(r#"{"type":"cancel","cancels":[{"a":0,"o":1}],"f":false}"#).expect("cancel");
+    assert_eq!(
+        serde_json::to_string(&a.canonical()).expect("ser"),
+        r#"{"type":"cancel","cancels":[{"a":0,"o":1}]}"#
+    );
+    // The web UI's tif parses.
+    assert!(
+        parse(r#"{"type":"order","orders":[{"a":3,"b":true,"p":"1","s":"1","r":false,"t":{"limit":{"tif":"FrontendMarket"}}}],"grouping":"na"}"#)
+            .is_ok()
+    );
+    // 32, 33 and friends: wire-type errors.
+    for bad in [
+        r#"{"type":"order","orders":[{"a":3,"b":true,"p":"50000","s":"-0.001","r":false,"t":{"limit":{"tif":"Gtc"}}}],"grouping":"na"}"#,
+        r#"{"type":"order","orders":[{"a":3,"b":true,"p":"-1","s":"1","r":false,"t":{"limit":{"tif":"Gtc"}}}],"grouping":"na"}"#,
+        r#"{"type":"order","orders":[{"a":3,"b":true,"p":"1","s":"1","r":false,"t":{"trigger":{"isMarket":true,"triggerPx":"-5","tpsl":"sl"}}}],"grouping":"na"}"#,
+        r#"{"type":"order","orders":[{"a":3,"b":true,"p":"50000","s":"0.001","r":false,"t":{"limit":{"tif":"Gtc"}},"c":"0x12"}],"grouping":"na"}"#,
+        r#"{"type":"order","orders":[],"grouping":"na","builder":{"b":"0xdead","f":1}}"#,
+        r#"{"type":"cancelByCloid","cancels":[{"asset":0,"cloid":"abc"}]}"#,
+        r#"{"type":"modify","oid":"0x12","order":{"a":0,"b":true,"p":"1","s":"1","r":false,"t":{"limit":{"tif":"Alo"}}}}"#,
+    ] {
+        assert!(parse(bad).is_err(), "{bad}");
+    }
 }

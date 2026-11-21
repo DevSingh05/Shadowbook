@@ -2069,12 +2069,14 @@ impl Engine {
         self.accounts.get(address)
     }
 
-    /// The account a signer acts for: itself when it is an account, else its master when it is a
-    /// registered agent.
+    /// The account a signer acts for: its master when it is a registered agent, else itself when
+    /// it is an account. The agent mapping wins because an address can hold a paper account it
+    /// never asked for (one funded when a read named it) and still be approved as an agent later;
+    /// on Hyperliquid an approved agent always signs for its master.
     pub fn resolve_signer(&self, signer: &str) -> Option<&str> {
-        match self.accounts.get_key_value(signer) {
-            Some((k, _)) => Some(k.as_str()),
-            None => self.agents.get(signer).map(String::as_str),
+        match self.agents.get(signer) {
+            Some(master) => Some(master.as_str()),
+            None => self.accounts.get_key_value(signer).map(|(k, _)| k.as_str()),
         }
     }
 

@@ -23,8 +23,11 @@ const AGENT_TYPE: &[u8] = b"Agent(string source,bytes32 connectionId)";
 ///
 /// The vault marker is `0x00` without a vault and `0x01 ‖ 20 address bytes`
 /// with one. Nothing at all is appended when `expires_after` is `None`.
-/// `action` is encoded in the key order it holds, so pass the `Value` parsed
-/// from the request, not a re-serialised struct.
+/// `action` is encoded exactly as it is, in the key order it holds. To verify
+/// a request the way Hyperliquid does, pass the action's canonical typed
+/// re-serialisation (defaults filled in, numbers and hex normalised), not the
+/// text the client sent: the server hashes what it parsed, so a client that
+/// signed non-canonical input recovers to a different address.
 pub fn l1_hash_preimage(
     action: &Value,
     nonce: u64,

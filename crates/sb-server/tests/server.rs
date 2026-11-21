@@ -6,6 +6,7 @@ mod common;
 use std::time::Duration;
 
 use common::*;
+use sb_server::ServerConfig;
 use sb_signing::Source;
 use serde_json::{Value, json};
 
@@ -105,7 +106,12 @@ async fn doubled_leading_slash_is_tolerated() {
 
 #[tokio::test]
 async fn empty_account_bodies_equal_the_captured_ones() {
-    let t = start().await;
+    // The captures are of addresses that never deposited, so reading must not fund them here.
+    let t = start_with(ServerConfig {
+        fund_on_read: false,
+        ..config()
+    })
+    .await;
     // (fixture, keys whose values legitimately differ from the capture)
     let exact: &[&str] = &[
         "spotClearinghouseState__empty",
@@ -324,8 +330,12 @@ async fn active_account_bodies_have_the_captured_shapes() {
 // /exchange
 // ---------------------------------------------------------------------------------------------
 
-async fn round_trip(source: Source, seed: u8, seen_first: bool) {
-    let t = start().await;
+async fn round_trip(source: Source, seed: u8, seen_first: bool, fund_on_read: bool) {
+    let t = start_with(ServerConfig {
+        fund_on_read,
+        ..config()
+    })
+    .await;
     let w = Wallet::new(seed, source);
     let user = w.address.as_str();
     if seen_first {
@@ -334,7 +344,10 @@ async fn round_trip(source: Source, seed: u8, seen_first: bool) {
         let cs = t
             .info(json!({"type": "clearinghouseState", "user": user}))
             .await;
-        assert_eq!(cs["marginSummary"]["accountValue"], "0.0");
+        // With `fund_on_read` the read itself creates the paper account (issue #34); without
+        // it the address is only remembered as seen.
+        let expected = if fund_on_read { "10000.0" } else { "0.0" };
+        assert_eq!(cs["marginSummary"]["accountValue"], expected);
     }
 
     // updateLeverage
@@ -458,13 +471,21 @@ async fn round_trip(source: Source, seed: u8, seen_first: bool) {
 #[tokio::test]
 async fn signed_round_trip_testnet_source() {
     // The official Python SDK pointed at a custom URL: source "b", account created on first use.
-    round_trip(Source::Testnet, 2, false).await;
+    round_trip(Source::Testnet, 2, false, true).await;
 }
 
 #[tokio::test]
 async fn signed_round_trip_mainnet_source() {
-    // ccxt / nktkas: source "a". The address is known from its own /info request.
-    round_trip(Source::Mainnet, 3, true).await;
+    // ccxt / nktkas: source "a". The address is known from its own /info request, which funds
+    // it.
+    round_trip(Source::Mainnet, 3, true, true).await;
+}
+
+#[tokio::test]
+async fn signed_round_trip_mainnet_source_seen_without_funding() {
+    // As above with `fund_on_read` off: the read only marks the address as seen, and that is
+    // what picks the mainnet candidate when the account is created on first use.
+    round_trip(Source::Mainnet, 4, true, false).await;
 }
 
 #[tokio::test]
@@ -674,11 +695,14 @@ async fn exchange_rejections_and_paper_mode_answers() {
         r["response"].as_str().unwrap().contains("paper exchange"),
         "{r}"
     );
-    let r = t
-        .exchange(&w.l1(json!({"type": "someFutureAction", "x": 1})))
+    // An unknown action type is a wire-type error on Hyperliquid (testnet capture 25).
+    let (status, r) = t
+        .post(
+            "/exchange",
+            &w.l1(json!({"type": "someFutureAction", "x": 1})),
+        )
         .await;
-    assert_eq!(r["status"], "err");
-    assert!(r["response"].as_str().unwrap().contains("someFutureAction"));
+    assert_eq!((status, r), (422, json!(sb_server::info::E422)));
     let r = t
         .exchange(
             &w.l1(json!({"type": "updateIsolatedMargin", "asset": 0, "isBuy": true, "ntli": 1})),
@@ -884,7 +908,8 @@ async fn websocket_acks_heartbeat_and_errors() {
     );
     let cs = ws.next_on("clearinghouseState").await;
     assert_eq!(cs["data"]["user"], FF);
-    assert_eq!(cs["data"]["clearinghouseState"]["withdrawable"], "0.0");
+    // The subscription funded the address (`fund_on_read`, issue #34).
+    assert_eq!(cs["data"]["clearinghouseState"]["withdrawable"], "10000.0");
 
     // Heartbeat: extra keys are ignored, the pong has no data key.
     ws.send_text(r#"{"method":"ping","id":5}"#).await;

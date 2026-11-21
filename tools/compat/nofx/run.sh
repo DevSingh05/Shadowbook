@@ -3,7 +3,7 @@
 #
 #   tools/compat/nofx/run.sh build   clone nofx at the tested commit, apply the URL patch, build the backend image
 #   tools/compat/nofx/run.sh up      start the containers (Shadowbook must already run on 127.0.0.1:3001)
-#   tools/compat/nofx/run.sh setup   generate creds if missing, fund the paper account, configure nofx, start the trader
+#   tools/compat/nofx/run.sh setup   generate creds if missing, configure nofx, start the trader
 #   tools/compat/nofx/run.sh down    stop the containers (docker compose down; images are kept)
 #
 # Work files (nofx source, .env with generated secrets, credentials, sqlite DB,
@@ -52,9 +52,7 @@ EOF
     CREDS="$NOFX_WORKDIR/credentials.json"
     GEN=""; [ -f "$CREDS" ] || GEN="--generate"
     if [ -n "$GEN" ]; then python3 "$HERE/setup_nofx.py" --creds "$CREDS" --generate >/dev/null 2>&1 || true; fi
-    ADDR="$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['hl_address'])" "$CREDS")"
-    # nofx reads the balance before it ever signs, so Shadowbook's auto-create never fires: create it here.
-    curl -fsS -XPOST "$SB/shadowbook/accounts" -H 'content-type: application/json' -d "{\"address\":\"$ADDR\"}"; echo
+    # No account setup: Shadowbook funds the address on nofx's first balance read (fund_on_read).
     python3 "$HERE/setup_nofx.py" --creds "$CREDS" --start
     ;;
   down)

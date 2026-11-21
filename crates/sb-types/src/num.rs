@@ -233,6 +233,24 @@ impl ActionNum {
         self.value
     }
 
+    /// The same value with the text Hyperliquid's server prints when it re-serializes a parsed
+    /// action for hashing: no trailing zeros, no trailing point, no exponent, and `"0"` for any
+    /// zero (the server is Rust: `float_to_string_for_hashing` maps `"-0"` to `"0"`,
+    /// `exchange.md` 10). Unlike [`float_to_wire`] it never fails: a value with more than 8
+    /// decimals keeps its digits. The `"-0"` and over-8-decimal edge cases are UNVERIFIED
+    /// against Hyperliquid; `"50000.0"` -> `"50000"` is confirmed (testnet capture 21).
+    pub fn canonical(&self) -> ActionNum {
+        let raw = if self.value.is_zero() {
+            "0".to_owned()
+        } else {
+            self.value.normalize().to_string()
+        };
+        ActionNum {
+            raw,
+            value: self.value,
+        }
+    }
+
     /// Whether the text is what [`float_to_wire`] would have produced. Official SDKs always send
     /// canonical text; `"100.0"` or `"1e3"` from a hand-rolled client is not canonical.
     pub fn is_canonical(&self) -> bool {

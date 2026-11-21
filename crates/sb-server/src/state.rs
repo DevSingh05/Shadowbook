@@ -107,6 +107,40 @@ impl AppState {
         sb_feed::live::now_ms()
     }
 
+    /// Records that a user-scoped `/info` request or user websocket subscription named `user`,
+    /// and with `fund_on_read` gives a paper account to an address the first time it is named
+    /// (issue #34). The account is made by an explicit `CreateAccount` command, which the engine
+    /// applies at its own exchange time like any other submission, so a replay of the command
+    /// log reproduces it. A registered agent is never funded: it signs for its master. Only the
+    /// first sighting creates an account; an address that was seen while `fund_on_read` was off
+    /// stays unfunded until it signs or is funded through the admin API.
+    pub async fn note_user(&self, user: &str) {
+        let first = self.registry().seen.insert(user.to_string());
+        if !first || !self.cfg.fund_on_read {
+            return;
+        }
+        let u = user.to_string();
+        let known = self
+            .rt
+            .view(move |e| e.resolve_signer(&u).is_some())
+            .await
+            .unwrap_or(true);
+        if known {
+            return;
+        }
+        match self
+            .rt
+            .execute(user, sb_engine::Command::CreateAccount { balance: None })
+            .await
+        {
+            Ok(sb_engine::CommandOutcome::Default) => {
+                tracing::info!(account = %user, "funded paper account on first read");
+            }
+            Ok(other) => tracing::warn!(account = %user, ?other, "funding on read failed"),
+            Err(e) => tracing::warn!(account = %user, error = %e, "funding on read failed"),
+        }
+    }
+
     /// How long a request may wait for market data or the engine.
     pub fn timeout(&self) -> std::time::Duration {
         std::time::Duration::from_millis(self.cfg.request_timeout_ms)

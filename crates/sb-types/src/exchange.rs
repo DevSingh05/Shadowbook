@@ -100,6 +100,11 @@ pub enum Tif {
     Ioc,
     /// Good till cancelled.
     Gtc,
+    /// What Hyperliquid's own web UI sends for a market order. It reaches the server through the
+    /// same `/exchange` endpoint as every other client, so the wire type must accept it (an
+    /// unknown tif such as `"Foo"` is a 422, testnet capture 07). Responses then show
+    /// `orderType: "Market"` (`trading-rules.md` 2.1). Neither official SDK sends it.
+    FrontendMarket,
 }
 
 /// Which side of a bracket a trigger order is.
@@ -126,6 +131,7 @@ pub enum OrderTypeWire {
         /// Execute as a market order once triggered.
         is_market: bool,
         /// Trigger price.
+        #[serde(deserialize_with = "non_negative")]
         trigger_px: ActionNum,
         /// Take profit or stop loss.
         tpsl: Tpsl,
@@ -139,24 +145,33 @@ pub struct OrderWire {
     pub a: u32,
     /// `true` to buy.
     pub b: bool,
-    /// Limit price.
+    /// Limit price. A negative value fails to deserialize (testnet: 422).
+    #[serde(deserialize_with = "non_negative")]
     pub p: ActionNum,
-    /// Size in base units; `"0"` on a position TP/SL.
+    /// Size in base units; `"0"` on a position TP/SL. A negative value fails to deserialize
+    /// (testnet capture 32: 422).
+    #[serde(deserialize_with = "non_negative")]
     pub s: ActionNum,
     /// Reduce-only.
     pub r: bool,
     /// Order type.
     pub t: OrderTypeWire,
-    /// Client order id, `0x` + 32 hex; omitted when unset. Kept verbatim.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Client order id, `0x` + 32 hex; omitted when unset. Anything else fails to deserialize
+    /// (testnet capture 33: 422). Kept verbatim; [`L1Action::canonical`] lowercases it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_cloid"
+    )]
     pub c: Option<String>,
 }
 
 /// How the orders of one action relate to each other.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Grouping {
     /// Independent orders.
+    #[default]
     Na,
     /// A parent order followed by its TP/SL children.
     NormalTpsl,
@@ -176,7 +191,9 @@ pub struct SubBuilderWire {
 /// The optional `builder` object of an order action.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuilderWire {
-    /// Builder address, verbatim (it is hashed as text).
+    /// Builder address: `0x` + 40 hex, anything else fails to deserialize. Kept verbatim;
+    /// [`L1Action::canonical`] lowercases it (the Python SDK lowercases it before signing).
+    #[serde(deserialize_with = "address")]
     pub b: String,
     /// Fee in tenths of a basis point.
     pub f: u64,
@@ -190,7 +207,9 @@ pub struct BuilderWire {
 pub struct OrderAction {
     /// The orders, in request order.
     pub orders: Vec<OrderWire>,
-    /// Grouping of the batch.
+    /// Grouping of the batch. Defaults to `na` when absent, as Hyperliquid does (testnet capture
+    /// 34: no 422, and the defaulted key is part of the hashed action).
+    #[serde(default)]
     pub grouping: Grouping,
     /// Builder fee; omitted when unused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -221,7 +240,8 @@ pub struct CancelAction {
 pub struct CancelByCloidWire {
     /// Asset id.
     pub asset: u32,
-    /// Client order id, verbatim.
+    /// Client order id, `0x` + 32 hex; kept verbatim.
+    #[serde(deserialize_with = "cloid")]
     pub cloid: String,
 }
 
@@ -236,13 +256,78 @@ pub struct CancelByCloidAction {
 }
 
 /// The order a modify targets: an order id (number) or a client order id (string, verbatim).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 #[serde(untagged)]
 pub enum ModifyOid {
     /// Exchange order id.
     Oid(u64),
-    /// Client order id.
+    /// Client order id, `0x` + 32 hex.
     Cloid(String),
+}
+
+impl<'de> Deserialize<'de> for ModifyOid {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        match Value::deserialize(d)? {
+            Value::Number(n) => n
+                .as_u64()
+                .map(ModifyOid::Oid)
+                .ok_or_else(|| de::Error::custom("oid is not a u64")),
+            Value::String(s) if is_cloid(&s) => Ok(ModifyOid::Cloid(s)),
+            _ => Err(de::Error::custom("oid is neither an order id nor a cloid")),
+        }
+    }
+}
+
+/// `0x` followed by exactly `digits` hex digits (either case).
+fn is_hex_of(s: &str, digits: usize) -> bool {
+    s.strip_prefix("0x")
+        .is_some_and(|h| h.len() == digits && h.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Whether `s` is a client order id: `0x` + 32 hex digits.
+pub fn is_cloid(s: &str) -> bool {
+    is_hex_of(s, 32)
+}
+
+fn cloid<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let s = String::deserialize(d)?;
+    if is_cloid(&s) {
+        Ok(s)
+    } else {
+        Err(de::Error::custom(
+            "cloid must be 0x followed by 32 hex digits",
+        ))
+    }
+}
+
+fn optional_cloid<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    match Option::<String>::deserialize(d)? {
+        Some(s) if !is_cloid(&s) => Err(de::Error::custom(
+            "cloid must be 0x followed by 32 hex digits",
+        )),
+        other => Ok(other),
+    }
+}
+
+fn address<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let s = String::deserialize(d)?;
+    if is_hex_of(&s, 40) {
+        Ok(s)
+    } else {
+        Err(de::Error::custom(
+            "address must be 0x followed by 40 hex digits",
+        ))
+    }
+}
+
+/// A price or size that may not be negative. `"-0"` is zero and passes (`float_to_wire(-0.0)`
+/// in the Python SDK prints it, `exchange.md` 10).
+fn non_negative<'de, D: Deserializer<'de>>(d: D) -> Result<ActionNum, D::Error> {
+    let n = ActionNum::deserialize(d)?;
+    if n.value().is_sign_negative() && !n.value().is_zero() {
+        return Err(de::Error::custom("negative number"));
+    }
+    Ok(n)
 }
 
 /// `modify`, and one element of `batchModify.modifies`. Key order `oid, order`.
@@ -441,7 +526,83 @@ pub enum L1Action {
     },
 }
 
+impl OrderWire {
+    fn canonicalize(&mut self) {
+        self.p = self.p.canonical();
+        self.s = self.s.canonical();
+        if let OrderTypeWire::Trigger { trigger_px, .. } = &mut self.t {
+            *trigger_px = trigger_px.canonical();
+        }
+        if let Some(c) = &mut self.c {
+            c.make_ascii_lowercase();
+        }
+    }
+}
+
+impl ModifyWire {
+    fn canonicalize(&mut self) {
+        if let ModifyOid::Cloid(c) = &mut self.oid {
+            c.make_ascii_lowercase();
+        }
+        self.order.canonicalize();
+    }
+}
+
 impl L1Action {
+    /// The action as Hyperliquid re-serializes it before hashing.
+    ///
+    /// The server does not hash the bytes it received: it parses the action into typed structs
+    /// and hashes their serialization (`exchange.md` 4.2, confirmed by testnet captures 21 and
+    /// 34). So defaults are filled in (`grouping: "na"` when absent), keys come out in the
+    /// canonical order of the struct declarations, optional keys that are unset or false are
+    /// dropped (`c`, `builder`, cancel `f`, modify `a`), and parsed values are printed back in
+    /// their canonical form:
+    ///
+    /// - prices and sizes without trailing zeros, trailing point or exponent (`"50000.0"` ->
+    ///   `"50000"`, `"1e-05"` -> `"0.00001"`, `"-0"` -> `"0"`), see [`ActionNum::canonical`];
+    /// - hex values (cloids, the builder address) in lower case, as a parsed byte string prints.
+    ///
+    /// A client that signed non-canonical text therefore recovers to a different address, as on
+    /// Hyperliquid. Every official SDK already signs this form, so their signatures still match.
+    pub fn canonical(&self) -> L1Action {
+        let mut a = self.clone();
+        match &mut a {
+            L1Action::Order(o) => {
+                o.orders.iter_mut().for_each(OrderWire::canonicalize);
+                if let Some(b) = &mut o.builder {
+                    b.b.make_ascii_lowercase();
+                    for sub in b.s.iter_mut().flatten() {
+                        sub.b.make_ascii_lowercase();
+                    }
+                }
+            }
+            L1Action::CancelByCloid(c) => {
+                for c in &mut c.cancels {
+                    c.cloid.make_ascii_lowercase();
+                }
+            }
+            L1Action::Modify(m) => m.canonicalize(),
+            L1Action::BatchModify(b) => b.modifies.iter_mut().for_each(ModifyWire::canonicalize),
+            L1Action::TwapOrder { twap } => twap.s = twap.s.canonical(),
+            L1Action::TrailingStop {
+                sz,
+                retracement,
+                activation_px,
+                ..
+            } => {
+                *sz = sz.canonical();
+                if let Retracement::Px(px) = retracement {
+                    *px = px.canonical();
+                }
+                if let Some(px) = activation_px {
+                    *px = px.canonical();
+                }
+            }
+            _ => {}
+        }
+        a
+    }
+
     /// The `type` string of the action.
     pub fn type_name(&self) -> &'static str {
         match self {

@@ -199,8 +199,8 @@ impl Signature {
 
     /// Parses the wire object `{"r": "0x…", "s": "0x…", "v": 27}`.
     ///
-    /// `r` and `s` may have 1 to 64 hex digits (clients drop leading zeros) and
-    /// are left-padded. `v` must be a JSON number.
+    /// `r` and `s` may have 1 to 64 hex digits (clients drop leading zeros),
+    /// with or without `0x`, and are left-padded. `v` must be a JSON number.
     pub fn from_value(value: &Value) -> Result<Self, SigningError> {
         let obj = value
             .as_object()
@@ -211,8 +211,22 @@ impl Signature {
                 .as_str()
                 .ok_or(SigningError::InvalidSignature(not_string))
         };
-        let r = parse_hex_u256(text("r", "missing r", "r is not a string")?, "signature.r")?;
-        let s = parse_hex_u256(text("s", "missing s", "s is not a string")?, "signature.s")?;
+        // Hyperliquid accepts `r` and `s` without the `0x` prefix (testnet capture 41).
+        let hex = |t: &str| -> String {
+            if t.starts_with("0x") || t.starts_with("0X") {
+                t.to_owned()
+            } else {
+                format!("0x{t}")
+            }
+        };
+        let r = parse_hex_u256(
+            &hex(text("r", "missing r", "r is not a string")?),
+            "signature.r",
+        )?;
+        let s = parse_hex_u256(
+            &hex(text("s", "missing s", "s is not a string")?),
+            "signature.s",
+        )?;
         let v = obj
             .get("v")
             .ok_or(SigningError::InvalidSignature("missing v"))?;

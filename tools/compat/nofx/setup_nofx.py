@@ -69,10 +69,12 @@ if not ex:
           "testnet": False})[0])
     ex = [e for e in call("GET", "/exchanges")[1] if e.get("exchange_type") == "hyperliquid"]
 ex_id = ex[0]["id"]
-if not ex[0].get("hyperliquidBuilderApproved"):
-    # nofx normally sets this local flag after its wallet-connect flow sends
+if not ex[0].get("hyperliquidBuilderApproved") or ex[0].get("hyperliquidUnifiedAccount"):
+    # nofx normally sets the builder flag after its wallet-connect flow sends
     # approveBuilderFee to real mainnet; Shadowbook does not need the approval.
-    print("builder flag", call("PUT", "/exchanges", {"exchanges": {ex_id: {"enabled": True,
+    # The create call can store hyperliquid_unified_account=true even when false
+    # was sent; unified mode counts only Spot USDC as equity, so it reads 0 here.
+    print("builder/unified flags", call("PUT", "/exchanges", {"exchanges": {ex_id: {"enabled": True,
           "api_key": c["hl_private_key"], "hyperliquid_wallet_addr": c["hl_address"],
           "hyperliquid_unified_account": False, "hyperliquid_builder_approved": True}}})[0])
 

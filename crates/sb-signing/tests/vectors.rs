@@ -239,6 +239,11 @@ fn unpadded_r_and_s_are_left_padded() {
     assert!(s.r[..30].iter().all(|b| *b == 0));
     assert_eq!(s.s[31], 1);
     assert_eq!(s.to_value(), json!({"r": "0xabc", "s": "0x1", "v": 28}));
+    // Without the `0x` prefix (Hyperliquid accepts it: testnet capture 41).
+    assert_eq!(
+        Signature::from_value(&json!({"r": "ABC", "s": "1", "v": 28})).unwrap(),
+        s
+    );
     let wire = s.to_value();
     let keys: Vec<&String> = wire.as_object().unwrap().keys().collect();
     assert_eq!(keys, ["r", "s", "v"]);
@@ -547,14 +552,7 @@ fn malformed_signatures_are_errors() {
         let e = bad(json!({"r": r, "s": r, "v": v}));
         assert!(matches!(e, SigningError::InvalidRecoveryId(_)), "{v}: {e}");
     }
-    for r_bad in [
-        "",
-        "0x",
-        "41ae",
-        "0xzz",
-        "0x 1",
-        &format!("0x{}", "1".repeat(65)),
-    ] {
+    for r_bad in ["", "0x", "0xzz", "0x 1", &format!("0x{}", "1".repeat(65))] {
         let e = bad(json!({"r": r_bad, "s": r, "v": 27}));
         assert!(
             matches!(

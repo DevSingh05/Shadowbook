@@ -40,7 +40,7 @@ bot ──HTTP/WS──> sb-server ──commands──> sb-engine <──events
 
 - **Market data** (`meta`, `l2Book`, `allMids`, candles, funding history): served from the feed's cache or proxied upstream unchanged.
 - **Account data** (`clearinghouseState`, `openOrders`, `userFills`, `orderStatus`): served from the engine's paper state.
-- **Exchange actions**: signature recovered to an address, address mapped to a paper account (agent wallets resolve to their master), action validated with Hyperliquid's own rules, then applied to the engine after the modelled delay.
+- **Exchange actions**: the body is parsed into typed actions (any wire-type error, an unknown action type included, is Hyperliquid's plain-text 422), the signature is recovered over the action's canonical re-serialisation, the address is mapped to a paper account (agent wallets resolve to their master), the action is validated with Hyperliquid's own rules, then applied to the engine after the modelled delay. Check order and error strings follow the testnet captures in `docs/compat/testnet-rejections.md`.
 
 ## Fill model
 
@@ -50,7 +50,7 @@ bot ──HTTP/WS──> sb-server ──commands──> sb-engine <──events
 
 ## Accounts
 
-A paper account is created the first time an address is seen and funded with a configurable starting balance. Nothing is ever sent to Hyperliquid on a user's behalf.
+A paper account is created and funded with a configurable starting balance the first time an address signs an action (`auto_create`) or is named by a user-scoped `/info` request or user websocket subscription (`fund_on_read`, `--no-fund-on-read` to turn it off). Bots such as nofx read their balance before they sign anything, so an address that is only queried must already look funded. A registered agent is never funded: it signs for its master. The server creates the account with an explicit `CreateAccount` command that the engine applies at its own exchange time, so the engine stays clock-free and the command log replays it. Nothing is ever sent to Hyperliquid on a user's behalf.
 
 ## What the measurements decided
 
@@ -66,7 +66,9 @@ These come from `docs/spec/market-data-measurements.md` and `docs/spec/client-co
 
 ## Signer resolution
 
-SDKs choose mainnet or testnet signing by comparing their base URL with the mainnet address, and the choice is not sent in the request. The server recovers the signer both ways and picks, in order: an address that is already a known account or registered agent; an address already seen in a user-scoped `/info` request; the configured default.
+SDKs choose mainnet or testnet signing by comparing their base URL with the mainnet address, and the choice is not sent in the request. The server recovers the signer both ways and picks, in order: an address that is a registered agent or already a known account (with `fund_on_read` on, every address named by a user-scoped read is one); an address already seen in a user-scoped `/info` request (what still matters with `fund_on_read` off); the configured default.
+
+Like Hyperliquid, the L1 hash covers the action as the server parsed it, not the received text: defaults filled in (`grouping: "na"`), keys in canonical order, unset optional keys dropped, prices and sizes printed canonically (`"50000.0"` -> `"50000"`) and hex in lower case (`L1Action::canonical`). A client that signed non-canonical input therefore recovers to a different address. User-signed actions name their chain; `default_source` is also the network the mirror presents as, and a `hyperliquidChain` naming the other one is refused with Hyperliquid's text.
 
 ## Compatibility reality
 

@@ -98,7 +98,12 @@ L1 action sent to mainnet would report a garbage address the same way. Shadowboo
 source on purpose (`exchange.md` §4) and reports the `default_source` candidate when the signer is
 unknown, which gives the same shape of message.
 
-## Mismatch list (to apply separately)
+## Mismatch list
+
+All nine were applied for issue #35. Every case in the table is now compared byte for byte (status,
+`Content-Type`, body) by `crates/sb-server/tests/testnet_rejections.rs`, with `auto_create = false`
+and signatures re-made offline from the capture key. The Shadowbook column above describes the code
+before that change.
 
 1. Unknown signer on a **user-signed** action (27, 28): return
    `Must deposit before performing actions. User: <addr>` instead of

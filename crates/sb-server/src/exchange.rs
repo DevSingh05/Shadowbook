@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use rust_decimal::Decimal;
 use sb_engine as eng;
-use sb_signing::{Signature, Source};
+use sb_signing::{Signature, SigningError, Source};
 use sb_types::exchange::{
     ActionStatus, ExchangeResponse, Grouping, L1Action, ModifyOid, OrderTypeWire, OrderWire, Tif,
     Tpsl, UserSignedAction,
@@ -21,38 +21,6 @@ use crate::config::DefaultSource;
 use crate::info::Reply;
 use crate::runtime::RuntimeError;
 use crate::state::{AGENT_DEFAULT_LIFETIME_MS, AgentInfo, AppState};
-
-/// Every action type the typed parser knows. A malformed action of a known type is a 422; an
-/// unknown type gets a readable `status: "err"`.
-const KNOWN_L1_TYPES: &[&str] = &[
-    "order",
-    "cancel",
-    "cancelByCloid",
-    "modify",
-    "batchModify",
-    "scheduleCancel",
-    "updateLeverage",
-    "updateIsolatedMargin",
-    "topUpIsolatedOnlyMargin",
-    "noop",
-    "twapOrder",
-    "twapCancel",
-    "trailingStop",
-    "reserveRequestWeight",
-    "setReferrer",
-    "createSubAccount",
-    "subAccountTransfer",
-    "subAccountSpotTransfer",
-    "vaultTransfer",
-    "claimRewards",
-    "evmUserModify",
-    "spotUser",
-];
-
-/// True when two JSON values serialize to the same bytes, i.e. are equal including key order.
-fn same_key_order(a: &Value, b: &Value) -> bool {
-    serde_json::to_vec(a).ok() == serde_json::to_vec(b).ok()
-}
 
 fn err(message: impl Into<String>) -> Reply {
     Reply::json(&ExchangeResponse::error(message))
@@ -68,26 +36,44 @@ fn unsupported(what: &str) -> Reply {
     err(format!("{what} is not supported by Shadowbook yet."))
 }
 
+/// The wording Hyperliquid uses for a signature it cannot recover an address from, for example
+/// `v: 29` (testnet capture 38).
+const ERR_UNRECOVERABLE: &str = "Unable to recover signer.";
+
+/// A user-signed action whose `hyperliquidChain` is not the mirror's network (testnet capture
+/// 30; the mirror image on mainnet is presumed to use the same text, UNVERIFIED).
+const ERR_WRONG_CHAIN: &str = "Mainnet and testnet require different signature.";
+
 /// Answers one parsed `/exchange` body.
+///
+/// The order of checks is Hyperliquid's (`docs/compat/testnet-rejections.md`): the whole body
+/// deserializes or it is a 422, then the signer is recovered, then it must exist, and only then
+/// come the nonce, expiry, vault and the action itself.
 pub async fn handle(state: &AppState, body: Value) -> Reply {
-    // 1. Envelope. Key order of the envelope is irrelevant; that of the action is not.
+    // 1. Envelope and action types. Any wire-type error, including an unknown action type, is
+    //    the 422 class (testnet captures 07, 25, 26, 31-33, 36, 39).
     let Some(obj) = body.as_object() else {
         return Reply::e422();
     };
     let Some(action) = obj.get("action").filter(|a| a.is_object()) else {
         return Reply::e422();
     };
-    let Some(action_type) = action.get("type").and_then(Value::as_str) else {
-        return Reply::e422();
-    };
     let Some(nonce) = obj.get("nonce").and_then(Value::as_u64) else {
         return Reply::e422();
     };
-    let Some(signature) = obj
-        .get("signature")
-        .and_then(|s| Signature::from_value(s).ok())
-    else {
+    let Some(raw_signature) = obj.get("signature") else {
         return Reply::e422();
+    };
+    // A `v` that is a well-formed integer but not 0, 1, 27 or 28 deserializes; it only fails at
+    // recovery (testnet capture 38). Every other malformed signature is a 422.
+    let signature = match Signature::from_value(raw_signature) {
+        Ok(s) => Some(s),
+        Err(SigningError::InvalidRecoveryId(_))
+            if raw_signature.get("v").and_then(Value::as_u64).is_some() =>
+        {
+            None
+        }
+        Err(_) => return Reply::e422(),
     };
     let Ok(vault) = sb_signing::parse_optional_address(obj.get("vaultAddress"), "vaultAddress")
     else {
@@ -100,68 +86,67 @@ pub async fn handle(state: &AppState, body: Value) -> Reply {
             None => return Reply::e422(),
         },
     };
-    let typed = match serde_json::from_value::<Action>(action.clone()) {
-        Ok(t) => t,
-        Err(_) => {
-            let known = KNOWN_L1_TYPES.contains(&action_type)
-                || UserSignedAction::TYPES.contains(&action_type);
-            return if known {
-                Reply::e422()
-            } else {
-                err(format!(
-                    "Unsupported action type \"{action_type}\": Shadowbook does not implement it."
-                ))
-            };
+    let Ok(typed) = serde_json::from_value::<Action>(action.clone()) else {
+        return Reply::e422();
+    };
+    let source = match state.cfg.default_source {
+        DefaultSource::Mainnet => Source::Mainnet,
+        DefaultSource::Testnet => Source::Testnet,
+    };
+    // A user-signed action names its network. The mirror's network is the one its clients sign
+    // for, which `default_source` already states (an SDK pointed at Shadowbook signs as testnet).
+    if let Action::UserSigned(a) = &typed {
+        let expected = match source {
+            Source::Mainnet => "Mainnet",
+            Source::Testnet => "Testnet",
+        };
+        match a.hyperliquid_chain() {
+            c if c == expected => {}
+            "Mainnet" | "Testnet" => return err(ERR_WRONG_CHAIN),
+            _ => return Reply::e422(),
         }
+    }
+    let Some(signature) = signature else {
+        return err(ERR_UNRECOVERABLE);
     };
 
-    // 2. Recover the signer. For L1 actions the chain is not in the request, so both sources
-    // are tried, first over the action exactly as received and then over its canonical typed
-    // encoding (for a client that hashed the canonical key order but posted another).
+    // 2. Recover the signer. For L1 actions the chain is not in the request, so both sources are
+    //    tried. Like Hyperliquid, the hash covers the action as the server parsed it, not the
+    //    received text (`L1Action::canonical`): a client that signed `"50000.0"` or left out
+    //    `grouping` recovers to a different address (testnet captures 21 and 34).
     let (candidates, default_candidate, tx_hash) = match &typed {
         Action::UserSigned(_) => match sb_signing::recover_user_signed_signer(action, &signature) {
             Ok(a) => (vec![a.to_string()], a.to_string(), None),
+            Err(SigningError::RecoveryFailed) => return err(ERR_UNRECOVERABLE),
             Err(e) => return err(format!("Could not recover the signer: {e}")),
         },
         Action::L1(l1) => {
-            let received = match sb_signing::recover_l1_candidates(
-                action,
+            let Ok(canonical) = serde_json::to_value(l1.canonical()) else {
+                return Reply::e422();
+            };
+            let c = match sb_signing::recover_l1_candidates(
+                &canonical,
                 nonce,
                 vault.as_ref(),
                 expires_after,
                 &signature,
             ) {
                 Ok(c) => c,
+                Err(SigningError::RecoveryFailed) => return err(ERR_UNRECOVERABLE),
                 Err(e) => return err(format!("Could not recover the signer: {e}")),
             };
             let tx_hash = format!(
                 "0x{}",
-                received
-                    .action_hash
+                c.action_hash
                     .iter()
                     .map(|b| format!("{b:02x}"))
                     .collect::<String>()
             );
-            let source = match state.cfg.default_source {
-                DefaultSource::Mainnet => Source::Mainnet,
-                DefaultSource::Testnet => Source::Testnet,
-            };
-            let mut candidates = vec![received.mainnet.to_string(), received.testnet.to_string()];
-            // `Value` equality ignores key order, which is exactly what matters here.
-            if let Ok(canonical) = serde_json::to_value(l1)
-                && !same_key_order(&canonical, action)
-                && let Ok(c) = sb_signing::recover_l1_candidates(
-                    &canonical,
-                    nonce,
-                    vault.as_ref(),
-                    expires_after,
-                    &signature,
-                )
-            {
-                candidates.push(c.mainnet.to_string());
-                candidates.push(c.testnet.to_string());
-            }
-            (candidates, received.get(source).to_string(), Some(tx_hash))
+            (
+                vec![c.mainnet.to_string(), c.testnet.to_string()],
+                c.get(source).to_string(),
+                Some(tx_hash),
+            )
         }
     };
 
@@ -189,7 +174,14 @@ pub async fn handle(state: &AppState, body: Value) -> Reply {
             };
             let signer = seen.unwrap_or(default_candidate);
             if !state.cfg.auto_create {
-                return err(format!("User or API Wallet {signer} does not exist."));
+                // Hyperliquid words this differently for the two signing schemes (testnet
+                // captures 01 and 27/28).
+                return err(match typed {
+                    Action::UserSigned(_) => {
+                        format!("Must deposit before performing actions. User: {signer}")
+                    }
+                    Action::L1(_) => format!("User or API Wallet {signer} does not exist."),
+                });
             }
             if let Err(e) = state
                 .rt
@@ -327,6 +319,14 @@ fn tif(t: Tif) -> eng::Tif {
         Tif::Alo => eng::Tif::Alo,
         Tif::Ioc => eng::Tif::Ioc,
         Tif::Gtc => eng::Tif::Gtc,
+        // Decision (issue #35): accept `FrontendMarket` and execute it as an IOC. The web UI
+        // posts it through `/exchange`, so Hyperliquid's wire type must accept it, and a UI
+        // market order is an aggressive limit that cancels its remainder (`trading-rules.md`
+        // 2.1-2.2). Not modelled: the order views report `Ioc`/`Limit` instead of
+        // `FrontendMarket`/`Market`, the server-side slippage cap, and the inferred
+        // `No liquidity available for market order.` on an empty book (an IOC gets the
+        // `iocCancelRejected` text instead). The key is hashed as `"FrontendMarket"`.
+        Tif::FrontendMarket => eng::Tif::Ioc,
     }
 }
 

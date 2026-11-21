@@ -360,17 +360,17 @@ impl Conn {
                 if !self.state.market.dex_known(Some(dex)) {
                     return self.bad_subscription(&sub);
                 }
-                self.seen(user.as_str());
+                self.seen(user.as_str()).await;
                 Kind::Timed { due: now }
             }
             Subscription::OpenOrders { user, .. }
             | Subscription::WebData3 { user }
             | Subscription::SpotState { user, .. } => {
-                self.seen(user.as_str());
+                self.seen(user.as_str()).await;
                 Kind::Timed { due: now }
             }
             Subscription::UserFills { user, .. } => {
-                self.seen(user.as_str());
+                self.seen(user.as_str()).await;
                 let u = user.as_str().to_string();
                 let mut fills = self
                     .state
@@ -387,7 +387,7 @@ impl Conn {
                 Kind::Plain
             }
             Subscription::UserFundings { user } => {
-                self.seen(user.as_str());
+                self.seen(user.as_str()).await;
                 let u = user.as_str().to_string();
                 let rows = self
                     .state
@@ -404,7 +404,7 @@ impl Conn {
                 Kind::Plain
             }
             Subscription::UserNonFundingLedgerUpdates { user } => {
-                self.seen(user.as_str());
+                self.seen(user.as_str()).await;
                 snapshot.push(frame(&ServerMessage::UserNonFundingLedgerUpdates(
                     WsUserNonFundingLedgerUpdates {
                         is_snapshot: true,
@@ -417,7 +417,7 @@ impl Conn {
             Subscription::OrderUpdates { user }
             | Subscription::UserEvents { user }
             | Subscription::Notification { user } => {
-                self.seen(user.as_str());
+                self.seen(user.as_str()).await;
                 Kind::Plain
             }
             // Channels Shadowbook does not serve: the `l2` diff stream, per-user trade limits,
@@ -452,8 +452,8 @@ impl Conn {
         Flow::Continue
     }
 
-    fn seen(&self, user: &str) {
-        self.state.registry().seen.insert(user.to_string());
+    async fn seen(&self, user: &str) {
+        self.state.note_user(user).await;
     }
 
     async fn initial_candle(&self, coin: &str, interval: CandleInterval) -> Option<Candle> {
