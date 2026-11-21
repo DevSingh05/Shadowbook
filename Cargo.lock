@@ -2628,6 +2628,7 @@ dependencies = [
  "sb-core",
  "sb-engine",
  "sb-recorder",
+ "serde",
  "serde_json",
  "unicode-width",
 ]
