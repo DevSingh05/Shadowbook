@@ -221,22 +221,33 @@ impl Shadow {
 }
 
 /// Drives an engine with a pseudo-random but deterministic stream of market events and commands
-/// for two accounts in two coins, and keeps the books of every fill and funding payment.
+/// for three accounts in two coins, and keeps the books of every fill, funding payment and
+/// liquidation. Accounts A and B are well funded; C is small and trades at high leverage, so it
+/// is liquidated, uses isolated margin and places trigger orders.
 struct Driver {
     rng: Rng,
     t: u64,
     req: u64,
     mid: BTreeMap<&'static str, Decimal>,
-    /// Per account: realised pnl, fees, funding received.
-    ledger: BTreeMap<String, (Decimal, Decimal, Decimal)>,
+    /// Per account: realised pnl, fees, funding received, liquidation balance adjustments.
+    ledger: BTreeMap<String, (Decimal, Decimal, Decimal, Decimal)>,
+    /// Per account: everything deposited.
+    deposits: BTreeMap<String, Decimal>,
     shadow: BTreeMap<(String, String), Shadow>,
     fills: usize,
     maker_fills: usize,
     flips: usize,
+    liquidations: usize,
+    backstops: usize,
+    trigger_fills: usize,
+    isolated_fills: usize,
     all_fx: Vec<Effect>,
 }
 
 const START: Decimal = dec!(250000);
+const START_C: Decimal = dec!(1000);
+const C: &str = "0x00000000000000000000000000000000000000cc";
+const ACCOUNTS: [&str; 3] = [A, B, C];
 
 impl Driver {
     fn new(seed: u64) -> (Engine, Self) {
@@ -251,19 +262,26 @@ impl Driver {
             req: 0,
             mid: BTreeMap::from([(BTC, dec!(59000)), (ETH, dec!(1650.0))]),
             ledger: BTreeMap::new(),
+            deposits: BTreeMap::new(),
             shadow: BTreeMap::new(),
             fills: 0,
             maker_fills: 0,
             flips: 0,
+            liquidations: 0,
+            backstops: 0,
+            trigger_fills: 0,
+            isolated_fills: 0,
             all_fx: Vec::new(),
         };
-        for a in [A, B] {
+        for a in ACCOUNTS {
+            let start = if a == C { START_C } else { START };
+            d.deposits.insert(a.to_string(), start);
             let fx = e.execute(Submission {
                 request_id: 0,
                 account: a.into(),
                 apply_at: 0,
                 command: Command::CreateAccount {
-                    balance: Some(START),
+                    balance: Some(start),
                 },
                 tx_hash: None,
             });
@@ -325,7 +343,16 @@ impl Driver {
                     );
                     assert_eq!(fill.start_position, s.szi, "startPosition");
                     let (dir, pnl) = s.fill(fill.side, fill.px, fill.sz);
-                    assert_eq!(fill.dir, dir);
+                    match &fill.liquidation {
+                        // A liquidation only ever closes: "Liquidated Cross Long" and so on.
+                        Some(l) => {
+                            assert_eq!(l.liquidated_user, *account);
+                            assert!(dir.starts_with("Close"), "liquidation flipped: {dir}");
+                            assert!(fill.dir.starts_with("Liquidated "), "{}", fill.dir);
+                            assert!(fill.dir.ends_with(&dir[6..]), "{} vs {dir}", fill.dir);
+                        }
+                        None => assert_eq!(fill.dir, dir),
+                    }
                     assert!(
                         (fill.closed_pnl - pnl).abs() < dec!(0.000000001),
                         "closedPnl {} vs {}",
@@ -337,7 +364,24 @@ impl Driver {
                     } else {
                         dec!(0.00015)
                     };
-                    assert_eq!(fill.fee, (fill.px * fill.sz * rate).trunc_with_scale(6));
+                    let backstop = fill
+                        .liquidation
+                        .as_ref()
+                        .is_some_and(|l| l.method == LiquidationMethod::Backstop);
+                    let fee = if backstop {
+                        ZERO
+                    } else {
+                        (fill.px * fill.sz * rate).trunc_with_scale(6)
+                    };
+                    assert_eq!(fill.fee, fee);
+                    if e.order_status(account, &OrderRef::Oid(fill.oid))
+                        .is_some_and(|o| o.trigger.is_some())
+                    {
+                        self.trigger_fills += 1;
+                    }
+                    if e.is_isolated(account, &fill.coin) {
+                        self.isolated_fills += 1;
+                    }
                     self.fills += 1;
                     if !fill.crossed {
                         self.maker_fills += 1;
@@ -349,6 +393,13 @@ impl Driver {
                 Effect::Funding { account, payment } => {
                     self.ledger.entry(account.clone()).or_default().2 += payment.usdc;
                 }
+                Effect::Liquidation { account, event } => {
+                    self.ledger.entry(account.clone()).or_default().3 += event.balance_adjustment;
+                    self.liquidations += 1;
+                    if event.method == LiquidationMethod::Backstop {
+                        self.backstops += 1;
+                    }
+                }
                 _ => {}
             }
         }
@@ -356,11 +407,47 @@ impl Driver {
         self.check(e);
     }
 
+    /// After a mark update every account is either above maintenance or has no positions left
+    /// in the part that was liquidatable: equity never stays below maintenance with positions
+    /// open, so it can never silently go negative.
+    fn check_solvent(&self, e: &Engine) {
+        for a in ACCOUNTS {
+            let s = e.clearinghouse_state(a);
+            let cross_open = s
+                .asset_positions
+                .iter()
+                .any(|p| p.isolated_raw_usd.is_none());
+            if cross_open {
+                assert!(
+                    s.cross_margin_summary.account_value >= s.cross_maintenance_margin_used,
+                    "{a}: cross value {} below maintenance {} with positions open",
+                    s.cross_margin_summary.account_value,
+                    s.cross_maintenance_margin_used
+                );
+            }
+            for p in s
+                .asset_positions
+                .iter()
+                .filter(|p| p.isolated_raw_usd.is_some())
+            {
+                let meta = e.asset(&p.coin).expect("meta");
+                let mm = rules::maintenance_margin(meta, p.position_value);
+                assert!(
+                    p.margin_used >= mm,
+                    "{a}: isolated {} equity {} below maintenance {mm}",
+                    p.coin,
+                    p.margin_used
+                );
+            }
+        }
+    }
+
     /// Cash conservation, exact: nothing but realised PnL, fees and funding may move the books.
     fn check(&self, e: &Engine) {
-        for a in [A, B] {
+        for a in ACCOUNTS {
             let Some(acct) = e.account(a) else { continue };
-            let (pnl, fees, funding) = self.ledger.get(a).cloned().unwrap_or_default();
+            let (pnl, fees, funding, adjust) = self.ledger.get(a).cloned().unwrap_or_default();
+            let start = self.deposits.get(a).copied().unwrap_or_default() + adjust;
             let mut cost_basis = ZERO;
             let mut upnl = ZERO;
             let mut pos_value = ZERO;
@@ -387,20 +474,34 @@ impl Driver {
                 pos_value += p.szi * mark;
                 upnl += p.szi * mark - sign * p.entry_ntl;
             }
-            // cash + cost of open positions == start + realised - fees + funding. Exact.
+            // cash (cross balance plus isolated margin) + cost of open positions == deposits +
+            // realised - fees + funding + liquidation adjustments. Exact.
+            let cash = acct.total_cash();
             assert_eq!(
-                acct.cash + cost_basis,
-                START + pnl - fees + funding,
+                cash + cost_basis,
+                start + pnl - fees + funding,
                 "{a}: cash is not conserved (off by {})",
-                acct.cash + cost_basis - (START + pnl - fees + funding)
+                cash + cost_basis - (start + pnl - fees + funding)
             );
             // The same statement in the terms a user sees: equity change == realised +
             // unrealised - fees + funding.
             let s = e.clearinghouse_state(a);
-            assert_eq!(s.margin_summary.account_value, acct.cash + pos_value);
+            assert_eq!(s.margin_summary.account_value, cash + pos_value);
+            assert_eq!(s.margin_summary.total_raw_usd, cash);
             assert_eq!(
-                s.margin_summary.account_value - START,
+                s.margin_summary.account_value - start,
                 pnl + upnl - fees + funding
+            );
+            // Section 12: whole account = cross account + isolated margin.
+            let iso: Decimal = s
+                .asset_positions
+                .iter()
+                .filter(|p| p.isolated_raw_usd.is_some())
+                .map(|p| p.margin_used)
+                .sum();
+            assert_eq!(
+                s.margin_summary.account_value,
+                s.cross_margin_summary.account_value + iso
             );
             let shown: Decimal = s.asset_positions.iter().map(|p| p.unrealized_pnl).sum();
             assert!((shown - upnl).abs() < dec!(0.000000000001));
@@ -434,17 +535,34 @@ impl Driver {
     fn step(&mut self, e: &mut Engine) {
         self.t += 1 + self.rng.below(700);
         let coin: &'static str = if self.rng.below(2) == 0 { BTC } else { ETH };
-        let account = if self.rng.below(2) == 0 { A } else { B };
+        let account = ACCOUNTS[self.rng.below(3) as usize];
         let (mid, tick) = (self.mid[coin], Self::tick(coin));
-        match self.rng.below(100) {
+        // C trades bigger relative to its balance, so leverage bites.
+        let scale = if account == C { dec!(10) } else { dec!(1) };
+        match self.rng.below(112) {
             0..=29 => {
                 // Taker: an IOC well through the touch, sometimes large enough to flip.
                 let mut side = self.rng.side();
-                let mut sz = self.lot(coin);
+                let mut sz = self.lot(coin) * scale;
                 let szi = e
                     .account(account)
                     .and_then(|a| a.positions.get(coin))
                     .map_or(ZERO, |p| p.szi);
+                if account == C && self.rng.below(2) == 0 {
+                    // Use most of the free margin, adding to the position: leverage bites.
+                    let s = e.clearinghouse_state(C);
+                    let free = s.cross_margin_summary.account_value
+                        - s.cross_margin_summary.total_margin_used;
+                    let lev = Decimal::from(e.leverage_of(C, coin));
+                    let dp = if coin == BTC { 3 } else { 2 };
+                    let bp = (free * lev * dec!(0.8) / mid).round_dp(dp);
+                    if bp > ZERO {
+                        sz = bp;
+                        if !szi.is_zero() {
+                            side = if szi > ZERO { Side::Bid } else { Side::Ask };
+                        }
+                    }
+                }
                 if self.rng.below(5) == 0 && !szi.is_zero() {
                     // Through zero in one order (often across several levels).
                     side = if szi > ZERO { Side::Ask } else { Side::Bid };
@@ -472,8 +590,26 @@ impl Driver {
             }
             70..=84 => {
                 let step = Decimal::from(self.rng.below(7)) - dec!(3);
-                self.mid.insert(coin, mid + step * tick);
+                let mut next = mid + step * tick;
+                let roll = self.rng.below(25);
+                if roll < 6 {
+                    // A move of 0.3-1.5% (often), or 2-8% (rarely), either way: liquidations
+                    // through the book and through the backstop, and triggers.
+                    let pct = if roll == 0 {
+                        Decimal::new(self.rng.below(61) as i64 + 20, 3)
+                    } else {
+                        Decimal::new(self.rng.below(13) as i64 + 3, 3)
+                    };
+                    let jump = (mid * pct / tick).floor() * tick;
+                    next = if self.rng.below(2) == 0 {
+                        mid + jump
+                    } else {
+                        mid - jump
+                    };
+                }
+                self.mid.insert(coin, next);
                 self.publish_book(e, coin);
+                self.check_solvent(e);
             }
             85..=89 => {
                 let rate = Decimal::new(self.rng.below(4001) as i64 - 2000, 7);
@@ -509,17 +645,90 @@ impl Driver {
                 ));
                 self.absorb(e, fx);
             }
-            _ => {
+            97..=99 => {
                 let leverage = 3 + self.rng.below(18) as u32;
+                // Cross or isolated; switching with an open position is refused.
+                let is_cross = account != C || self.rng.below(2) == 0;
                 self.command(
                     e,
                     account,
                     Command::UpdateLeverage {
                         coin: coin.into(),
-                        is_cross: true,
+                        is_cross,
                         leverage,
                     },
                 );
+            }
+            100..=105 => {
+                // A reduce-only stop or take profit on the open position, a few ticks out.
+                let szi = e
+                    .account(account)
+                    .and_then(|a| a.positions.get(coin))
+                    .map_or(ZERO, |p| p.szi);
+                if szi.is_zero() {
+                    return;
+                }
+                let side = if szi > ZERO { Side::Ask } else { Side::Bid };
+                let tpsl = if self.rng.below(2) == 0 {
+                    Tpsl::Sl
+                } else {
+                    Tpsl::Tp
+                };
+                let away = Decimal::from(2 + self.rng.below(30)) * tick;
+                // Stops sit on the losing side of the mark, take profits on the winning side.
+                let below = (tpsl == Tpsl::Sl) == (side == Side::Ask);
+                let px = if below { mid - away } else { mid + away };
+                let sz = if self.rng.below(3) == 0 {
+                    szi.abs()
+                } else {
+                    ZERO
+                };
+                let is_market = self.rng.below(4) != 0;
+                let grouping = if sz.is_zero() {
+                    Grouping::PositionTpsl
+                } else {
+                    Grouping::Na
+                };
+                self.command(
+                    e,
+                    account,
+                    Command::Order {
+                        orders: vec![OrderRequest {
+                            coin: coin.into(),
+                            side,
+                            limit_px: px,
+                            sz,
+                            reduce_only: true,
+                            kind: OrderKind::Trigger {
+                                is_market,
+                                trigger_px: px,
+                                tpsl,
+                            },
+                            cloid: None,
+                        }],
+                        grouping,
+                        builder: None,
+                    },
+                );
+            }
+            106..=108 => {
+                let amount = Decimal::from(self.rng.below(200)) - dec!(80);
+                self.command(
+                    e,
+                    account,
+                    Command::UpdateIsolatedMargin {
+                        coin: coin.into(),
+                        amount,
+                    },
+                );
+            }
+            _ => {
+                // Top up a small account that was wiped out, so it keeps trading.
+                let value = e.clearinghouse_state(account).margin_summary.account_value;
+                if account == C && value < dec!(300) {
+                    *self.deposits.entry(account.to_string()).or_default() += START_C;
+                    self.command(e, account, Command::Fund { amount: START_C });
+                }
             }
         }
     }
@@ -527,7 +736,8 @@ impl Driver {
 
 #[test]
 fn cash_is_conserved_over_long_random_sequences() {
-    for seed in [0x9E3779B97F4A7C15u64, 42, 20261120] {
+    let (mut total_liq, mut total_backstop, mut total_trigger, mut total_isolated) = (0, 0, 0, 0);
+    for seed in [0x9E3779B97F4A7C15u64, 42, 20261120, 7, 1_000_003] {
         let (mut e, mut d) = Driver::new(seed);
         for _ in 0..3000 {
             d.step(&mut e);
@@ -536,7 +746,30 @@ fn cash_is_conserved_over_long_random_sequences() {
         assert!(d.fills > 500, "fills {}", d.fills);
         assert!(d.maker_fills > 30, "maker fills {}", d.maker_fills);
         assert!(d.flips > 20, "flips {}", d.flips);
+        println!(
+            "seed {seed}: fills {} maker {} flips {} liquidations {} (backstop {}) trigger fills {} isolated fills {}",
+            d.fills,
+            d.maker_fills,
+            d.flips,
+            d.liquidations,
+            d.backstops,
+            d.trigger_fills,
+            d.isolated_fills
+        );
+        total_liq += d.liquidations;
+        total_backstop += d.backstops;
+        total_trigger += d.trigger_fills;
+        total_isolated += d.isolated_fills;
     }
+    // Liquidations through the book and through the backstop both happened.
+    assert!(total_backstop > 0, "no backstop liquidation");
+    assert!(
+        total_liq - total_backstop > 2,
+        "book liquidations {}",
+        total_liq - total_backstop
+    );
+    assert!(total_trigger > 50, "trigger fills {total_trigger}");
+    assert!(total_isolated > 50, "isolated fills {total_isolated}");
 }
 
 // =============================================================================================

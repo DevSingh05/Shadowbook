@@ -10,6 +10,7 @@
 //! | `POST /shadowbook/accounts/{address}/fund` `{amount}` | Add USDC |
 //! | `POST /shadowbook/accounts/{address}/reset` `{balance?}` | Back to a fresh account |
 //! | `POST /shadowbook/agents` `{master, agent, name?, validUntil?}` | Register an agent wallet |
+//! | `POST /shadowbook/mark` `{coin, markPx}` | Override a mark price; runs triggers and liquidations |
 //! | `GET /shadowbook/events` | Engine effects as newline-delimited JSON, live |
 
 use axum::body::Body;
@@ -37,6 +38,7 @@ pub fn router() -> Router<Shared> {
         .route("/accounts/{address}/fund", post(fund))
         .route("/accounts/{address}/reset", post(reset))
         .route("/agents", post(register_agent))
+        .route("/mark", post(set_mark))
         .route("/events", get(events))
 }
 
@@ -232,6 +234,34 @@ async fn reset(
     match account_row(&state, addr).await {
         Ok(row) => Json(row).into_response(),
         Err(r) => *r,
+    }
+}
+
+/// `POST /shadowbook/mark {"coin": "BTC", "markPx": "50000"}`: override a coin's mark price
+/// until the feed's next one and run the trigger and liquidation checks against it. Meant for
+/// tests and demonstrations in replay mode, whose recordings carry no mark prices.
+async fn set_mark(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
+    let Some(coin) = body.get("coin").and_then(Value::as_str).map(str::to_string) else {
+        return bad("missing \"coin\"");
+    };
+    let mark_px = match body.get("markPx").and_then(decimal) {
+        Some(d) if d > Decimal::ZERO => d,
+        _ => return bad("\"markPx\" must be a positive decimal"),
+    };
+    let c = coin.clone();
+    let result = state
+        .rt
+        .mutate(move |e| {
+            if e.asset(&c).is_none() {
+                return (false, Vec::new());
+            }
+            (true, e.set_mark(&c, mark_px))
+        })
+        .await;
+    match result {
+        Ok(true) => Json(json!({"coin": coin, "markPx": mark_px.to_string()})).into_response(),
+        Ok(false) => bad(format!("unknown coin {coin}")),
+        Err(e) => unavailable(e),
     }
 }
 

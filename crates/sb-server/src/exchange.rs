@@ -508,14 +508,69 @@ async fn l1_action(
                 Ok(n) => n,
                 Err(e) => return err(format!("Shadowbook: {e}")),
             };
-            let cancels = a
+            let cancels: Vec<(String, u64)> = a
                 .cancels
                 .iter()
                 .zip(names)
                 .map(|(c, n)| (n.unwrap_or_else(|| unknown_coin(c.a)), c.o))
                 .collect();
-            let command = eng::Command::Cancel { cancels };
-            respond(state.rt.submit(account, command, tx_hash, timeout).await)
+            // `f: true` is refused for trigger orders (`exchange.md` 11.2), per cancel.
+            let fast_refused: Vec<bool> = if a.f {
+                let (user, oids) = (
+                    account.to_string(),
+                    cancels.iter().map(|c| c.1).collect::<Vec<_>>(),
+                );
+                match state
+                    .rt
+                    .view(move |e| {
+                        oids.iter()
+                            .map(|o| {
+                                e.order_status(&user, &eng::OrderRef::Oid(*o))
+                                    .is_some_and(|o| o.trigger.is_some() && o.status.is_open())
+                            })
+                            .collect()
+                    })
+                    .await
+                {
+                    Ok(v) => v,
+                    Err(e) => return err(format!("Shadowbook: {e}")),
+                }
+            } else {
+                vec![false; cancels.len()]
+            };
+            let kept: Vec<(String, u64)> = cancels
+                .iter()
+                .zip(&fast_refused)
+                .filter(|(_, refused)| !**refused)
+                .map(|(c, _)| c.clone())
+                .collect();
+            if kept.is_empty() {
+                let st = fast_refused
+                    .iter()
+                    .map(|_| ActionStatus::Error(eng::policy::ERR_FAST_CANCEL_TRIGGER.into()))
+                    .collect();
+                return Reply::json(&ExchangeResponse::cancel(st));
+            }
+            let command = eng::Command::Cancel { cancels: kept };
+            match state.rt.submit(account, command, tx_hash, timeout).await {
+                Ok(eng::CommandOutcome::Cancel(done)) => {
+                    let mut done = done.into_iter();
+                    let st = fast_refused
+                        .iter()
+                        .map(|refused| {
+                            if *refused {
+                                ActionStatus::Error(eng::policy::ERR_FAST_CANCEL_TRIGGER.into())
+                            } else {
+                                done.next().map(cancel_status).unwrap_or_else(|| {
+                                    ActionStatus::Error("Shadowbook: missing cancel status".into())
+                                })
+                            }
+                        })
+                        .collect();
+                    Reply::json(&ExchangeResponse::cancel(st))
+                }
+                other => respond(other),
+            }
         }
         L1Action::CancelByCloid(a) => {
             let ids: Vec<u32> = a.cancels.iter().map(|c| c.asset).collect();
@@ -607,9 +662,20 @@ async fn l1_action(
             state.registry().referrers.insert(account.to_string(), code);
             Reply::json(&ExchangeResponse::default_ok())
         }
-        L1Action::UpdateIsolatedMargin { .. } | L1Action::TopUpIsolatedOnlyMargin { .. } => {
-            err(eng::policy::ERR_ISOLATED_UNSUPPORTED)
+        L1Action::UpdateIsolatedMargin { asset, ntli, .. } => {
+            let coin = match coins_of(state, vec![asset]).await {
+                Ok(mut n) => n.pop().flatten(),
+                Err(e) => return err(format!("Shadowbook: {e}")),
+            };
+            let Some(coin) = coin else {
+                return err(eng::policy::ERR_UNKNOWN_ASSET);
+            };
+            // `ntli` is USD x 1e6 (`exchange.md` 11.8).
+            let amount = Decimal::from(ntli) / Decimal::from(1_000_000);
+            let command = eng::Command::UpdateIsolatedMargin { coin, amount };
+            respond(state.rt.submit(account, command, tx_hash, timeout).await)
         }
+        L1Action::TopUpIsolatedOnlyMargin { .. } => err(eng::policy::ERR_TOP_UP_UNSUPPORTED),
         L1Action::TwapOrder { .. } | L1Action::TwapCancel { .. } => unsupported("TWAP"),
         L1Action::TrailingStop { .. } => unsupported("Trailing stop"),
         L1Action::ReserveRequestWeight { .. } => unsupported("reserveRequestWeight"),

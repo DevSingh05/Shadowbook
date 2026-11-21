@@ -44,7 +44,8 @@ pub enum OrderKind {
         /// Time in force.
         tif: Tif,
     },
-    /// A trigger order. Accepted as input so the server can map it, rejected by this version.
+    /// A trigger order: rests untriggered until the mark price crosses `trigger_px`
+    /// (trading-rules 2.3), then becomes a market-style IOC or a limit order at `limit_px`.
     Trigger {
         /// Becomes a market order when triggered.
         is_market: bool,
@@ -60,9 +61,11 @@ pub enum OrderKind {
 pub enum Grouping {
     /// Independent orders.
     Na,
-    /// Parent order with TP/SL children. Rejected by this version.
+    /// First order is the parent, the following reduce-only trigger orders are its children
+    /// (trading-rules 2.5).
     NormalTpsl,
-    /// TP/SL on the existing position. Rejected by this version.
+    /// Reduce-only trigger orders attached to the existing position; size `0` means the whole
+    /// position at trigger time.
     PositionTpsl,
 }
 
@@ -141,14 +144,22 @@ pub enum Command {
         /// The modifies, in request order.
         modifies: Vec<ModifyRequest>,
     },
-    /// Change the leverage setting of one coin.
+    /// Change the leverage setting and margin mode of one coin.
     UpdateLeverage {
         /// Coin name.
         coin: Coin,
-        /// Cross (`true`) or isolated. Isolated is rejected by this version.
+        /// Cross (`true`) or isolated (`false`).
         is_cross: bool,
         /// New leverage, `1..=maxLeverage`.
         leverage: u32,
+    },
+    /// Add (positive) or remove (negative) USDC from the isolated margin of the open isolated
+    /// position in `coin` (`updateIsolatedMargin`; the wire's `ntli` divided by 1e6).
+    UpdateIsolatedMargin {
+        /// Coin name.
+        coin: Coin,
+        /// Signed amount in USDC.
+        amount: Usd,
     },
     /// Cancel all open orders at `time`, or remove the schedule with `None`.
     ScheduleCancel {
@@ -275,7 +286,12 @@ pub enum RejectReason {
     DuplicateCloid,
     TooManyOpenOrders,
     BuilderFee,
-    TriggerUnsupported,
+    /// A trigger order whose condition already holds at the current mark price.
+    BadTriggerPx,
+    /// A server-side market order (triggered TP/SL) found no liquidity within its bound.
+    MarketOrderNoLiquidity,
+    /// A `normalTpsl` child whose parent was rejected or canceled unfilled.
+    ParentNotPlaced,
 }
 
 impl RejectReason {
@@ -303,7 +319,9 @@ impl RejectReason {
             Self::DuplicateCloid => policy::ERR_DUPLICATE_CLOID.into(),
             Self::TooManyOpenOrders => policy::ERR_TOO_MANY_OPEN_ORDERS.into(),
             Self::BuilderFee => policy::ERR_BUILDER_FEE.into(),
-            Self::TriggerUnsupported => policy::ERR_TRIGGER_UNSUPPORTED.into(),
+            Self::BadTriggerPx => "Invalid TP/SL price.".into(),
+            Self::MarketOrderNoLiquidity => "No liquidity available for market order.".into(),
+            Self::ParentNotPlaced => policy::ERR_PARENT_NOT_PLACED.into(),
         }
     }
 
@@ -317,15 +335,77 @@ impl RejectReason {
             Self::BadAloPx { .. } => OrderStatus::BadAloPxRejected,
             Self::IocCancel => OrderStatus::IocCancelRejected,
             Self::PerpMaxPosition => OrderStatus::PerpMaxPositionRejected,
+            Self::BadTriggerPx => OrderStatus::BadTriggerPxRejected,
+            Self::MarketOrderNoLiquidity => OrderStatus::MarketOrderNoLiquidityRejected,
             _ => OrderStatus::Rejected,
         }
     }
 }
 
+/// The trigger part of a trigger order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriggerState {
+    /// Becomes a market-style IOC (true) or a limit order at `limit_px` (false).
+    pub is_market: bool,
+    /// Mark price that triggers it.
+    pub trigger_px: Px,
+    /// Take profit or stop loss.
+    pub tpsl: Tpsl,
+    /// Set once the mark price crossed `trigger_px`.
+    pub triggered: bool,
+}
+
+impl TriggerState {
+    /// True when the order fires as the mark rises to `trigger_px`, false when it fires as the
+    /// mark falls to it (trading-rules 2.3).
+    pub fn fires_above(&self, side: Side) -> bool {
+        (self.tpsl == Tpsl::Sl) == side.is_buy()
+    }
+
+    /// True when the mark price `mark` satisfies the trigger condition.
+    pub fn is_due(&self, side: Side, mark: Px) -> bool {
+        if self.fires_above(side) {
+            mark >= self.trigger_px
+        } else {
+            mark <= self.trigger_px
+        }
+    }
+}
+
+/// How a liquidation order or fill came about (trading-rules 11.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LiquidationMethod {
+    /// Sent to the book as a market order.
+    Market,
+    /// Taken over by the liquidator at the mark price.
+    Backstop,
+}
+
+impl LiquidationMethod {
+    /// The `method` string of a fill's `liquidation` object.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Market => "market",
+            Self::Backstop => policy::BACKSTOP_METHOD,
+        }
+    }
+}
+
+/// Marks an order the engine placed to liquidate its owner.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderLiquidation {
+    /// Book or backstop.
+    pub method: LiquidationMethod,
+    /// Mark price that triggered the liquidation.
+    pub mark_px: Px,
+    /// True when an isolated position was liquidated.
+    pub isolated: bool,
+}
+
 /// An order and its current state. Also the row type of every order view: `sz` is the remaining
-/// size, `orig_sz` the original. Fields a non-trigger order always has on the wire
-/// (`triggerCondition "N/A"`, `isTrigger false`, `triggerPx "0.0"`, `children []`,
-/// `isPositionTpsl false`, `orderType "Limit"`) are constants the server fills in.
+/// size, `orig_sz` the original. The wire strings of the trigger fields (`orderType`,
+/// `triggerCondition`, `tif`) come from [`Order::order_type`], [`Order::trigger_condition`] and
+/// [`Order::display_tif`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Order {
     /// Order id.
@@ -358,6 +438,86 @@ pub struct Order {
     pub status_timestamp: TimeMs,
     /// Queue estimate while the order rests; `None` before it rests.
     pub queue: Option<QueueState>,
+    /// Trigger details of a trigger order.
+    #[serde(default)]
+    pub trigger: Option<TriggerState>,
+    /// A `positionTpsl` order.
+    #[serde(default)]
+    pub is_position_tpsl: bool,
+    /// The parent of a `normalTpsl` child.
+    #[serde(default)]
+    pub parent: Option<Oid>,
+    /// The children of a `normalTpsl` parent.
+    #[serde(default)]
+    pub children: Vec<Oid>,
+    /// A `normalTpsl` child whose parent has not filled yet: not placed, not in the open orders.
+    #[serde(default)]
+    pub waiting: bool,
+    /// Set on the orders the engine places to liquidate the account.
+    #[serde(default)]
+    pub liquidation: Option<OrderLiquidation>,
+}
+
+impl Order {
+    /// True for a trigger order that has not triggered yet.
+    pub fn is_untriggered(&self) -> bool {
+        self.trigger.as_ref().is_some_and(|t| !t.triggered)
+    }
+
+    /// `orderType` of the order views (trading-rules 2.3).
+    pub fn order_type(&self) -> &'static str {
+        if self.liquidation.is_some() {
+            return policy::LIQUIDATION_ORDER_TYPE;
+        }
+        match &self.trigger {
+            None => "Limit",
+            Some(t) => match (t.tpsl, t.is_market) {
+                (Tpsl::Sl, true) => "Stop Market",
+                (Tpsl::Sl, false) => "Stop Limit",
+                (Tpsl::Tp, true) => "Take Profit Market",
+                (Tpsl::Tp, false) => "Take Profit Limit",
+            },
+        }
+    }
+
+    /// `tif` of the order views: `None` while a trigger order is untriggered, `Gtc` once it has
+    /// triggered (live fixture, even for market triggers).
+    pub fn display_tif(&self) -> Option<&'static str> {
+        if self.liquidation.is_some() {
+            return Some(policy::LIQUIDATION_TIF);
+        }
+        match &self.trigger {
+            Some(t) if !t.triggered => None,
+            Some(_) => Some("Gtc"),
+            None => Some(match self.tif {
+                Tif::Gtc => "Gtc",
+                Tif::Ioc => "Ioc",
+                Tif::Alo => "Alo",
+            }),
+        }
+    }
+
+    /// `(triggerCondition, isTrigger, triggerPx)` of the order views: `("N/A", false, 0)` for
+    /// plain orders, `("Price above X", true, X)` while untriggered, `("Triggered", false, 0)`
+    /// afterwards.
+    pub fn trigger_condition(&self) -> (String, bool, Px) {
+        match &self.trigger {
+            None => ("N/A".into(), false, Decimal::ZERO),
+            Some(t) if t.triggered => ("Triggered".into(), false, Decimal::ZERO),
+            Some(t) => {
+                let dir = if t.fires_above(self.side) {
+                    "above"
+                } else {
+                    "below"
+                };
+                (
+                    format!("Price {dir} {}", t.trigger_px.normalize()),
+                    true,
+                    t.trigger_px,
+                )
+            }
+        }
+    }
 }
 
 /// How a resting fill was derived (ARCHITECTURE principle 4).
@@ -410,6 +570,42 @@ pub struct Fill {
     pub fee_token: String,
     /// Estimator details; `Some` on resting (maker) fills only.
     pub queue: Option<QueueFillInfo>,
+    /// Present on the liquidated account's liquidation fills.
+    #[serde(default)]
+    pub liquidation: Option<FillLiquidation>,
+}
+
+/// The `liquidation` object of a fill (trading-rules 11.3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FillLiquidation {
+    /// The liquidated account.
+    pub liquidated_user: Address,
+    /// Mark price that triggered the liquidation.
+    pub mark_px: Px,
+    /// Book or backstop.
+    pub method: LiquidationMethod,
+}
+
+/// One liquidation of an account's cross positions or of one isolated position.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiquidationEvent {
+    /// Liquidation id, unique per engine.
+    pub lid: u64,
+    /// The liquidated account.
+    pub liquidated_user: Address,
+    /// The coin of the isolated position, `None` for a cross liquidation.
+    pub isolated_coin: Option<Coin>,
+    /// `Backstop` when the backstop took over any part, else `Market`.
+    pub method: LiquidationMethod,
+    /// Notional of the liquidated positions at the mark when it started.
+    pub liquidated_ntl_pos: Usd,
+    /// Equity of the liquidated cross account or isolated position when it started.
+    pub liquidated_account_value: Usd,
+    /// Notional actually closed (a partial liquidation closes less than `liquidated_ntl_pos`).
+    pub closed_ntl: Usd,
+    /// USDC added to (positive) or taken from (negative) the account outside its fills: the
+    /// backstop taking the remaining margin, or a negative balance written off.
+    pub balance_adjustment: Usd,
 }
 
 /// One hourly funding payment (`userFunding` row).
@@ -531,6 +727,13 @@ pub enum Effect {
         /// The fill row.
         fill: Fill,
     },
+    /// A liquidation (one per liquidated cross account or isolated position and mark update).
+    Liquidation {
+        /// The liquidated account.
+        account: Address,
+        /// What happened.
+        event: LiquidationEvent,
+    },
     /// A funding payment.
     Funding {
         /// Account that paid or received.
@@ -571,7 +774,7 @@ pub struct CumFunding {
     pub since_change: Usd,
 }
 
-/// One position of `clearinghouseState`. Leverage type is always cross in this version.
+/// One position of `clearinghouseState`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PositionView {
     /// Coin.
@@ -580,6 +783,8 @@ pub struct PositionView {
     pub szi: Sz,
     /// Leverage setting.
     pub leverage: u32,
+    /// `Some(rawUsd)` for an isolated position (trading-rules 12), `None` for cross.
+    pub isolated_raw_usd: Option<Usd>,
     /// Size-weighted average entry price.
     pub entry_px: Px,
     /// `|szi| × mark`.
@@ -590,7 +795,7 @@ pub struct PositionView {
     pub return_on_equity: Decimal,
     /// Estimated liquidation price; `None` when the formula gives a non-positive price.
     pub liquidation_px: Option<Px>,
-    /// `position_value / leverage`.
+    /// Cross: `position_value / leverage`. Isolated: `raw_usd + szi × mark`.
     pub margin_used: Usd,
     /// The asset's maximum leverage.
     pub max_leverage: u32,
@@ -603,7 +808,7 @@ pub struct PositionView {
 pub struct ClearinghouseState {
     /// Whole account.
     pub margin_summary: MarginSummary,
-    /// Cross account; identical to `margin_summary` while only cross margin exists.
+    /// Cross account: cross balance and cross positions only.
     pub cross_margin_summary: MarginSummary,
     /// `Σ maintenance margin` over cross positions.
     pub cross_maintenance_margin_used: Usd,

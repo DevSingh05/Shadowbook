@@ -405,7 +405,7 @@ async fn account_request(state: &AppState, request: InfoRequest) -> Reply {
             view(state, move |e| {
                 orders_of_dex(e, &user, dex.as_deref())
                     .iter()
-                    .map(format::frontend_order)
+                    .map(|o| format::frontend_order_in(e, o))
                     .collect::<Vec<_>>()
             })
             .await
@@ -414,7 +414,7 @@ async fn account_request(state: &AppState, request: InfoRequest) -> Reply {
             let target = order_ref(&oid);
             view(state, move |e| match e.order_status(&user, &target) {
                 Some(o) => winfo::OrderStatusResponse::Order {
-                    order: Box::new(format::order_with_status(&o)),
+                    order: Box::new(format::order_with_status(e, &o)),
                 },
                 None => winfo::OrderStatusResponse::UnknownOid,
             })
@@ -424,7 +424,7 @@ async fn account_request(state: &AppState, request: InfoRequest) -> Reply {
             view(state, move |e| {
                 e.historical_orders(&user, MAX_ROWS)
                     .iter()
-                    .map(format::order_with_status)
+                    .map(|o| format::order_with_status(e, o))
                     .collect::<Vec<_>>()
             })
             .await

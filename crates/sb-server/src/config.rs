@@ -108,6 +108,10 @@ pub struct ServerConfig {
     /// Drop the connection without a frame on a bad market subscription, as mainnet does. Off by
     /// default: Shadowbook sends an `error` frame instead, which is easier to debug.
     pub ws_drop_on_bad_subscription: bool,
+    /// Liquidate accounts whose equity falls below maintenance margin on a mark update.
+    pub liquidations: bool,
+    /// Position notional above which a liquidation closes 20% at a time (mainnet: 100000 USDC).
+    pub liquidation_partial_threshold: Decimal,
 }
 
 impl Default for ServerConfig {
@@ -132,6 +136,8 @@ impl Default for ServerConfig {
             ws_all_mids_interval_ms: 12_000,
             ws_user_state_interval_ms: 5_000,
             ws_drop_on_bad_subscription: false,
+            liquidations: true,
+            liquidation_partial_threshold: Decimal::from(100_000),
         }
     }
 }

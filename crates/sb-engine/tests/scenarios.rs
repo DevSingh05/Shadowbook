@@ -116,7 +116,7 @@ fn reduce_only_is_exempt_from_the_minimum_and_small_positions_can_close() {
 }
 
 #[test]
-fn unsupported_order_forms_are_rejected_cleanly() {
+fn trigger_orders_rest_and_bad_groupings_are_rejected_cleanly() {
     let mut h = H::new();
     h.open(A, dec!(1000));
     let trigger = OrderRequest {
@@ -127,7 +127,8 @@ fn unsupported_order_forms_are_rejected_cleanly() {
         },
         ..ioc_sell(dec!(0.01))
     };
-    assert_eq!(h.err(A, trigger), policy::ERR_TRIGGER_UNSUPPORTED);
+    // A stop sell below the mark rests untriggered (trading-rules 2.3).
+    assert!(matches!(h.place(A, trigger).0, PlaceStatus::Resting { .. }));
     let (o, _) = h.cmd(
         A,
         Command::Order {
@@ -136,10 +137,8 @@ fn unsupported_order_forms_are_rejected_cleanly() {
             builder: None,
         },
     );
-    assert_eq!(
-        o,
-        CommandOutcome::Error(policy::ERR_GROUPING_UNSUPPORTED.into())
-    );
+    // A bracket needs a parent and at least one reduce-only trigger child.
+    assert_eq!(o, CommandOutcome::Error(policy::ERR_TPSL_GROUPING.into()));
     let (o, _) = h.cmd(
         A,
         Command::Order {
@@ -415,10 +414,9 @@ fn update_leverage_bounds_and_margin() {
         h.cmd(A, lev(0, true)).0,
         CommandOutcome::Error(policy::ERR_INVALID_LEVERAGE.into())
     );
-    assert_eq!(
-        h.cmd(A, lev(5, false)).0,
-        CommandOutcome::Error(policy::ERR_ISOLATED_UNSUPPORTED.into())
-    );
+    // Isolated is accepted while there is no position, and switching back is too.
+    assert_eq!(h.cmd(A, lev(5, false)).0, CommandOutcome::Default);
+    assert!(h.e.is_isolated(A, BTC));
     assert_eq!(h.cmd(A, lev(40, true)).0, CommandOutcome::Default);
     assert_eq!(h.e.leverage_of(A, BTC), 40);
     // 0.6 BTC at 40x locks 886.8; at 10x it would need 3547, more than the account has.

@@ -50,10 +50,13 @@ pub const ERR_DUPLICATE_CLOID: &str = "Client order id is already in use by an o
 pub const ERR_TOO_MANY_OPEN_ORDERS: &str = "Too many open orders.";
 /// Builder fee above the cap. Recalled string (`exchange.md` 13.2).
 pub const ERR_BUILDER_FEE: &str = "Builder fee has not been approved.";
-/// Trigger orders are out of scope this round. Wording is Shadowbook's own.
-pub const ERR_TRIGGER_UNSUPPORTED: &str = "Trigger orders are not supported by Shadowbook yet.";
-/// TP/SL groupings are out of scope this round. Wording is Shadowbook's own.
-pub const ERR_GROUPING_UNSUPPORTED: &str = "Order grouping is not supported by Shadowbook yet.";
+/// A `normalTpsl` / `positionTpsl` batch whose TP/SL legs are not reduce-only trigger orders.
+/// `exchange.md` 12.5 names the case as a whole-request pre-validation error; the wording is
+/// unknown (`exchange.md` 13.2), this one is Shadowbook's own.
+pub const ERR_TPSL_GROUPING: &str =
+    "TP/SL orders in a grouping must be reduce-only trigger orders.";
+/// A `normalTpsl` child whose parent was rejected or ended unfilled. Wording is Shadowbook's own.
+pub const ERR_PARENT_NOT_PLACED: &str = "Parent order was not placed.";
 /// Empty order, cancel or modify batch (`exchange.md` 12.5 names the case, not the string).
 pub const ERR_EMPTY_BATCH: &str = "Empty batch.";
 /// Modify target is not an open order. Recalled string.
@@ -62,8 +65,26 @@ pub const ERR_MODIFY_MISSING: &str = "Cannot modify canceled or filled order";
 pub const ERR_INVALID_LEVERAGE: &str = "Invalid leverage value.";
 /// Lower leverage would need more margin than the account has (section 9.2: string unverified).
 pub const ERR_LEVERAGE_MARGIN: &str = "Insufficient margin to update leverage.";
-/// Isolated margin is out of scope this round. Wording is Shadowbook's own.
-pub const ERR_ISOLATED_UNSUPPORTED: &str = "Isolated margin is not supported by Shadowbook yet.";
+/// Switching cross <-> isolated with an open position (section 9.2: rules and string
+/// unverified). Recalled wording.
+pub const ERR_MARGIN_MODE_SWITCH: &str = "Cannot switch leverage type with open position.";
+/// `isCross: true` on an isolated-only asset (section 9.1). Wording is Shadowbook's own.
+pub const ERR_CROSS_NOT_ALLOWED: &str = "Cross margin is not allowed for this asset.";
+/// `updateIsolatedMargin` without an open isolated position (`docs/compat` case 13: string
+/// masked on testnet). Wording is Shadowbook's own.
+pub const ERR_NO_ISOLATED_POSITION: &str =
+    "Cannot update isolated margin without an open isolated position.";
+/// Adding more isolated margin than the cross account can transfer, or removing more than the
+/// transfer requirement leaves (section 10.1). Wording is Shadowbook's own.
+pub const ERR_ISOLATED_MARGIN: &str = "Insufficient margin to update isolated margin.";
+/// Removing margin from a strict-isolated position (section 9.1). Wording is Shadowbook's own.
+pub const ERR_STRICT_ISOLATED: &str = "Margin cannot be removed from a strict isolated position.";
+/// A cancel with `f: true` that names a trigger order (`exchange.md` 11.2 states the rule, not the
+/// string). Wording is Shadowbook's own.
+pub const ERR_FAST_CANCEL_TRIGGER: &str = "Orders with f: true cannot cancel trigger orders.";
+/// `topUpIsolatedOnlyMargin`: value types unverified (`exchange.md` 11.8), not implemented.
+pub const ERR_TOP_UP_UNSUPPORTED: &str =
+    "topUpIsolatedOnlyMargin is not supported by Shadowbook; use updateIsolatedMargin.";
 /// `scheduleCancel` time too close (section 5 gives the rule, not the string).
 pub const ERR_SCHEDULE_TOO_SOON: &str =
     "Scheduled cancel time must be at least 5 seconds in the future.";
@@ -149,3 +170,114 @@ pub fn flip_dir(was_long: bool) -> &'static str {
 pub fn default_leverage(asset_max_leverage: u32) -> u32 {
     asset_max_leverage.clamp(1, 20)
 }
+
+/// Slippage bound of a triggered market TP/SL (section 2.2: 10%, documented).
+pub const TRIGGER_MARKET_SLIPPAGE: Decimal = dec!(0.1);
+
+/// Limit price of a triggered market TP/SL (section 2.3, open question 5): the server's own 10%
+/// bound around the **mark** at trigger time, not the request's `p`, rounded like an SDK market
+/// order (5 significant figures, `6 − szDecimals` decimals). The live fixture supports this: a
+/// triggered `Take Profit Market` buy showed `limitPx` `131.33` before and `134.37` after.
+pub fn trigger_market_px(side: Side, mark: Px, sz_decimals: u32) -> Px {
+    bounded_market_px(side, mark, TRIGGER_MARKET_SLIPPAGE, sz_decimals)
+}
+
+/// `mark × (1 ± slippage)` rounded to a valid perp price.
+pub fn bounded_market_px(side: Side, mark: Px, slippage: Decimal, sz_decimals: u32) -> Px {
+    let raw = mark * (Decimal::ONE + side.sign() * slippage);
+    let sig = raw.round_sf(5).unwrap_or(raw);
+    sig.round_dp(6u32.saturating_sub(sz_decimals))
+}
+
+/// Status a resting reduce-only order (including an untriggered reduce-only trigger) gets when it
+/// stops reducing the position (section 2.4).
+pub const REDUCE_ONLY_STALE_STATUS: OrderStatus = OrderStatus::ReduceOnlyCanceled;
+/// Status a `positionTpsl` order gets when its position closes. The live fixture shows the
+/// surviving leg of a filled position TP/SL as plain `canceled`.
+pub const POSITION_TPSL_FLAT_STATUS: OrderStatus = OrderStatus::Canceled;
+
+// Response status of a `normalTpsl` child (`exchange.md` 12.2: which bare string applies is
+// unverified; recollection is `"waitingForFill"`). nofx and Hummingbot can only decode object
+// statuses, so every accepted child, and every accepted standalone trigger, is answered
+// `{"resting":{"oid":…}}`, waiting or not (`Engine::place`).
+
+/// Whether the trigger condition is checked against the mark at placement for `normalTpsl`
+/// children that wait for their parent (section 2.3 "Invalid TP/SL price" stated for triggers in
+/// general).
+pub const CHECK_WAITING_CHILD_TRIGGER: bool = true;
+
+/// An IOC parent that filled only partly activates its children sized as sent (section 2.5 rule 4
+/// says so for a margin cancel; the IOC case is not documented).
+pub const PARTIAL_IOC_PARENT_ACTIVATES: bool = true;
+
+/// Untriggered trigger orders reserve no margin (section 2.3: unverified); a non-reduce-only
+/// trigger is margin-checked at placement and again when it triggers (`marginCanceled`).
+pub const UNTRIGGERED_RESERVES_MARGIN: bool = false;
+
+/// Triggers of a coin are evaluated before liquidations on each mark update, so a stop loss that
+/// would close the position runs first (not documented).
+pub const TRIGGERS_BEFORE_LIQUIDATION: bool = true;
+
+/// Liquidation: notional above which only a share is sent (section 11.3; testnet uses 10000).
+pub const LIQ_PARTIAL_THRESHOLD: Decimal = dec!(100000);
+/// Share of a large position sent per partial liquidation (section 11.3).
+pub const LIQ_PARTIAL_SHARE: Decimal = dec!(0.2);
+/// Cooldown after a partial liquidation, ms (section 11.3).
+pub const LIQ_COOLDOWN_MS: u64 = 30_000;
+/// Backstop when equity falls below 2/3 of maintenance margin (section 11.3). Compared as
+/// `3 × equity < 2 × maintenance` so that no rounded 2/3 enters.
+pub fn below_backstop(equity: Usd, maintenance: Usd) -> bool {
+    equity * dec!(3) < maintenance * dec!(2)
+}
+/// Slippage bound of a book liquidation's market order around the mark. Not documented; the
+/// TP/SL market bound is reused. What the book cannot fill inside it goes to the backstop.
+pub const LIQ_SLIPPAGE: Decimal = dec!(0.1);
+/// `method` of a backstop liquidation fill (section 11.3: recalled).
+pub const BACKSTOP_METHOD: &str = "backstop";
+/// `orderType` and `tif` of a liquidation order. `LiquidationMarket` is a live `tif` value
+/// (`info.md` 5.4); the `orderType` that goes with it is not captured.
+pub const LIQUIDATION_ORDER_TYPE: &str = "Market";
+/// See [`LIQUIDATION_ORDER_TYPE`].
+pub const LIQUIDATION_TIF: &str = "LiquidationMarket";
+/// The `liquidator` of the websocket `liquidation` event. The liquidator vault's address is not
+/// in the spec; Shadowbook names no real address.
+pub const LIQUIDATOR_ADDRESS: &str = "0x0000000000000000000000000000000000000000";
+
+/// The liquidated account's fill `dir` (section 11.3: recalled).
+pub fn liquidation_dir(isolated: bool, was_long: bool) -> String {
+    format!(
+        "Liquidated {} {}",
+        if isolated { "Isolated" } else { "Cross" },
+        if was_long { "Long" } else { "Short" }
+    )
+}
+
+/// Order in which a multi-position cross account is liquidated (open question 7): largest
+/// notional first, ties by coin name; the account is re-checked after each position and the
+/// liquidation stops once it is above maintenance again.
+pub const LIQ_LARGEST_FIRST: bool = true;
+
+/// Which open orders a liquidation cancels (`liquidatedCanceled`, section 11.3): every open order
+/// for a cross liquidation, the coin's orders for an isolated one.
+pub const LIQ_CANCELS_ALL_ORDERS_ON_CROSS: bool = true;
+
+/// Isolated margin: the opening fee is charged to the cross balance, not the isolated margin
+/// (open question 6; the worked example of section 11.4 uses the full `295.595` as margin).
+pub const ISOLATED_FEE_FROM_CROSS: bool = true;
+
+/// Isolated margin: a reducing fill releases the closed share of the position's equity to the
+/// cross balance (documented for strict isolated only, section 9.1).
+pub const ISOLATED_RELEASE_PROPORTIONAL: bool = true;
+
+/// Isolated-only assets (`onlyIsolated`) are treated as `strictIsolated`: the one such main-dex
+/// asset is (section 9.1).
+pub fn strict_isolated(only_isolated: bool) -> bool {
+    only_isolated
+}
+
+/// Negative balance left after a liquidation closed everything is written off (stands in for
+/// ADL, out of scope), and an isolated liquidation never takes from the cross balance.
+pub const WRITE_OFF_NEGATIVE_AFTER_LIQUIDATION: bool = true;
+
+/// Decimals kept when isolated margin is split or moved.
+pub const ISOLATED_DP: u32 = 12;

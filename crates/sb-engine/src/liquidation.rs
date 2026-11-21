@@ -1,0 +1,344 @@
+//! The liquidation process of `docs/spec/trading-rules.md` section 11.
+//!
+//! On every mark update of a coin, each account holding that coin is checked: the cross account
+//! when `cross account value < cross maintenance margin`, an isolated position when its own
+//! equity is below its maintenance margin. A liquidatable account first has its open orders
+//! canceled (`liquidatedCanceled`), then:
+//!
+//! - below `2/3` of maintenance the backstop takes the positions at the mark and the remaining
+//!   margin (the cross balance, or the isolated margin) is zeroed;
+//! - otherwise each position is sent to the mirrored book as a market order, 20% of it when it is
+//!   larger than the partial threshold and the account is not in its 30 s cooldown; what the book
+//!   cannot absorb inside the slippage bound goes to the backstop.
+//!
+//! Fills carry the `liquidation` object, and one [`Effect::Liquidation`] reports each pass.
+
+use rust_decimal::{Decimal, RoundingStrategy};
+use sb_core::{Address, Coin, Px, Side, Sz, Usd};
+
+use crate::engine::Engine;
+use crate::policy;
+use crate::types::*;
+
+/// What one liquidation acts on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Scope {
+    /// All cross positions and the cross balance.
+    Cross,
+    /// One isolated position and its margin.
+    Isolated(Coin),
+}
+
+impl Engine {
+    /// Check every account holding `coin`, cross before isolated (trading-rules 11.1, 14 item 8).
+    pub(crate) fn check_liquidations(&mut self, coin: &str, fx: &mut Vec<Effect>) {
+        if !self.config.liquidations {
+            return;
+        }
+        let holders: Vec<(Address, bool)> = self
+            .accounts
+            .iter()
+            .filter(|(_, a)| a.positions.get(coin).is_some_and(|p| !p.szi.is_zero()))
+            .map(|(addr, a)| (addr.clone(), self.isolated_in(a, coin)))
+            .collect();
+        for (addr, isolated) in holders {
+            let scope = if isolated {
+                Scope::Isolated(coin.to_string())
+            } else {
+                Scope::Cross
+            };
+            if self.liquidatable(&addr, &scope) {
+                self.liquidate(&addr, scope, fx);
+            }
+        }
+    }
+
+    /// `(equity, maintenance, notional)` of a scope.
+    fn scope_figures(&self, addr: &str, scope: &Scope) -> Option<(Usd, Usd, Usd)> {
+        let acct = self.accounts.get(addr)?;
+        match scope {
+            Scope::Cross => {
+                let t = self.totals(acct);
+                Some((t.cross_value, t.cross_maintenance, t.cross_ntl))
+            }
+            Scope::Isolated(coin) => self.iso_figures(acct, coin),
+        }
+    }
+
+    fn liquidatable(&self, addr: &str, scope: &Scope) -> bool {
+        self.scope_figures(addr, scope)
+            .is_some_and(|(equity, mm, ntl)| ntl > Decimal::ZERO && equity < mm)
+    }
+
+    /// `(coin, szi, notional)` of the scope's open positions, in liquidation order.
+    fn scope_positions(&self, addr: &str, scope: &Scope) -> Vec<(Coin, Sz, Usd)> {
+        let Some(acct) = self.accounts.get(addr) else {
+            return Vec::new();
+        };
+        let mut out: Vec<(Coin, Sz, Usd)> = acct
+            .positions
+            .iter()
+            .filter(|(c, p)| {
+                !p.szi.is_zero()
+                    && match scope {
+                        Scope::Cross => !self.isolated_in(acct, c),
+                        Scope::Isolated(coin) => *c == coin,
+                    }
+            })
+            .map(|(c, p)| (c.clone(), p.szi, p.szi.abs() * self.mark_or_entry(c, p)))
+            .collect();
+        if policy::LIQ_LARGEST_FIRST {
+            out.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+        }
+        out
+    }
+
+    fn liquidate(&mut self, addr: &Address, scope: Scope, fx: &mut Vec<Effect>) {
+        let zero = Decimal::ZERO;
+        let Some((equity, mm, ntl)) = self.scope_figures(addr, &scope) else {
+            return;
+        };
+        let lid = self.next_lid.max(1);
+        self.next_lid = lid + 1;
+        let isolated_coin = match &scope {
+            Scope::Cross => None,
+            Scope::Isolated(c) => Some(c.clone()),
+        };
+
+        // Open orders go first (`liquidatedCanceled`).
+        let cancels: Vec<Oid> = self
+            .accounts
+            .get(addr)
+            .map(|a| {
+                a.open_orders
+                    .iter()
+                    .filter_map(|o| self.orders.get(o))
+                    .filter(|o| match &isolated_coin {
+                        None => {
+                            policy::LIQ_CANCELS_ALL_ORDERS_ON_CROSS || !self.isolated_in(a, &o.coin)
+                        }
+                        Some(c) => o.coin == *c,
+                    })
+                    .map(|o| o.oid)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for oid in cancels {
+            self.finish(oid, OrderStatus::LiquidatedCanceled, fx);
+        }
+
+        let cash_before = self.accounts.get(addr).map_or(zero, |a| a.cash);
+        let mut method = LiquidationMethod::Market;
+        let mut closed_ntl = zero;
+        let mut adjustment = zero;
+        if policy::below_backstop(equity, mm) {
+            let (closed, adj) = self.backstop(addr, &scope, fx);
+            closed_ntl += closed;
+            adjustment += adj;
+            method = LiquidationMethod::Backstop;
+        } else {
+            for (coin, szi, pos_ntl) in self.scope_positions(addr, &scope) {
+                let mark = self.reference_px(&coin).unwrap_or(pos_ntl / szi.abs());
+                let in_cooldown = self
+                    .accounts
+                    .get(addr)
+                    .and_then(|a| a.liq_cooldown_until)
+                    .is_some_and(|t| self.now < t);
+                let sz_decimals = self.assets.get(&coin).map_or(0, |m| m.sz_decimals);
+                let mut sz = szi.abs();
+                let mut partial = false;
+                if pos_ntl > self.config.liquidation_partial_threshold && !in_cooldown {
+                    let part = (sz * policy::LIQ_PARTIAL_SHARE)
+                        .round_dp_with_strategy(sz_decimals, RoundingStrategy::ToZero);
+                    if part > zero && part < sz {
+                        sz = part;
+                        partial = true;
+                    }
+                }
+                let filled = self.liquidation_order(addr, &coin, szi, sz, mark, &scope, fx);
+                closed_ntl += filled * mark;
+                if filled < sz {
+                    // The book could not absorb it inside the bound.
+                    let (closed, adj) = self.backstop(addr, &scope, fx);
+                    closed_ntl += closed;
+                    adjustment += adj;
+                    method = LiquidationMethod::Backstop;
+                    break;
+                }
+                if partial {
+                    let until = self.now.saturating_add(policy::LIQ_COOLDOWN_MS);
+                    if let Some(a) = self.accounts.get_mut(addr) {
+                        a.liq_cooldown_until = Some(until);
+                    }
+                    break;
+                }
+                if !self.liquidatable(addr, &scope) {
+                    break;
+                }
+            }
+            if policy::WRITE_OFF_NEGATIVE_AFTER_LIQUIDATION {
+                adjustment += self.write_off(addr, &scope, cash_before);
+            }
+        }
+        fx.push(Effect::Liquidation {
+            account: addr.clone(),
+            event: LiquidationEvent {
+                lid,
+                liquidated_user: addr.clone(),
+                isolated_coin,
+                method,
+                liquidated_ntl_pos: ntl,
+                liquidated_account_value: equity,
+                closed_ntl,
+                balance_adjustment: adjustment,
+            },
+        });
+    }
+
+    /// A liquidation order of the engine's own: recorded and open, then matched like a
+    /// market-style IOC bounded around the mark. Returns the size filled.
+    #[allow(clippy::too_many_arguments)]
+    fn liquidation_order(
+        &mut self,
+        addr: &Address,
+        coin: &str,
+        szi: Sz,
+        sz: Sz,
+        mark: Px,
+        scope: &Scope,
+        fx: &mut Vec<Effect>,
+    ) -> Sz {
+        let side = if szi > Decimal::ZERO {
+            Side::Ask
+        } else {
+            Side::Bid
+        };
+        let sz_decimals = self.assets.get(coin).map_or(0, |m| m.sz_decimals);
+        let limit_px = policy::bounded_market_px(side, mark, policy::LIQ_SLIPPAGE, sz_decimals);
+        let order = self.system_order(
+            addr,
+            coin,
+            side,
+            limit_px,
+            sz,
+            LiquidationMethod::Market,
+            mark,
+            scope,
+            fx,
+        );
+        let oid = order.oid;
+        let hash = format!("0x{:064x}", self.take_seq());
+        self.match_order(order, false, &hash, fx);
+        let left = self.orders.get(&oid).map_or(sz, |o| o.sz);
+        sz - left
+    }
+
+    /// The backstop takes the scope's positions at the mark with no fee, and the remaining
+    /// margin with them (trading-rules 11.3 step 3). Returns `(notional closed, adjustment)`.
+    fn backstop(&mut self, addr: &Address, scope: &Scope, fx: &mut Vec<Effect>) -> (Usd, Usd) {
+        let zero = Decimal::ZERO;
+        let cash_start = self.accounts.get(addr).map_or(zero, |a| a.cash);
+        let mut closed = zero;
+        for (coin, szi, ntl) in self.scope_positions(addr, scope) {
+            let mark = self.reference_px(&coin).unwrap_or(ntl / szi.abs());
+            let side = if szi > zero { Side::Ask } else { Side::Bid };
+            let order = self.system_order(
+                addr,
+                &coin,
+                side,
+                mark,
+                szi.abs(),
+                LiquidationMethod::Backstop,
+                mark,
+                scope,
+                fx,
+            );
+            let hash = format!("0x{:064x}", self.take_seq());
+            let now = self.now;
+            self.fill(order.oid, mark, szi.abs(), true, now, &hash, None, fx);
+            closed += szi.abs() * mark;
+        }
+        let Some(acct) = self.accounts.get_mut(addr) else {
+            return (closed, zero);
+        };
+        let adjustment = match scope {
+            // The trader keeps nothing in the cross account.
+            Scope::Cross => -acct.cash,
+            // The isolated margin went to the liquidator; the cross balance is untouched.
+            Scope::Isolated(_) => cash_start - acct.cash,
+        };
+        acct.cash += adjustment;
+        (closed, adjustment)
+    }
+
+    /// After a book liquidation: a cross account left flat with a negative balance is reset to
+    /// zero, and an isolated liquidation never takes from the cross balance.
+    fn write_off(&mut self, addr: &Address, scope: &Scope, cash_before: Usd) -> Usd {
+        let zero = Decimal::ZERO;
+        let flat = self.scope_positions(addr, scope).is_empty();
+        let Some(acct) = self.accounts.get_mut(addr) else {
+            return zero;
+        };
+        let adjustment = match scope {
+            Scope::Cross if flat && acct.cash < zero => -acct.cash,
+            Scope::Isolated(_) if acct.cash < cash_before => cash_before - acct.cash,
+            _ => zero,
+        };
+        acct.cash += adjustment;
+        adjustment
+    }
+
+    /// Record an open order placed by the engine to liquidate `addr`.
+    #[allow(clippy::too_many_arguments)]
+    fn system_order(
+        &mut self,
+        addr: &Address,
+        coin: &str,
+        side: Side,
+        limit_px: Px,
+        sz: Sz,
+        method: LiquidationMethod,
+        mark: Px,
+        scope: &Scope,
+        fx: &mut Vec<Effect>,
+    ) -> Order {
+        let oid = self.next_oid;
+        self.next_oid += 1;
+        let order = Order {
+            oid,
+            account: addr.clone(),
+            coin: coin.to_string(),
+            side,
+            limit_px,
+            sz,
+            orig_sz: sz,
+            reduce_only: true,
+            tif: Tif::Ioc,
+            cloid: None,
+            builder: None,
+            timestamp: self.now,
+            status: OrderStatus::Open,
+            status_timestamp: self.now,
+            queue: None,
+            trigger: None,
+            is_position_tpsl: false,
+            parent: None,
+            children: Vec::new(),
+            waiting: false,
+            liquidation: Some(OrderLiquidation {
+                method,
+                mark_px: mark,
+                isolated: matches!(scope, Scope::Isolated(_)),
+            }),
+        };
+        self.orders.insert(oid, order.clone());
+        if let Some(acct) = self.accounts.get_mut(addr) {
+            acct.open_orders.insert(oid);
+            acct.history.push(order.clone());
+        }
+        fx.push(Effect::OrderUpdate {
+            order: order.clone(),
+        });
+        order
+    }
+}

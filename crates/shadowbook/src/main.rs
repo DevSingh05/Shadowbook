@@ -52,6 +52,8 @@ Config file (TOML), every key optional:
   strict_builder = false
   default_source = \"testnet\"      # chain assumed for a first-seen signer: testnet | mainnet
   data_dir = \"data\"
+  liquidations = true              # liquidate below maintenance margin on mark updates
+  liquidation_partial_threshold = \"100000\"   # notional above which 20% goes at a time
   [replay]
   recording = \"fixtures/ws/BTC.all.jsonl\"
   pace = \"recorded\"               # recorded | fast
@@ -60,7 +62,8 @@ Admin API (localhost only by default, no authentication):
   GET  /shadowbook/health                      POST /shadowbook/accounts {address, balance?}
   GET  /shadowbook/accounts                    POST /shadowbook/accounts/<addr>/fund {amount}
   GET  /shadowbook/config                      POST /shadowbook/accounts/<addr>/reset {balance?}
-  GET  /shadowbook/events (NDJSON stream)      POST /shadowbook/agents {master, agent, name?}";
+  GET  /shadowbook/events (NDJSON stream)      POST /shadowbook/agents {master, agent, name?}
+                                               POST /shadowbook/mark {coin, markPx}";
 
 #[derive(Clone, Copy, ValueEnum)]
 enum PaceArg {
@@ -110,6 +113,10 @@ struct ServeArgs {
     /// [default: 0.5]. The main accuracy setting of resting fills.
     #[arg(long, value_name = "SHARE")]
     cancel_share: Option<Decimal>,
+
+    /// Never liquidate: positions survive any mark price (trigger orders still fire).
+    #[arg(long, action = ArgAction::SetTrue)]
+    no_liquidations: bool,
 
     /// Do not create accounts for unknown signers; create them through the admin API instead.
     #[arg(long, action = ArgAction::SetTrue)]
@@ -210,6 +217,9 @@ fn build_config(args: &ServeArgs) -> anyhow::Result<ServerConfig> {
     }
     if let Some(v) = args.cancel_share {
         cfg.cancel_share = v;
+    }
+    if args.no_liquidations {
+        cfg.liquidations = false;
     }
     if args.no_auto_create {
         cfg.auto_create = false;

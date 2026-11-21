@@ -42,7 +42,13 @@ pub fn clearinghouse_state(s: &eng::ClearinghouseState) -> wire::ClearinghouseSt
                 position: wire::Position {
                     coin: p.coin.clone(),
                     szi: num(p.szi),
-                    leverage: wire::Leverage::Cross { value: p.leverage },
+                    leverage: match p.isolated_raw_usd {
+                        Some(raw) => wire::Leverage::Isolated {
+                            value: p.leverage,
+                            raw_usd: usd(raw),
+                        },
+                        None => wire::Leverage::Cross { value: p.leverage },
+                    },
                     entry_px: Num(p.entry_px.round_dp(6)),
                     position_value: usd(p.position_value),
                     unrealized_pnl: usd(p.unrealized_pnl),
@@ -95,9 +101,20 @@ pub fn basic_order(o: &eng::Order) -> wire::BasicOrder {
     }
 }
 
-/// A `frontendOpenOrders` row. Paper orders are plain limit orders, so the trigger fields are
-/// the constants mainnet shows for those.
+/// A `frontendOpenOrders` row without its children (see [`frontend_order_in`]).
 pub fn frontend_order(o: &eng::Order) -> wire::FrontendOrder {
+    frontend_row(o, Vec::new())
+}
+
+/// A `frontendOpenOrders` / `historicalOrders` row with its `normalTpsl` children nested under
+/// it, as mainnet shows them (`info.md` 4.3).
+pub fn frontend_order_in(e: &eng::Engine, o: &eng::Order) -> wire::FrontendOrder {
+    let children = e.children_of(o).iter().map(frontend_order).collect();
+    frontend_row(o, children)
+}
+
+fn frontend_row(o: &eng::Order, children: Vec<wire::FrontendOrder>) -> wire::FrontendOrder {
+    let (trigger_condition, is_trigger, trigger_px) = o.trigger_condition();
     wire::FrontendOrder {
         coin: o.coin.clone(),
         side: o.side,
@@ -105,22 +122,15 @@ pub fn frontend_order(o: &eng::Order) -> wire::FrontendOrder {
         sz: num(o.sz),
         oid: o.oid,
         timestamp: o.timestamp,
-        trigger_condition: "N/A".to_string(),
-        is_trigger: false,
-        trigger_px: Num(Decimal::ZERO),
-        children: Vec::new(),
-        is_position_tpsl: false,
+        trigger_condition,
+        is_trigger,
+        trigger_px: num(trigger_px),
+        children,
+        is_position_tpsl: o.is_position_tpsl,
         reduce_only: o.reduce_only,
-        order_type: "Limit".to_string(),
+        order_type: o.order_type().to_string(),
         orig_sz: num(o.orig_sz),
-        tif: Some(
-            match o.tif {
-                eng::Tif::Gtc => "Gtc",
-                eng::Tif::Ioc => "Ioc",
-                eng::Tif::Alo => "Alo",
-            }
-            .to_string(),
-        ),
+        tif: o.display_tif().map(str::to_string),
         cloid: o.cloid.clone(),
     }
 }
@@ -132,9 +142,9 @@ pub fn order_status(s: eng::OrderStatus) -> wire::OrderStatus {
 }
 
 /// An `orderStatus` / `historicalOrders` row.
-pub fn order_with_status(o: &eng::Order) -> wire::OrderWithStatus {
+pub fn order_with_status(e: &eng::Engine, o: &eng::Order) -> wire::OrderWithStatus {
     wire::OrderWithStatus {
-        order: frontend_order(o),
+        order: frontend_order_in(e, o),
         status: order_status(o.status),
         status_timestamp: o.status_timestamp,
     }
@@ -166,7 +176,11 @@ pub fn fill(f: &eng::Fill) -> wire::Fill {
         fee: usd(f.fee),
         tid: f.tid,
         cloid: f.cloid.clone(),
-        liquidation: None,
+        liquidation: f.liquidation.as_ref().map(|l| wire::FillLiquidation {
+            liquidated_user: l.liquidated_user.clone(),
+            mark_px: num(l.mark_px),
+            method: l.method.as_str().to_string(),
+        }),
         builder_fee: f.builder_fee.filter(|b| !b.is_zero()).map(usd),
         fee_token: f.fee_token.clone(),
         twap_id: None,
@@ -223,6 +237,18 @@ pub fn date_of_day(days: u64) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// The `user` channel's liquidation event. The liquidator is a fixed placeholder address
+/// (`policy::LIQUIDATOR_ADDRESS`); values are taken before the liquidation, as mainnet reports.
+pub fn ws_liquidation(l: &eng::LiquidationEvent) -> sb_types::ws::WsLiquidation {
+    sb_types::ws::WsLiquidation {
+        lid: l.lid,
+        liquidator: eng::policy::LIQUIDATOR_ADDRESS.to_string(),
+        liquidated_user: l.liquidated_user.clone(),
+        liquidated_ntl_pos: usd(l.liquidated_ntl_pos),
+        liquidated_account_value: usd(l.liquidated_account_value),
+    }
 }
 
 #[cfg(test)]

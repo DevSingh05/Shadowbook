@@ -23,6 +23,14 @@ const MS_PER_HOUR: u64 = 3_600_000;
 /// The cancel error of `exchange.md` 13.1.
 const ERR_MISSING_ORDER: &str = "Order was never placed, already canceled, or filled.";
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_liq_threshold() -> Usd {
+    policy::LIQ_PARTIAL_THRESHOLD
+}
+
 /// Settings of an [`Engine`]. Part of the serialized state.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EngineConfig {
@@ -46,6 +54,13 @@ pub struct EngineConfig {
     pub first_oid: Oid,
     /// What to do with a reduce-only order larger than the position.
     pub oversized_reduce_only: OversizedReduceOnly,
+    /// Run the liquidation process on mark updates (trading-rules 11).
+    #[serde(default = "default_true")]
+    pub liquidations: bool,
+    /// Notional above which a liquidation sends only 20% of the position (trading-rules 11.3:
+    /// 100000 on mainnet, 10000 on testnet).
+    #[serde(default = "default_liq_threshold")]
+    pub liquidation_partial_threshold: Usd,
 }
 
 impl Default for EngineConfig {
@@ -60,6 +75,8 @@ impl Default for EngineConfig {
             visible_levels: 20,
             first_oid: 1,
             oversized_reduce_only: OversizedReduceOnly::Reject,
+            liquidations: true,
+            liquidation_partial_threshold: policy::LIQ_PARTIAL_THRESHOLD,
         }
     }
 }
@@ -79,6 +96,15 @@ pub struct Position {
     pub funding_since_open: Usd,
     /// Funding paid since the size last changed.
     pub funding_since_change: Usd,
+    /// Margin mode: `Some(true)` isolated, `Some(false)` cross, `None` the asset's default
+    /// (isolated for `onlyIsolated` assets, else cross).
+    #[serde(default)]
+    pub isolated: Option<bool>,
+    /// Isolated positions only: the position's cash leg (`leverage.rawUsd`, trading-rules 12):
+    /// margin + entry notional for shorts, margin − entry notional for longs. Zero when cross or
+    /// flat.
+    #[serde(default)]
+    pub iso_raw_usd: Usd,
 }
 
 impl Position {
@@ -120,36 +146,87 @@ pub struct Account {
     pub schedule_cancel: Option<TimeMs>,
     /// UTC day of the last scheduled-cancel trigger and how many fired that day.
     pub schedule_triggers: (u64, u32),
+    /// End of the cooldown after a partial liquidation (trading-rules 11.3).
+    #[serde(default)]
+    pub liq_cooldown_until: Option<TimeMs>,
+}
+
+impl Account {
+    /// All USDC cash: the cross balance plus every isolated position's `rawUsd`
+    /// (`marginSummary.totalRawUsd`).
+    pub fn total_cash(&self) -> Usd {
+        self.cash + self.positions.values().map(|p| p.iso_raw_usd).sum::<Usd>()
+    }
 }
 
 /// Account totals recomputed from the latest reference prices.
-struct Totals {
-    account_value: Usd,
-    ntl: Usd,
-    margin_used: Usd,
-    maintenance: Usd,
-    reserved: Usd,
+pub(crate) struct Totals {
+    /// Cross balance plus unrealised PnL of cross positions.
+    pub cross_value: Usd,
+    /// `Σ |szi| × mark` over cross positions.
+    pub cross_ntl: Usd,
+    /// Initial margin of cross positions.
+    pub cross_margin_used: Usd,
+    /// Maintenance margin of cross positions.
+    pub cross_maintenance: Usd,
+    /// Margin reserved by resting orders (drawn from the cross balance).
+    pub reserved: Usd,
+    /// `Σ (rawUsd + szi × mark)` over isolated positions.
+    pub iso_equity: Usd,
+    /// `Σ |szi| × mark` over isolated positions.
+    pub iso_ntl: Usd,
+}
+
+impl Totals {
+    pub(crate) fn account_value(&self) -> Usd {
+        self.cross_value + self.iso_equity
+    }
+
+    /// Cross margin free for new orders.
+    pub(crate) fn cross_free(&self) -> Usd {
+        self.cross_value - self.cross_margin_used - self.reserved
+    }
+
+    /// What may leave the cross account: the transfer requirement of trading-rules 10.1.
+    pub(crate) fn cross_transferable(&self) -> Usd {
+        self.cross_value - self.cross_margin_used.max(self.cross_ntl / Decimal::TEN) - self.reserved
+    }
+}
+
+/// How a new order hangs together with others (TP/SL groupings, modify carry-over).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Link {
+    pub parent: Option<Oid>,
+    pub children: Vec<Oid>,
+    pub position_tpsl: bool,
+    pub waiting: bool,
 }
 
 /// The paper exchange. See the crate documentation for the shape of the API.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Engine {
-    config: EngineConfig,
-    now: TimeMs,
-    assets: BTreeMap<Coin, AssetMeta>,
-    markets: BTreeMap<Coin, Market>,
-    accounts: BTreeMap<Address, Account>,
+    pub(crate) config: EngineConfig,
+    pub(crate) now: TimeMs,
+    pub(crate) assets: BTreeMap<Coin, AssetMeta>,
+    pub(crate) markets: BTreeMap<Coin, Market>,
+    pub(crate) accounts: BTreeMap<Address, Account>,
     /// Agent wallet -> master account.
-    agents: BTreeMap<Address, Address>,
+    pub(crate) agents: BTreeMap<Address, Address>,
     /// Every order ever seen, including rejected ones.
-    orders: BTreeMap<Oid, Order>,
-    /// Open order ids per coin.
-    resting: BTreeMap<Coin, BTreeSet<Oid>>,
+    pub(crate) orders: BTreeMap<Oid, Order>,
+    /// Ids of orders on the book per coin (untriggered and waiting orders are not on the book).
+    pub(crate) resting: BTreeMap<Coin, BTreeSet<Oid>>,
+    /// Ids of untriggered trigger orders per coin.
+    #[serde(default)]
+    pub(crate) triggers: BTreeMap<Coin, BTreeSet<Oid>>,
     /// Commands waiting for their arrival time, sorted by `(apply_at, sequence)`.
-    pending: Vec<(u64, Submission)>,
-    next_oid: Oid,
-    next_tid: u64,
-    next_seq: u64,
+    pub(crate) pending: Vec<(u64, Submission)>,
+    pub(crate) next_oid: Oid,
+    pub(crate) next_tid: u64,
+    pub(crate) next_seq: u64,
+    /// Next liquidation id.
+    #[serde(default)]
+    pub(crate) next_lid: u64,
 }
 
 impl Default for Engine {
@@ -169,10 +246,12 @@ impl Engine {
             agents: BTreeMap::new(),
             orders: BTreeMap::new(),
             resting: BTreeMap::new(),
+            triggers: BTreeMap::new(),
             pending: Vec::new(),
             next_oid: config.first_oid,
             next_tid: 1,
             next_seq: 1,
+            next_lid: 1,
             config,
         }
     }
@@ -216,6 +295,7 @@ impl Engine {
                     .or_default()
                     .apply_book(*time_ms, bids, asks);
                 self.sample_book(coin);
+                self.on_fallback_mark(coin, &mut fx);
             }
             MarketEvent::Bbo { coin, bid, ask, .. } => {
                 self.markets
@@ -223,6 +303,7 @@ impl Engine {
                     .or_default()
                     .apply_bbo(bid.as_ref(), ask.as_ref());
                 self.sample_bbo(coin, bid.as_ref(), ask.as_ref());
+                self.on_fallback_mark(coin, &mut fx);
             }
             MarketEvent::Trade {
                 coin,
@@ -244,6 +325,7 @@ impl Engine {
                 let m = self.markets.entry(coin.clone()).or_default();
                 m.mark_px = Some(*mark_px);
                 m.oracle_px = Some(*oracle_px);
+                self.on_mark(coin, &mut fx);
             }
             MarketEvent::FundingSettlement {
                 coin,
@@ -313,7 +395,7 @@ impl Engine {
     // Time
     // ---------------------------------------------------------------------------------------
 
-    fn take_seq(&mut self) -> u64 {
+    pub(crate) fn take_seq(&mut self) -> u64 {
         let s = self.next_seq;
         self.next_seq += 1;
         s
@@ -435,15 +517,7 @@ impl Engine {
                 if orders.is_empty() {
                     return CommandOutcome::Error(policy::ERR_EMPTY_BATCH.into());
                 }
-                if grouping != Grouping::Na {
-                    return CommandOutcome::Error(policy::ERR_GROUPING_UNSUPPORTED.into());
-                }
-                CommandOutcome::Order(
-                    orders
-                        .into_iter()
-                        .map(|o| self.place(account, o, builder.clone(), hash, fx))
-                        .collect(),
-                )
+                self.place_batch(account, orders, grouping, builder, hash, fx)
             }
             Command::Cancel { cancels } => {
                 if cancels.is_empty() {
@@ -492,6 +566,12 @@ impl Engine {
                 Ok(()) => CommandOutcome::Default,
                 Err(e) => CommandOutcome::Error(e.into()),
             },
+            Command::UpdateIsolatedMargin { coin, amount } => {
+                match self.update_isolated_margin(account, &coin, amount) {
+                    Ok(()) => CommandOutcome::Default,
+                    Err(e) => CommandOutcome::Error(e.into()),
+                }
+            }
             Command::ScheduleCancel { time } => {
                 if time.is_some_and(|t| {
                     t < self
@@ -513,11 +593,131 @@ impl Engine {
         }
     }
 
+    /// An order batch with its grouping (trading-rules 2.5).
+    fn place_batch(
+        &mut self,
+        account: &Address,
+        orders: Vec<OrderRequest>,
+        grouping: Grouping,
+        builder: Option<BuilderFee>,
+        hash: &str,
+        fx: &mut Vec<Effect>,
+    ) -> CommandOutcome {
+        let tpsl_leg =
+            |o: &OrderRequest| matches!(o.kind, OrderKind::Trigger { .. }) && o.reduce_only;
+        match grouping {
+            Grouping::Na => CommandOutcome::Order(
+                orders
+                    .into_iter()
+                    .map(|o| self.place(account, o, builder.clone(), hash, Link::default(), fx))
+                    .collect(),
+            ),
+            Grouping::PositionTpsl => {
+                if !orders.iter().all(tpsl_leg) {
+                    return CommandOutcome::Error(policy::ERR_TPSL_GROUPING.into());
+                }
+                let link = Link {
+                    position_tpsl: true,
+                    ..Link::default()
+                };
+                CommandOutcome::Order(
+                    orders
+                        .into_iter()
+                        .map(|o| self.place(account, o, builder.clone(), hash, link.clone(), fx))
+                        .collect(),
+                )
+            }
+            Grouping::NormalTpsl => {
+                if orders.len() < 2 || !orders[1..].iter().all(tpsl_leg) {
+                    return CommandOutcome::Error(policy::ERR_TPSL_GROUPING.into());
+                }
+                let mut legs = orders.into_iter();
+                let mut out = Vec::new();
+                let Some(first) = legs.next() else {
+                    return CommandOutcome::Error(policy::ERR_EMPTY_BATCH.into());
+                };
+                let parent = self.place(account, first, builder.clone(), hash, Link::default(), fx);
+                let parent_oid = match &parent {
+                    PlaceStatus::Resting { oid, .. } | PlaceStatus::Filled { oid, .. } => {
+                        Some(*oid)
+                    }
+                    PlaceStatus::Error { oid, .. } => *oid,
+                };
+                out.push(parent);
+                for child in legs {
+                    out.push(self.place_child(
+                        account,
+                        child,
+                        builder.clone(),
+                        parent_oid,
+                        hash,
+                        fx,
+                    ));
+                }
+                CommandOutcome::Order(out)
+            }
+        }
+    }
+
+    /// A `normalTpsl` child: placed at once when the parent already filled, kept waiting while the
+    /// parent rests, rejected when the parent ended unfilled (trading-rules 2.5).
+    fn place_child(
+        &mut self,
+        account: &Address,
+        req: OrderRequest,
+        builder: Option<BuilderFee>,
+        parent: Option<Oid>,
+        hash: &str,
+        fx: &mut Vec<Effect>,
+    ) -> PlaceStatus {
+        let waiting = parent
+            .and_then(|p| self.orders.get(&p))
+            .and_then(|p| match p.status {
+                OrderStatus::Open => Some(true),
+                s if Self::children_activate(p, s) => Some(false),
+                _ => None,
+            });
+        let Some(waiting) = waiting else {
+            let tif = Tif::Gtc;
+            let order = self.new_order(account, &req, tif, builder, Link::default());
+            return self.reject(order, RejectReason::ParentNotPlaced, fx);
+        };
+        let link = Link {
+            parent,
+            waiting,
+            ..Link::default()
+        };
+        let status = self.place(account, req, builder, hash, link, fx);
+        if let (PlaceStatus::Resting { oid, .. }, Some(p)) = (&status, parent)
+            && let Some(p) = self.orders.get_mut(&p)
+        {
+            p.children.push(*oid);
+        }
+        status
+    }
+
+    /// True when a parent that reached `status` puts its waiting children on: it filled, or it
+    /// filled partly and was then canceled for margin or was an IOC (trading-rules 2.5 rule 4).
+    fn children_activate(parent: &Order, status: OrderStatus) -> bool {
+        let filled_some = parent.sz < parent.orig_sz;
+        match status {
+            OrderStatus::Filled => true,
+            OrderStatus::MarginCanceled => filled_some,
+            s => {
+                policy::PARTIAL_IOC_PARENT_ACTIVATES
+                    && filled_some
+                    && parent.tif == Tif::Ioc
+                    && s == policy::PARTIAL_IOC_STATUS
+            }
+        }
+    }
+
     /// Checks that depend only on the order and the asset (trading-rules section 3).
     fn check_static(
         &self,
         req: &OrderRequest,
         builder: Option<&BuilderFee>,
+        position_tpsl: bool,
     ) -> Result<(), RejectReason> {
         let zero = Decimal::ZERO;
         let meta = self
@@ -525,10 +725,13 @@ impl Engine {
             .get(&req.coin)
             .filter(|m| !m.is_delisted)
             .ok_or(RejectReason::UnknownAsset)?;
-        if matches!(req.kind, OrderKind::Trigger { .. }) {
-            return Err(RejectReason::TriggerUnsupported);
-        }
-        if req.sz.is_zero() {
+        let trigger_px = match req.kind {
+            OrderKind::Trigger { trigger_px, .. } => Some(trigger_px),
+            OrderKind::Limit { .. } => None,
+        };
+        // Size "0" is a position TP/SL for the whole position (trading-rules 2.5).
+        let whole_position = position_tpsl && trigger_px.is_some() && req.sz.is_zero();
+        if req.sz.is_zero() && !whole_position {
             return Err(RejectReason::ZeroSize);
         }
         if req.sz < zero
@@ -537,11 +740,13 @@ impl Engine {
         {
             return Err(RejectReason::InvalidSize);
         }
-        if req.limit_px <= zero || req.limit_px > policy::MAX_MAGNITUDE {
-            return Err(RejectReason::InvalidPrice);
-        }
-        if !rules::is_valid_price(req.limit_px, meta.sz_decimals) {
-            return Err(RejectReason::Tick);
+        for px in std::iter::once(req.limit_px).chain(trigger_px) {
+            if px <= zero || px > policy::MAX_MAGNITUDE {
+                return Err(RejectReason::InvalidPrice);
+            }
+            if !rules::is_valid_price(px, meta.sz_decimals) {
+                return Err(RejectReason::Tick);
+            }
         }
         let mark = self.reference_px(&req.coin);
         if !policy::min_notional_exempt(req.reduce_only)
@@ -556,11 +761,13 @@ impl Engine {
     }
 
     /// Checks that depend on the account and the book. May shrink `req.sz` (reduce-only clip).
+    /// A waiting `normalTpsl` child skips the position checks: they run when it is activated.
     fn check_dynamic(
         &self,
         account: &Address,
         req: &mut OrderRequest,
         tif: Tif,
+        waiting: bool,
     ) -> Result<(), RejectReason> {
         let zero = Decimal::ZERO;
         let Some(acct) = self.accounts.get(account) else {
@@ -587,7 +794,7 @@ impl Engine {
             }
         }
         let szi = acct.positions.get(&req.coin).map_or(zero, |p| p.szi);
-        if req.reduce_only {
+        if req.reduce_only && !waiting {
             if szi.is_zero() || (szi > zero) == req.side.is_buy() {
                 return Err(RejectReason::ReduceOnly);
             }
@@ -599,7 +806,7 @@ impl Engine {
             }
         }
         let market = self.markets.get(&req.coin);
-        if tif == Tif::Alo {
+        if tif == Tif::Alo && !matches!(req.kind, OrderKind::Trigger { .. }) {
             let bid = market.and_then(|m| m.best(Side::Bid));
             let ask = market.and_then(|m| m.best(Side::Ask));
             let crosses = match req.side {
@@ -609,6 +816,27 @@ impl Engine {
             if crosses {
                 return Err(RejectReason::BadAloPx { bid, ask });
             }
+        }
+        if let OrderKind::Trigger {
+            is_market,
+            trigger_px,
+            tpsl,
+        } = req.kind
+            && (!waiting || policy::CHECK_WAITING_CHILD_TRIGGER)
+            && let Some(mark) = self.reference_px(&req.coin)
+        {
+            let t = TriggerState {
+                is_market,
+                trigger_px,
+                tpsl,
+                triggered: false,
+            };
+            if t.is_due(req.side, mark) {
+                return Err(RejectReason::BadTriggerPx);
+            }
+        }
+        if waiting {
+            return Ok(());
         }
         let delta = req.side.sign() * req.sz;
         let increase = rules::position_increase(szi, delta);
@@ -622,13 +850,60 @@ impl Engine {
             if rules::tier_for(meta, (szi + delta).abs() * px).max_leverage < leverage {
                 return Err(RejectReason::PerpMaxPosition);
             }
-            let t = self.totals(acct);
-            let free = t.account_value - t.margin_used - t.reserved;
-            if increase * px / Decimal::from(leverage) > free {
+            if increase * px / Decimal::from(leverage) > self.totals(acct).cross_free() {
                 return Err(RejectReason::PerpMargin);
             }
         }
         Ok(())
+    }
+
+    /// A new order record with a fresh oid, status open.
+    fn new_order(
+        &mut self,
+        account: &Address,
+        req: &OrderRequest,
+        tif: Tif,
+        builder: Option<BuilderFee>,
+        link: Link,
+    ) -> Order {
+        let oid = self.next_oid;
+        self.next_oid += 1;
+        let trigger = match req.kind {
+            OrderKind::Trigger {
+                is_market,
+                trigger_px,
+                tpsl,
+            } => Some(TriggerState {
+                is_market,
+                trigger_px,
+                tpsl,
+                triggered: false,
+            }),
+            OrderKind::Limit { .. } => None,
+        };
+        Order {
+            oid,
+            account: account.clone(),
+            coin: req.coin.clone(),
+            side: req.side,
+            limit_px: req.limit_px,
+            sz: req.sz,
+            orig_sz: req.sz,
+            reduce_only: req.reduce_only,
+            tif,
+            cloid: req.cloid.clone(),
+            builder,
+            timestamp: self.now,
+            status: OrderStatus::Open,
+            status_timestamp: self.now,
+            queue: None,
+            trigger,
+            is_position_tpsl: link.position_tpsl,
+            parent: link.parent,
+            children: link.children,
+            waiting: link.waiting,
+            liquidation: None,
+        }
     }
 
     /// Record a rejected order (it gets an oid and a row in historical orders) and build the
@@ -640,6 +915,7 @@ impl Engine {
         fx: &mut Vec<Effect>,
     ) -> PlaceStatus {
         order.status = reason.status();
+        order.children.clear();
         let oid = order.oid;
         if let Some(acct) = self.accounts.get_mut(&order.account) {
             // A cloid keeps naming its live order: a rejected reuse must not take it over.
@@ -668,50 +944,77 @@ impl Engine {
         mut req: OrderRequest,
         builder: Option<BuilderFee>,
         hash: &str,
+        link: Link,
         fx: &mut Vec<Effect>,
     ) -> PlaceStatus {
-        let zero = Decimal::ZERO;
-        let now = self.now;
-        let oid = self.next_oid;
-        self.next_oid += 1;
         let tif = match req.kind {
             OrderKind::Limit { tif } => tif,
             OrderKind::Trigger { .. } => Tif::Gtc,
         };
         let checked = self
-            .check_static(&req, builder.as_ref())
-            .and_then(|()| self.check_dynamic(account, &mut req, tif));
-        let mut order = Order {
-            oid,
-            account: account.clone(),
-            coin: req.coin.clone(),
-            side: req.side,
-            limit_px: req.limit_px,
-            sz: req.sz,
-            orig_sz: req.sz,
-            reduce_only: req.reduce_only,
-            tif,
-            cloid: req.cloid.clone(),
-            builder,
-            timestamp: now,
-            status: OrderStatus::Open,
-            status_timestamp: now,
-            queue: None,
-        };
+            .check_static(&req, builder.as_ref(), link.position_tpsl)
+            .and_then(|()| self.check_dynamic(account, &mut req, tif, link.waiting));
+        let order = self.new_order(account, &req, tif, builder, link);
         if let Err(reason) = checked {
             return self.reject(order, reason, fx);
         }
+        let oid = order.oid;
+        for c in &order.children {
+            if let Some(child) = self.orders.get_mut(c) {
+                child.parent = Some(oid);
+            }
+        }
+        if order.trigger.is_none() && !order.waiting {
+            return self.match_order(order, true, hash, fx);
+        }
+        // Untriggered trigger orders and waiting children are recorded but not on the book.
+        let (coin, waiting, is_trigger) =
+            (order.coin.clone(), order.waiting, order.trigger.is_some());
+        self.orders.insert(oid, order.clone());
+        if let Some(acct) = self.accounts.get_mut(account) {
+            if !waiting {
+                acct.open_orders.insert(oid);
+            }
+            if let Some(c) = &req.cloid {
+                acct.cloids.insert(c.clone(), oid);
+            }
+            acct.history.push(order.clone());
+        }
+        if is_trigger && !waiting {
+            self.triggers.entry(coin).or_default().insert(oid);
+        }
+        fx.push(Effect::OrderUpdate { order });
+        PlaceStatus::Resting {
+            oid,
+            cloid: req.cloid,
+        }
+    }
+
+    /// Walk the mirrored book for an order, cancel the account's own orders it would cross, then
+    /// fill it and rest or finish the remainder. A `fresh` order is recorded here once accepted;
+    /// otherwise it is already open (a triggered or a liquidation order).
+    pub(crate) fn match_order(
+        &mut self,
+        mut order: Order,
+        fresh: bool,
+        hash: &str,
+        fx: &mut Vec<Effect>,
+    ) -> PlaceStatus {
+        let zero = Decimal::ZERO;
+        let now = self.now;
+        let (oid, account, coin) = (order.oid, order.account.clone(), order.coin.clone());
+        let (side, tif, limit_px, sz) = (order.side, order.tif, order.limit_px, order.sz);
+        let cloid = order.cloid.clone();
 
         // Plan the walk through the mirrored book: level by level, capped by the limit price.
-        let side = req.side;
         let opp = side.opposite();
         let mut plan: Vec<(Px, Sz)> = Vec::new();
-        let mut left = req.sz;
+        let mut left = sz;
         if tif != Tif::Alo
-            && let Some(m) = self.markets.get(&req.coin)
+            && let Some(m) = self.markets.get(&coin)
         {
             for level in m.side(opp) {
-                if left.is_zero() || better(opp, req.limit_px, level.px) {
+                if left.is_zero() || better(opp, limit_px, level.px) {
                     break;
                 }
                 let take = m.available(opp, level).min(left);
@@ -727,17 +1030,18 @@ impl Engine {
         if tif != Tif::Alo {
             let reach = match plan.last() {
                 Some((px, _)) if left.is_zero() => *px,
-                _ => req.limit_px,
+                _ => limit_px,
             };
             let own: Vec<Oid> = self
                 .resting
-                .get(&req.coin)
+                .get(&coin)
                 .into_iter()
                 .flatten()
                 .filter(|o| {
-                    self.orders.get(o).is_some_and(|r| {
-                        r.account == *account && r.side == opp && !better(opp, reach, r.limit_px)
-                    })
+                    **o != oid
+                        && self.orders.get(o).is_some_and(|r| {
+                            r.account == account && r.side == opp && !better(opp, reach, r.limit_px)
+                        })
                 })
                 .copied()
                 .collect();
@@ -746,39 +1050,46 @@ impl Engine {
             }
         }
         if tif == Tif::Ioc && plan.is_empty() {
-            return self.reject(order, RejectReason::IocCancel, fx);
+            if fresh {
+                return self.reject(order, RejectReason::IocCancel, fx);
+            }
+            // A server-side market order (triggered TP/SL, liquidation) found nothing.
+            let reason = RejectReason::MarketOrderNoLiquidity;
+            self.finish(oid, reason.status(), fx);
+            return PlaceStatus::Error {
+                message: reason.message(),
+                oid: Some(oid),
+            };
         }
 
         // Accepted: the order exists and is open before anything fills.
-        let market = self.markets.entry(req.coin.clone()).or_default();
+        let market = self.markets.entry(coin.clone()).or_default();
         let visible = market.visible_sz(if plan.is_empty() { side } else { opp });
-        if plan.is_empty() || !left.is_zero() {
-            order.queue = Some(QueueState::at_placement(market.displayed(
-                side,
-                req.limit_px,
-                self.config.visible_levels,
-            )));
-        }
-        self.orders.insert(oid, order.clone());
-        self.resting
-            .entry(req.coin.clone())
-            .or_default()
-            .insert(oid);
-        if let Some(acct) = self.accounts.get_mut(account) {
-            acct.open_orders.insert(oid);
-            if let Some(c) = &req.cloid {
-                acct.cloids.insert(c.clone(), oid);
+        let queue = (plan.is_empty() || !left.is_zero()).then(|| {
+            QueueState::at_placement(market.displayed(side, limit_px, self.config.visible_levels))
+        });
+        self.resting.entry(coin.clone()).or_default().insert(oid);
+        if fresh {
+            order.queue = queue;
+            self.orders.insert(oid, order.clone());
+            if let Some(acct) = self.accounts.get_mut(&account) {
+                acct.open_orders.insert(oid);
+                if let Some(c) = &cloid {
+                    acct.cloids.insert(c.clone(), oid);
+                }
+                acct.history.push(order.clone());
             }
-            acct.history.push(order.clone());
+            fx.push(Effect::OrderUpdate { order });
+        } else if let Some(o) = self.orders.get_mut(&oid) {
+            o.queue = queue;
         }
-        fx.push(Effect::OrderUpdate { order });
-        if visible > zero && req.sz > visible * self.config.depth_warning_share {
+        if visible > zero && sz > visible * self.config.depth_warning_share {
             fx.push(Effect::Warning {
                 account: Some(account.clone()),
                 warning: Warning::LargeOrder {
                     oid,
-                    coin: req.coin.clone(),
-                    sz: req.sz,
+                    coin: coin.clone(),
+                    sz,
                     visible_sz: visible,
                 },
             });
@@ -786,7 +1097,7 @@ impl Engine {
 
         let (mut total, mut ntl) = (zero, zero);
         for (px, take) in plan {
-            if let Some(m) = self.markets.get_mut(&req.coin) {
+            if let Some(m) = self.markets.get_mut(&coin) {
                 m.consume(opp, px, take);
             }
             self.fill(oid, px, take, true, now, hash, None, fx);
@@ -796,19 +1107,16 @@ impl Engine {
         if tif == Tif::Ioc && !left.is_zero() {
             self.finish(oid, policy::PARTIAL_IOC_STATUS, fx);
         }
-        self.sweep_reduce_only(account, &req.coin, fx);
+        self.sweep_reduce_only(&account, &coin, fx);
         if total > zero {
             PlaceStatus::Filled {
                 oid,
                 total_sz: total,
                 avg_px: ntl / total,
-                cloid: req.cloid,
+                cloid,
             }
         } else {
-            PlaceStatus::Resting {
-                oid,
-                cloid: req.cloid,
-            }
+            PlaceStatus::Resting { oid, cloid }
         }
     }
 
@@ -832,7 +1140,8 @@ impl Engine {
     }
 
     /// Cancel-and-replace. The replacement gets a new oid and joins the back of the queue. If the
-    /// replacement fails the payload checks the original is left alone.
+    /// replacement fails the payload checks the original is left alone. TP/SL links (parent,
+    /// children, position TP/SL) move to the replacement.
     fn modify(
         &mut self,
         account: &Address,
@@ -850,21 +1159,49 @@ impl Engine {
         let old = oid
             .and_then(|o| self.orders.get(&o))
             .filter(|o| o.account == *account && o.status.is_open())
-            .map(|o| (o.oid, o.builder.clone()));
-        let Some((oid, builder)) = old else {
+            .map(|o| {
+                let link = Link {
+                    parent: o.parent,
+                    children: o.children.clone(),
+                    position_tpsl: o.is_position_tpsl,
+                    waiting: o.waiting,
+                };
+                (o.oid, o.builder.clone(), link)
+            });
+        let Some((oid, builder, link)) = old else {
             return PlaceStatus::Error {
                 message: policy::ERR_MODIFY_MISSING.into(),
                 oid: None,
             };
         };
-        if let Err(reason) = self.check_static(&m.order, builder.as_ref()) {
+        if let Err(reason) = self.check_static(&m.order, builder.as_ref(), link.position_tpsl) {
             return PlaceStatus::Error {
                 message: reason.message(),
                 oid: None,
             };
         }
+        // Detach the children so that canceling the original does not cancel them.
+        if let Some(o) = self.orders.get_mut(&oid) {
+            o.children.clear();
+        }
         self.finish(oid, OrderStatus::Canceled, fx);
-        self.place(account, m.order, builder, hash, fx)
+        let (parent, children) = (link.parent, link.children.clone());
+        let status = self.place(account, m.order, builder, hash, link, fx);
+        match &status {
+            PlaceStatus::Resting { oid: new, .. } | PlaceStatus::Filled { oid: new, .. } => {
+                if let Some(p) = parent.and_then(|p| self.orders.get_mut(&p)) {
+                    for c in p.children.iter_mut().filter(|c| **c == oid) {
+                        *c = *new;
+                    }
+                }
+            }
+            PlaceStatus::Error { .. } => {
+                for c in children {
+                    self.finish(c, OrderStatus::Canceled, fx);
+                }
+            }
+        }
+        status
     }
 
     fn update_leverage(
@@ -874,45 +1211,320 @@ impl Engine {
         is_cross: bool,
         leverage: u32,
     ) -> Result<(), &'static str> {
-        let max = self
-            .assets
-            .get(coin)
-            .ok_or(policy::ERR_UNKNOWN_ASSET)?
-            .max_leverage;
-        if !is_cross {
-            return Err(policy::ERR_ISOLATED_UNSUPPORTED);
+        let meta = self.assets.get(coin).ok_or(policy::ERR_UNKNOWN_ASSET)?;
+        let (max, only_isolated) = (meta.max_leverage, meta.only_isolated);
+        if is_cross && only_isolated {
+            return Err(policy::ERR_CROSS_NOT_ALLOWED);
         }
         if leverage == 0 || leverage > max {
             return Err(policy::ERR_INVALID_LEVERAGE);
         }
-        let old = self.leverage_of(account, coin);
-        let set = |e: &mut Self, l: u32| {
-            if let Some(a) = e.accounts.get_mut(account) {
-                a.positions.entry(coin.to_string()).or_default().leverage = Some(l);
-            }
+        let Some(acct) = self.accounts.get(account) else {
+            return Err(policy::ERR_LEVERAGE_MARGIN);
         };
-        set(self, leverage);
+        let was_isolated = self.isolated_in(acct, coin);
+        let old = acct.positions.get(coin).cloned().unwrap_or_default();
+        if was_isolated == is_cross && !old.szi.is_zero() {
+            return Err(policy::ERR_MARGIN_MODE_SWITCH);
+        }
+        let old_leverage = self.leverage_in(acct, coin);
+        let mark = self.reference_px(coin).unwrap_or_else(|| old.entry_px());
+        if let Some(a) = self.accounts.get_mut(account) {
+            let p = a.positions.entry(coin.to_string()).or_default();
+            p.leverage = Some(leverage);
+            p.isolated = Some(!is_cross);
+        }
         // Lowering leverage raises the margin the position and its orders lock (section 9.2).
-        if leverage < old
+        if leverage < old_leverage
             && let Some(acct) = self.accounts.get(account)
         {
             let t = self.totals(acct);
-            if (t.margin_used > Decimal::ZERO || t.reserved > Decimal::ZERO)
-                && t.account_value < t.margin_used + t.reserved
-            {
-                set(self, old);
+            let cross_short = (t.cross_margin_used > Decimal::ZERO || t.reserved > Decimal::ZERO)
+                && t.cross_value < t.cross_margin_used + t.reserved;
+            let isolated_short = !is_cross
+                && !old.szi.is_zero()
+                && old.iso_raw_usd + old.szi * mark
+                    < old.szi.abs() * mark / Decimal::from(leverage);
+            if cross_short || isolated_short {
+                if let Some(a) = self.accounts.get_mut(account)
+                    && let Some(p) = a.positions.get_mut(coin)
+                {
+                    p.leverage = old.leverage;
+                    p.isolated = old.isolated;
+                }
                 return Err(policy::ERR_LEVERAGE_MARGIN);
             }
         }
         Ok(())
     }
 
+    /// `updateIsolatedMargin`: move USDC between the cross balance and an open isolated position
+    /// (trading-rules 9.1, 10.1 transfer requirement).
+    fn update_isolated_margin(
+        &mut self,
+        account: &Address,
+        coin: &str,
+        amount: Usd,
+    ) -> Result<(), &'static str> {
+        let meta = self.assets.get(coin).ok_or(policy::ERR_UNKNOWN_ASSET)?;
+        let strict = policy::strict_isolated(meta.only_isolated);
+        if amount.abs() > policy::MAX_MAGNITUDE {
+            return Err(policy::ERR_INVALID_AMOUNT);
+        }
+        let acct = self
+            .accounts
+            .get(account)
+            .ok_or(policy::ERR_NO_ISOLATED_POSITION)?;
+        let pos = acct
+            .positions
+            .get(coin)
+            .filter(|p| !p.szi.is_zero() && self.isolated_in(acct, coin))
+            .ok_or(policy::ERR_NO_ISOLATED_POSITION)?;
+        if amount.is_zero() {
+            return Ok(());
+        }
+        if amount > Decimal::ZERO {
+            if amount > self.totals(acct).cross_transferable() {
+                return Err(policy::ERR_ISOLATED_MARGIN);
+            }
+        } else {
+            if strict {
+                return Err(policy::ERR_STRICT_ISOLATED);
+            }
+            let mark = self.reference_px(coin).unwrap_or_else(|| pos.entry_px());
+            let ntl = pos.szi.abs() * mark;
+            let leverage = Decimal::from(self.leverage_in(acct, coin));
+            let need = (ntl / leverage).max(ntl / Decimal::TEN);
+            if pos.iso_raw_usd + pos.szi * mark + amount < need {
+                return Err(policy::ERR_ISOLATED_MARGIN);
+            }
+        }
+        if let Some(a) = self.accounts.get_mut(account)
+            && let Some(p) = a.positions.get_mut(coin)
+        {
+            p.iso_raw_usd += amount;
+            a.cash -= amount;
+        }
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Trigger orders and TP/SL groupings
+    // ---------------------------------------------------------------------------------------
+
+    /// After a book or top-of-book update: a coin that never received a mirrored mark (a
+    /// recording without `activeAssetCtx`) uses its fallback reference price as the mark.
+    fn on_fallback_mark(&mut self, coin: &str, fx: &mut Vec<Effect>) {
+        if self.markets.get(coin).is_some_and(|m| m.mark_px.is_none()) {
+            self.on_mark(coin, fx);
+        }
+    }
+
+    /// A new mark price for `coin`: fire due trigger orders and run liquidation checks
+    /// (trading-rules 2.3, 11.1).
+    pub(crate) fn on_mark(&mut self, coin: &str, fx: &mut Vec<Effect>) {
+        let Some(mark) = self.reference_px(coin) else {
+            return;
+        };
+        if policy::TRIGGERS_BEFORE_LIQUIDATION {
+            self.run_triggers(coin, mark, fx);
+            self.check_liquidations(coin, fx);
+        } else {
+            self.check_liquidations(coin, fx);
+            self.run_triggers(coin, mark, fx);
+        }
+    }
+
+    fn run_triggers(&mut self, coin: &str, mark: Px, fx: &mut Vec<Effect>) {
+        let due: Vec<Oid> = self
+            .triggers
+            .get(coin)
+            .into_iter()
+            .flatten()
+            .filter(|o| {
+                self.orders.get(o).is_some_and(|o| {
+                    o.status.is_open()
+                        && o.trigger
+                            .as_ref()
+                            .is_some_and(|t| !t.triggered && t.is_due(o.side, mark))
+                })
+            })
+            .copied()
+            .collect();
+        for oid in due {
+            self.fire_trigger(oid, mark, fx);
+        }
+    }
+
+    /// The mark crossed an order's trigger price: record `triggered`, then execute it as a
+    /// market-style IOC bounded 10% around the mark, or as a limit order at its limit price.
+    fn fire_trigger(&mut self, oid: Oid, mark: Px, fx: &mut Vec<Effect>) {
+        let now = self.now;
+        let Some(order) = self
+            .orders
+            .get(&oid)
+            .filter(|o| o.status.is_open() && o.is_untriggered())
+            .cloned()
+        else {
+            return;
+        };
+        let (account, coin, side) = (order.account.clone(), order.coin.clone(), order.side);
+        let is_market = order.trigger.as_ref().is_some_and(|t| t.is_market);
+        if let Some(set) = self.triggers.get_mut(&coin) {
+            set.remove(&oid);
+        }
+        let mut snapshot = order.clone();
+        snapshot.status = OrderStatus::Triggered;
+        snapshot.status_timestamp = now;
+        if let Some(acct) = self.accounts.get_mut(&account) {
+            acct.history.push(snapshot.clone());
+        }
+        fx.push(Effect::OrderUpdate { order: snapshot });
+
+        let szi = self
+            .accounts
+            .get(&account)
+            .and_then(|a| a.positions.get(&coin))
+            .map_or(Decimal::ZERO, |p| p.szi);
+        let mut sz = order.sz;
+        let mut stale = None;
+        if order.reduce_only {
+            if szi.is_zero() || (szi > Decimal::ZERO) == side.is_buy() {
+                stale = Some(policy::REDUCE_ONLY_STALE_STATUS);
+            } else if sz.is_zero() || sz > szi.abs() {
+                // Size "0" (position TP/SL) and anything larger close the whole position.
+                sz = szi.abs();
+            }
+        }
+        if sz.is_zero() && stale.is_none() {
+            stale = Some(OrderStatus::Canceled);
+        }
+        let increase = rules::position_increase(szi, side.sign() * sz);
+        if stale.is_none()
+            && increase > Decimal::ZERO
+            && let Some(acct) = self.accounts.get(&account)
+        {
+            let own = if policy::UNTRIGGERED_RESERVES_MARGIN {
+                self.order_reserve(acct, &order)
+            } else {
+                Decimal::ZERO
+            };
+            let px = if is_market { mark } else { order.limit_px };
+            let need = increase * px / Decimal::from(self.leverage_in(acct, &coin));
+            if need > self.totals(acct).cross_free() + own {
+                stale = Some(OrderStatus::MarginCanceled);
+            }
+        }
+        let sz_decimals = self.assets.get(&coin).map_or(0, |m| m.sz_decimals);
+        if let Some(o) = self.orders.get_mut(&oid) {
+            if let Some(t) = o.trigger.as_mut() {
+                t.triggered = true;
+            }
+            o.status_timestamp = now;
+        }
+        if let Some(status) = stale {
+            self.finish(oid, status, fx);
+            return;
+        }
+        let Some(o) = self.orders.get_mut(&oid) else {
+            return;
+        };
+        o.sz = sz;
+        if is_market {
+            o.limit_px = policy::trigger_market_px(side, mark, sz_decimals);
+            o.tif = Tif::Ioc;
+        } else {
+            o.tif = Tif::Gtc;
+        }
+        let order = o.clone();
+        let hash = format!("0x{:064x}", self.take_seq());
+        self.match_order(order, false, &hash, fx);
+    }
+
+    /// A waiting `normalTpsl` child whose parent filled: it becomes an untriggered trigger order
+    /// on the open-order list, or is canceled when it would not reduce the position.
+    fn activate_child(&mut self, oid: Oid, fx: &mut Vec<Effect>) {
+        let Some(o) = self
+            .orders
+            .get_mut(&oid)
+            .filter(|o| o.waiting && o.status.is_open())
+        else {
+            return;
+        };
+        o.waiting = false;
+        let (account, coin, side) = (o.account.clone(), o.coin.clone(), o.side);
+        let trigger = o.trigger.clone();
+        let szi = self
+            .accounts
+            .get(&account)
+            .and_then(|a| a.positions.get(&coin))
+            .map_or(Decimal::ZERO, |p| p.szi);
+        if szi.is_zero() || (szi > Decimal::ZERO) == side.is_buy() {
+            self.finish(oid, policy::REDUCE_ONLY_STALE_STATUS, fx);
+            return;
+        }
+        if let Some(acct) = self.accounts.get_mut(&account) {
+            acct.open_orders.insert(oid);
+        }
+        self.triggers.entry(coin.clone()).or_default().insert(oid);
+        if let (Some(t), Some(mark)) = (trigger, self.reference_px(&coin))
+            && t.is_due(side, mark)
+        {
+            self.fire_trigger(oid, mark, fx);
+        }
+    }
+
+    /// Group lifecycle after an order reached a terminal status (trading-rules 2.5): a parent's
+    /// waiting children are activated or canceled, a filled child cancels its siblings.
+    fn after_finish(&mut self, order: &Order, fx: &mut Vec<Effect>) {
+        if order.trigger.is_some()
+            && let Some(set) = self.triggers.get_mut(&order.coin)
+        {
+            set.remove(&order.oid);
+        }
+        if !order.children.is_empty() {
+            let activate = Self::children_activate(order, order.status);
+            for c in &order.children {
+                if !self
+                    .orders
+                    .get(c)
+                    .is_some_and(|o| o.waiting && o.status.is_open())
+                {
+                    continue;
+                }
+                if activate {
+                    self.activate_child(*c, fx);
+                } else {
+                    self.finish(*c, OrderStatus::Canceled, fx);
+                }
+            }
+        }
+        if order.status == OrderStatus::Filled
+            && let Some(p) = order.parent
+        {
+            let siblings: Vec<Oid> = self
+                .orders
+                .get(&p)
+                .map(|p| {
+                    p.children
+                        .iter()
+                        .copied()
+                        .filter(|c| *c != order.oid)
+                        .collect()
+                })
+                .unwrap_or_default();
+            for s in siblings {
+                self.finish(s, OrderStatus::SiblingFilledCanceled, fx);
+            }
+        }
+    }
+
     // ---------------------------------------------------------------------------------------
     // Orders and fills
     // ---------------------------------------------------------------------------------------
 
-    /// Move an open order to a terminal status.
-    fn finish(&mut self, oid: Oid, status: OrderStatus, fx: &mut Vec<Effect>) {
+    /// Move an open order to a terminal status, then apply the TP/SL group lifecycle.
+    pub(crate) fn finish(&mut self, oid: Oid, status: OrderStatus, fx: &mut Vec<Effect>) {
         let now = self.now;
         let Some(order) = self.orders.get_mut(&oid).filter(|o| o.status.is_open()) else {
             return;
@@ -927,13 +1539,17 @@ impl Engine {
             acct.open_orders.remove(&oid);
             acct.history.push(order.clone());
         }
-        fx.push(Effect::OrderUpdate { order });
+        fx.push(Effect::OrderUpdate {
+            order: order.clone(),
+        });
+        self.after_finish(&order, fx);
     }
 
     /// Execute `sz` of an order at `px`: position, cash, fees, volume, the fill row, and the
-    /// `filled` status when nothing remains.
+    /// `filled` status when nothing remains. An isolated position moves its margin between the
+    /// cross balance and its own `rawUsd` (trading-rules 9.1, 12).
     #[allow(clippy::too_many_arguments)]
-    fn fill(
+    pub(crate) fn fill(
         &mut self,
         oid: Oid,
         px: Px,
@@ -944,13 +1560,20 @@ impl Engine {
         queue: Option<QueueFillInfo>,
         fx: &mut Vec<Effect>,
     ) {
+        let zero = Decimal::ZERO;
+        let Some(order) = self.orders.get(&oid) else {
+            return;
+        };
+        let (account, coin, side) = (order.account.clone(), order.coin.clone(), order.side);
+        let (cloid, builder) = (order.cloid.clone(), order.builder.clone());
+        let liquidation = order.liquidation.clone();
+        let isolated = self.is_isolated(&account, &coin);
+        let leverage = Decimal::from(self.leverage_of(&account, &coin));
         let Some(order) = self.orders.get_mut(&oid) else {
             return;
         };
-        order.sz = (order.sz - sz).max(Decimal::ZERO);
+        order.sz = (order.sz - sz).max(zero);
         let done = order.sz.is_zero();
-        let (account, coin, side) = (order.account.clone(), order.coin.clone(), order.side);
-        let (cloid, builder) = (order.cloid.clone(), order.builder.clone());
         let Some(acct) = self.accounts.get_mut(&account) else {
             return;
         };
@@ -960,20 +1583,58 @@ impl Engine {
         } else {
             self.config.maker_fee_rate
         };
-        let fee = rules::fee(ntl, rate);
+        let backstop = liquidation
+            .as_ref()
+            .is_some_and(|l| l.method == LiquidationMethod::Backstop);
+        let fee = if backstop {
+            zero
+        } else {
+            rules::fee(ntl, rate)
+        };
         let builder_fee = builder
             .map(|b| rules::builder_fee(ntl, b.fee))
             .filter(|f| !f.is_zero());
         let pos = acct.positions.entry(coin.clone()).or_default();
         let start_position = pos.szi;
         let change = rules::apply_fill(pos.szi, pos.entry_ntl, side, px, sz);
+        if isolated {
+            let abs = start_position.abs();
+            let reducing = !start_position.is_zero() && (start_position > zero) != side.is_buy();
+            let closed = if reducing { sz.min(abs) } else { zero };
+            let opened = sz - closed;
+            if closed > zero {
+                // The closed share of the position's equity goes back to the cross balance.
+                let equity = pos.iso_raw_usd + start_position * px;
+                let release = if closed == abs {
+                    equity
+                } else if policy::ISOLATED_RELEASE_PROPORTIONAL {
+                    (equity * closed / abs).round_dp(policy::ISOLATED_DP)
+                } else {
+                    zero
+                };
+                pos.iso_raw_usd -= side.sign() * px * closed + release;
+                acct.cash += release;
+            }
+            if opened > zero {
+                let margin = (px * opened / leverage).round_dp(policy::ISOLATED_DP);
+                pos.iso_raw_usd += margin - side.sign() * px * opened;
+                acct.cash -= margin;
+            }
+            let charges = fee + builder_fee.unwrap_or_default();
+            if policy::ISOLATED_FEE_FROM_CROSS {
+                acct.cash -= charges;
+            } else {
+                pos.iso_raw_usd -= charges;
+            }
+        } else {
+            acct.cash -= side.sign() * ntl + fee + builder_fee.unwrap_or_default();
+        }
         pos.szi = change.szi;
         pos.entry_ntl = change.entry_ntl;
-        pos.funding_since_change = Decimal::ZERO;
+        pos.funding_since_change = zero;
         if change.reopened || change.szi.is_zero() {
-            pos.funding_since_open = Decimal::ZERO;
+            pos.funding_since_open = zero;
         }
-        acct.cash -= side.sign() * ntl + fee + builder_fee.unwrap_or_default();
         acct.cum_vlm += ntl;
         let day = acct.daily_vlm.entry(time / MS_PER_DAY).or_default();
         if crossed {
@@ -983,6 +1644,10 @@ impl Engine {
         }
         let tid = self.next_tid;
         self.next_tid += 1;
+        let dir = match &liquidation {
+            Some(l) => policy::liquidation_dir(l.isolated, start_position > zero),
+            None => change.dir,
+        };
         let fill = Fill {
             coin,
             px,
@@ -990,7 +1655,7 @@ impl Engine {
             side,
             time,
             start_position,
-            dir: change.dir,
+            dir,
             closed_pnl: change.closed_pnl,
             hash: hash.to_string(),
             oid,
@@ -1001,6 +1666,11 @@ impl Engine {
             builder_fee,
             fee_token: "USDC".into(),
             queue,
+            liquidation: liquidation.map(|l| FillLiquidation {
+                liquidated_user: account.clone(),
+                mark_px: l.mark_px,
+                method: l.method,
+            }),
         };
         acct.fills.push(fill.clone());
         fx.push(Effect::Fill { account, fill });
@@ -1015,20 +1685,24 @@ impl Engine {
             return;
         };
         let szi = acct.positions.get(coin).map_or(Decimal::ZERO, |p| p.szi);
-        let stale: Vec<Oid> = acct
+        let stale: Vec<(Oid, bool)> = acct
             .open_orders
             .iter()
-            .filter(|o| {
-                self.orders.get(o).is_some_and(|r| {
-                    r.reduce_only
-                        && r.coin == coin
-                        && (szi.is_zero() || (szi > Decimal::ZERO) == r.side.is_buy())
-                })
+            .filter_map(|o| self.orders.get(o))
+            .filter(|r| {
+                r.reduce_only
+                    && r.coin == coin
+                    && (szi.is_zero() || (szi > Decimal::ZERO) == r.side.is_buy())
             })
-            .copied()
+            .map(|r| (r.oid, r.is_position_tpsl))
             .collect();
-        for oid in stale {
-            self.finish(oid, OrderStatus::ReduceOnlyCanceled, fx);
+        for (oid, position_tpsl) in stale {
+            let status = if position_tpsl {
+                policy::POSITION_TPSL_FLAT_STATUS
+            } else {
+                policy::REDUCE_ONLY_STALE_STATUS
+            };
+            self.finish(oid, status, fx);
         }
     }
 
@@ -1106,7 +1780,7 @@ impl Engine {
             {
                 let t = self.totals(acct);
                 let need = increase * limit_px / Decimal::from(self.leverage_of(&account, coin));
-                if need > t.account_value - t.margin_used {
+                if need > t.cross_value - t.cross_margin_used {
                     self.finish(oid, OrderStatus::MarginCanceled, fx);
                     continue;
                 }
@@ -1167,10 +1841,12 @@ impl Engine {
         oracle_px: Px,
         fx: &mut Vec<Effect>,
     ) {
+        let default_isolated = self.assets.get(coin).is_some_and(|m| m.only_isolated);
         for (addr, acct) in self.accounts.iter_mut() {
             let Some(pos) = acct.positions.get_mut(coin).filter(|p| !p.szi.is_zero()) else {
                 continue;
             };
+            let isolated = pos.isolated.unwrap_or(default_isolated);
             let usdc = policy::round_funding(-pos.szi * oracle_px * rate);
             pos.funding_all_time -= usdc;
             pos.funding_since_open -= usdc;
@@ -1182,7 +1858,12 @@ impl Engine {
                 szi: pos.szi,
                 funding_rate: rate,
             };
-            acct.cash += usdc;
+            // Funding of an isolated position stays inside its margin.
+            if isolated {
+                pos.iso_raw_usd += usdc;
+            } else {
+                acct.cash += usdc;
+            }
             acct.funding.push(payment.clone());
             fx.push(Effect::Funding {
                 account: addr.clone(),
@@ -1213,7 +1894,7 @@ impl Engine {
             .max(1)
     }
 
-    fn leverage_in(&self, acct: &Account, coin: &str) -> u32 {
+    pub(crate) fn leverage_in(&self, acct: &Account, coin: &str) -> u32 {
         acct.positions
             .get(coin)
             .and_then(|p| p.leverage)
@@ -1223,39 +1904,90 @@ impl Engine {
             .max(1)
     }
 
-    fn totals(&self, acct: &Account) -> Totals {
+    /// True when the account's position in `coin` is (or would be) isolated.
+    pub fn is_isolated(&self, account: &str, coin: &str) -> bool {
+        match self.accounts.get(account) {
+            Some(a) => self.isolated_in(a, coin),
+            None => self.assets.get(coin).is_some_and(|m| m.only_isolated),
+        }
+    }
+
+    pub(crate) fn isolated_in(&self, acct: &Account, coin: &str) -> bool {
+        acct.positions
+            .get(coin)
+            .and_then(|p| p.isolated)
+            .unwrap_or_else(|| self.assets.get(coin).is_some_and(|m| m.only_isolated))
+    }
+
+    /// Maintenance margin of a position of notional `value` in `coin`.
+    pub(crate) fn maintenance_of(&self, coin: &str, value: Usd) -> Usd {
+        match self.assets.get(coin) {
+            Some(meta) => rules::maintenance_margin(meta, value),
+            None => value / Decimal::TWO,
+        }
+    }
+
+    /// The mark of `coin`, or the entry price of `pos` when no price is known.
+    pub(crate) fn mark_or_entry(&self, coin: &str, pos: &Position) -> Px {
+        self.reference_px(coin).unwrap_or_else(|| pos.entry_px())
+    }
+
+    /// `(equity, maintenance, notional)` of an open isolated position.
+    pub(crate) fn iso_figures(&self, acct: &Account, coin: &str) -> Option<(Usd, Usd, Usd)> {
+        let pos = acct.positions.get(coin).filter(|p| !p.szi.is_zero())?;
+        let mark = self.mark_or_entry(coin, pos);
+        let value = pos.szi.abs() * mark;
+        Some((
+            pos.iso_raw_usd + pos.szi * mark,
+            self.maintenance_of(coin, value),
+            value,
+        ))
+    }
+
+    /// Margin one open order reserves (trading-rules 10.1, `policy::resting_order_reserve`).
+    pub(crate) fn order_reserve(&self, acct: &Account, o: &Order) -> Usd {
+        if o.reduce_only
+            || o.waiting
+            || (o.is_untriggered() && !policy::UNTRIGGERED_RESERVES_MARGIN)
+        {
+            return Decimal::ZERO;
+        }
+        let szi = acct.positions.get(&o.coin).map_or(Decimal::ZERO, |p| p.szi);
+        let increase = rules::position_increase(szi, o.side.sign() * o.sz);
+        policy::resting_order_reserve(increase, o.limit_px, self.leverage_in(acct, &o.coin))
+    }
+
+    pub(crate) fn totals(&self, acct: &Account) -> Totals {
         let zero = Decimal::ZERO;
         let mut t = Totals {
-            account_value: acct.cash,
-            ntl: zero,
-            margin_used: zero,
-            maintenance: zero,
+            cross_value: acct.cash,
+            cross_ntl: zero,
+            cross_margin_used: zero,
+            cross_maintenance: zero,
             reserved: zero,
+            iso_equity: zero,
+            iso_ntl: zero,
         };
-        for (coin, pos) in acct.positions.iter().filter(|(_, p)| !p.szi.is_zero()) {
-            let mark = self.reference_px(coin).unwrap_or_else(|| pos.entry_px());
+        for (coin, pos) in acct.positions.iter() {
+            if pos.szi.is_zero() {
+                // A flat isolated position holds no margin; keep any residue visible.
+                t.iso_equity += pos.iso_raw_usd;
+                continue;
+            }
+            let mark = self.mark_or_entry(coin, pos);
             let value = pos.szi.abs() * mark;
-            t.account_value += pos.szi * mark;
-            t.ntl += value;
-            t.margin_used += value / Decimal::from(self.leverage_in(acct, coin));
-            t.maintenance += match self.assets.get(coin) {
-                Some(meta) => rules::maintenance_margin(meta, value),
-                None => value / Decimal::TWO,
-            };
+            if self.isolated_in(acct, coin) {
+                t.iso_equity += pos.iso_raw_usd + pos.szi * mark;
+                t.iso_ntl += value;
+            } else {
+                t.cross_value += pos.szi * mark;
+                t.cross_ntl += value;
+                t.cross_margin_used += value / Decimal::from(self.leverage_in(acct, coin));
+                t.cross_maintenance += self.maintenance_of(coin, value);
+            }
         }
-        for o in acct
-            .open_orders
-            .iter()
-            .filter_map(|o| self.orders.get(o))
-            .filter(|o| !o.reduce_only)
-        {
-            let szi = acct.positions.get(&o.coin).map_or(zero, |p| p.szi);
-            let increase = rules::position_increase(szi, o.side.sign() * o.sz);
-            t.reserved += policy::resting_order_reserve(
-                increase,
-                o.limit_px,
-                self.leverage_in(acct, &o.coin),
-            );
+        for o in acct.open_orders.iter().filter_map(|o| self.orders.get(o)) {
+            t.reserved += self.order_reserve(acct, o);
         }
         t
     }
@@ -1364,17 +2096,28 @@ impl Engine {
         let t = self.totals(acct);
         let mut asset_positions = Vec::new();
         for (coin, pos) in acct.positions.iter().filter(|(_, p)| !p.szi.is_zero()) {
-            let mark = self.reference_px(coin).unwrap_or_else(|| pos.entry_px());
+            let mark = self.mark_or_entry(coin, pos);
             let leverage = self.leverage_in(acct, coin);
+            let isolated = self.isolated_in(acct, coin);
             let entry_px = pos.entry_px();
             let position_value = pos.szi.abs() * mark;
             let unrealized_pnl = pos.szi * (mark - entry_px);
             let equity_at_entry = pos.entry_ntl / Decimal::from(leverage);
             let meta = self.assets.get(coin);
+            let (margin_used, margin_available) = if isolated {
+                let equity = pos.iso_raw_usd + pos.szi * mark;
+                (equity, equity - self.maintenance_of(coin, position_value))
+            } else {
+                (
+                    position_value / Decimal::from(leverage),
+                    t.cross_value - t.cross_maintenance,
+                )
+            };
             asset_positions.push(PositionView {
                 coin: coin.clone(),
                 szi: pos.szi,
                 leverage,
+                isolated_raw_usd: isolated.then_some(pos.iso_raw_usd),
                 entry_px,
                 position_value,
                 unrealized_pnl,
@@ -1383,10 +2126,9 @@ impl Engine {
                 } else {
                     unrealized_pnl / equity_at_entry
                 },
-                liquidation_px: meta.and_then(|m| {
-                    rules::liquidation_px(m, pos.szi, mark, t.account_value - t.maintenance)
-                }),
-                margin_used: position_value / Decimal::from(leverage),
+                liquidation_px: meta
+                    .and_then(|m| rules::liquidation_px(m, pos.szi, mark, margin_available)),
+                margin_used,
                 max_leverage: meta.map_or(leverage, |m| m.max_leverage),
                 cum_funding: CumFunding {
                     all_time: pos.funding_all_time,
@@ -1395,21 +2137,45 @@ impl Engine {
                 },
             });
         }
-        let summary = MarginSummary {
-            account_value: t.account_value,
-            total_ntl_pos: t.ntl,
-            total_raw_usd: acct.cash,
-            total_margin_used: t.margin_used,
+        let margin_summary = MarginSummary {
+            account_value: t.account_value(),
+            total_ntl_pos: t.cross_ntl + t.iso_ntl,
+            total_raw_usd: acct.total_cash(),
+            total_margin_used: t.cross_margin_used + t.iso_equity,
         };
-        let locked = t.margin_used.max(t.ntl / Decimal::TEN) + t.reserved;
+        let cross_margin_summary = MarginSummary {
+            account_value: t.cross_value,
+            total_ntl_pos: t.cross_ntl,
+            total_raw_usd: acct.cash,
+            total_margin_used: t.cross_margin_used,
+        };
         ClearinghouseState {
-            cross_margin_summary: summary.clone(),
-            margin_summary: summary,
-            cross_maintenance_margin_used: t.maintenance,
-            withdrawable: (t.account_value - locked).max(zero),
+            margin_summary,
+            cross_margin_summary,
+            cross_maintenance_margin_used: t.cross_maintenance,
+            withdrawable: t.cross_transferable().max(zero),
             asset_positions,
             time: self.now,
         }
+    }
+
+    /// The children of a `normalTpsl` parent, in placement order, as they are now.
+    pub fn children_of(&self, order: &Order) -> Vec<Order> {
+        order
+            .children
+            .iter()
+            .filter_map(|c| self.orders.get(c))
+            .cloned()
+            .collect()
+    }
+
+    /// Admin: set the mark price of `coin` (until the feed's next one) and run the trigger and
+    /// liquidation checks against it.
+    pub fn set_mark(&mut self, coin: &str, mark_px: Px) -> Vec<Effect> {
+        let mut fx = Vec::new();
+        self.markets.entry(coin.to_string()).or_default().mark_px = Some(mark_px);
+        self.on_mark(coin, &mut fx);
+        fx
     }
 
     /// Open orders, newest first (`openOrders` / `frontendOpenOrders`).

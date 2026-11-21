@@ -1,0 +1,1039 @@
+//! Trigger orders, TP/SL groupings, isolated margin and liquidation against the worked examples
+//! of `docs/spec/trading-rules.md` sections 2.3-2.5, 9-12.
+
+mod common;
+
+use common::*;
+use rust_decimal::Decimal;
+use rust_decimal_macros::dec;
+use sb_core::{MarketEvent, Side};
+use sb_engine::*;
+
+fn ioc(coin: &str, side: Side, px: Decimal, sz: Decimal) -> OrderRequest {
+    limit(coin, side, px, sz, Tif::Ioc)
+}
+
+fn trig(side: Side, sz: Decimal, trigger_px: Decimal, tpsl: Tpsl, is_market: bool) -> OrderRequest {
+    OrderRequest {
+        coin: BTC.into(),
+        side,
+        limit_px: trigger_px,
+        sz,
+        reduce_only: true,
+        kind: OrderKind::Trigger {
+            is_market,
+            trigger_px,
+            tpsl,
+        },
+        cloid: None,
+    }
+}
+
+fn mark(h: &mut H, coin: &str, t: u64, px: Decimal) -> Vec<Effect> {
+    h.ev(ctx(coin, t, px, px))
+}
+
+fn btc_book(h: &mut H, t: u64, bids: &[(Decimal, Decimal)], asks: &[(Decimal, Decimal)]) {
+    h.ev(book(BTC, t, bids, asks));
+}
+
+fn liqs(fx: &[Effect]) -> Vec<LiquidationEvent> {
+    fx.iter()
+        .filter_map(|e| match e {
+            Effect::Liquidation { event, .. } => Some(event.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn szi(h: &H, account: &str, coin: &str) -> Decimal {
+    h.e.account(account)
+        .and_then(|a| a.positions.get(coin))
+        .map_or(Decimal::ZERO, |p| p.szi)
+}
+
+fn statuses_of(h: &H, account: &str, oid: Oid) -> Vec<OrderStatus> {
+    let mut v: Vec<OrderStatus> =
+        h.e.historical_orders(account, 2000)
+            .into_iter()
+            .filter(|o| o.oid == oid)
+            .map(|o| o.status)
+            .collect();
+    v.reverse();
+    v
+}
+
+fn bracket(h: &mut H, account: &str, orders: Vec<OrderRequest>) -> Vec<PlaceStatus> {
+    match h
+        .cmd(
+            account,
+            Command::Order {
+                orders,
+                grouping: Grouping::NormalTpsl,
+                builder: None,
+            },
+        )
+        .0
+    {
+        CommandOutcome::Order(v) => v,
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+fn oid_of(s: &PlaceStatus) -> Oid {
+    match s {
+        PlaceStatus::Resting { oid, .. } | PlaceStatus::Filled { oid, .. } => *oid,
+        PlaceStatus::Error { message, .. } => panic!("error {message}"),
+    }
+}
+
+/// Account A long 0.1 BTC at 59119.0 with 1000 USDC at the default 20x (section 11.4).
+fn long_0_1(h: &mut H) {
+    h.open(A, dec!(1000));
+    let (st, _) = h.place(A, ioc(BTC, Side::Bid, dec!(59119), dec!(0.1)));
+    assert!(matches!(st, PlaceStatus::Filled { .. }));
+}
+
+// =============================================================================================
+// Trigger orders
+// =============================================================================================
+
+#[test]
+fn stop_market_sell_fires_when_the_mark_falls_through_and_is_shown_like_mainnet() {
+    let mut h = H::new();
+    long_0_1(&mut h);
+    let oid = h.resting(A, trig(Side::Ask, dec!(0.1), dec!(58000), Tpsl::Sl, true));
+    let o =
+        h.e.open_orders(A)
+            .into_iter()
+            .find(|o| o.oid == oid)
+            .unwrap();
+    assert_eq!(o.order_type(), "Stop Market");
+    assert_eq!(o.display_tif(), None);
+    assert_eq!(
+        o.trigger_condition(),
+        ("Price below 58000".to_string(), true, dec!(58000))
+    );
+    btc_book(
+        &mut h,
+        2000,
+        &[(dec!(57950), dec!(1))],
+        &[(dec!(58050), dec!(1))],
+    );
+    assert!(fills_of(&mark(&mut h, BTC, 2000, dec!(58001))).is_empty());
+    assert_eq!(h.status(A, oid), OrderStatus::Open);
+
+    let fx = mark(&mut h, BTC, 3000, dec!(57990));
+    let fills = fills_of(&fx);
+    assert_eq!(fills.len(), 1);
+    assert_eq!((fills[0].px, fills[0].sz), (dec!(57950), dec!(0.1)));
+    assert_eq!(fills[0].dir, "Close Long");
+    assert_eq!(fills[0].oid, oid);
+    assert_eq!(
+        statuses_of(&h, A, oid),
+        vec![
+            OrderStatus::Open,
+            OrderStatus::Triggered,
+            OrderStatus::Filled
+        ]
+    );
+    let done = h.e.order_status(A, &OrderRef::Oid(oid)).unwrap();
+    assert_eq!(
+        done.trigger_condition(),
+        ("Triggered".into(), false, dec!(0))
+    );
+    assert_eq!(done.display_tif(), Some("Gtc"));
+    assert_eq!(done.order_type(), "Stop Market");
+    // The server's own 10% bound around the mark, not the request's p.
+    assert_eq!(done.limit_px, dec!(52191));
+    assert_eq!(szi(&h, A, BTC), dec!(0));
+}
+
+#[test]
+fn every_trigger_direction_fires_on_the_right_side_of_the_mark() {
+    // (side, tpsl, trigger, a mark that must not fire, the mark that fires)
+    let cases = [
+        (Side::Bid, Tpsl::Tp, dec!(58000), dec!(58001), dec!(57999)),
+        (Side::Bid, Tpsl::Sl, dec!(60000), dec!(59999), dec!(60001)),
+        (Side::Ask, Tpsl::Tp, dec!(60000), dec!(59999), dec!(60000)),
+        (Side::Ask, Tpsl::Sl, dec!(58000), dec!(58001), dec!(58000)),
+    ];
+    for (side, tpsl, px, idle, fire) in cases {
+        let mut h = H::new();
+        h.open(A, dec!(10000));
+        // Open the position the trigger closes.
+        let open = side.opposite();
+        let open_px = if open == Side::Bid {
+            dec!(59119)
+        } else {
+            dec!(59118)
+        };
+        h.place(A, ioc(BTC, open, open_px, dec!(0.1)));
+        let oid = h.resting(A, trig(side, dec!(0.1), px, tpsl, true));
+        btc_book(
+            &mut h,
+            2000,
+            &[(fire - dec!(10), dec!(1))],
+            &[(fire + dec!(10), dec!(1))],
+        );
+        assert!(
+            fills_of(&mark(&mut h, BTC, 2000, idle)).is_empty(),
+            "{side:?} {tpsl:?}"
+        );
+        let fills = fills_of(&mark(&mut h, BTC, 3000, fire));
+        assert_eq!(fills.len(), 1, "{side:?} {tpsl:?}");
+        let expect_px = if side == Side::Bid {
+            fire + dec!(10)
+        } else {
+            fire - dec!(10)
+        };
+        assert_eq!(fills[0].px, expect_px);
+        assert_eq!(h.status(A, oid), OrderStatus::Filled);
+    }
+}
+
+#[test]
+fn a_trigger_that_would_fire_at_once_is_rejected() {
+    let mut h = H::new();
+    long_0_1(&mut h);
+    // Stop sell above the mark (59119): already triggered.
+    let msg = h.err(A, trig(Side::Ask, dec!(0.1), dec!(60000), Tpsl::Sl, true));
+    assert_eq!(msg, "Invalid TP/SL price.");
+    let last = h.e.historical_orders(A, 1).remove(0);
+    assert_eq!(last.status, OrderStatus::BadTriggerPxRejected);
+    // Take profit sell below the mark: the same.
+    let msg = h.err(A, trig(Side::Ask, dec!(0.1), dec!(59000), Tpsl::Tp, true));
+    assert_eq!(msg, "Invalid TP/SL price.");
+    // A trigger price off the tick grid is a tick error.
+    let msg = h.err(A, trig(Side::Ask, dec!(0.1), dec!(58000.5), Tpsl::Sl, true));
+    assert_eq!(msg, "Price must be divisible by tick size.");
+}
+
+#[test]
+fn stop_limit_rests_when_the_market_moved_through_its_price() {
+    let mut h = H::new();
+    long_0_1(&mut h);
+    let mut req = trig(Side::Ask, dec!(0.1), dec!(58000), Tpsl::Sl, false);
+    req.limit_px = dec!(58500);
+    let oid = h.resting(A, req);
+    btc_book(
+        &mut h,
+        2000,
+        &[(dec!(57950), dec!(1))],
+        &[(dec!(58050), dec!(1))],
+    );
+    let fx = mark(&mut h, BTC, 3000, dec!(57990));
+    assert!(fills_of(&fx).is_empty());
+    let o = h.e.order_status(A, &OrderRef::Oid(oid)).unwrap();
+    assert_eq!(o.status, OrderStatus::Open);
+    assert_eq!(o.order_type(), "Stop Limit");
+    assert_eq!(o.display_tif(), Some("Gtc"));
+    assert_eq!(o.limit_px, dec!(58500));
+    assert_eq!(
+        statuses_of(&h, A, oid),
+        vec![OrderStatus::Open, OrderStatus::Triggered]
+    );
+    // It is on the book now: a buyer lifting 58500 fills it.
+    let fx = h.ev(trade(BTC, 4000, dec!(58600), dec!(1), Side::Bid));
+    assert_eq!(fills_of(&fx).len(), 1);
+    assert_eq!(h.status(A, oid), OrderStatus::Filled);
+}
+
+#[test]
+fn reduce_only_triggers_go_when_the_position_does() {
+    let mut h = H::new();
+    long_0_1(&mut h);
+    let sl = h.resting(A, trig(Side::Ask, dec!(0.1), dec!(58000), Tpsl::Sl, true));
+    let pos_tp = match h
+        .cmd(
+            A,
+            Command::Order {
+                orders: vec![trig(Side::Ask, dec!(0), dec!(61000), Tpsl::Tp, true)],
+                grouping: Grouping::PositionTpsl,
+                builder: None,
+            },
+        )
+        .0
+    {
+        CommandOutcome::Order(v) => oid_of(&v[0]),
+        other => panic!("{other:?}"),
+    };
+    let close = OrderRequest {
+        reduce_only: true,
+        ..ioc(BTC, Side::Ask, dec!(59118), dec!(0.1))
+    };
+    h.place(A, close);
+    assert_eq!(h.status(A, sl), OrderStatus::ReduceOnlyCanceled);
+    // The surviving position TP/SL is plain `canceled` (live fixture).
+    assert_eq!(h.status(A, pos_tp), OrderStatus::Canceled);
+    assert!(h.e.open_orders(A).is_empty());
+}
+
+#[test]
+fn position_tpsl_of_size_zero_closes_whatever_the_position_is_at_trigger_time() {
+    let mut h = H::new();
+    long_0_1(&mut h);
+    let st = match h
+        .cmd(
+            A,
+            Command::Order {
+                orders: vec![
+                    trig(Side::Ask, dec!(0), dec!(58000), Tpsl::Sl, true),
+                    trig(Side::Ask, dec!(0), dec!(61000), Tpsl::Tp, true),
+                ],
+                grouping: Grouping::PositionTpsl,
+                builder: None,
+            },
+        )
+        .0
+    {
+        CommandOutcome::Order(v) => v,
+        other => panic!("{other:?}"),
+    };
+    let (sl, tp) = (oid_of(&st[0]), oid_of(&st[1]));
+    let row = h.e.order_status(A, &OrderRef::Oid(sl)).unwrap();
+    assert!(row.is_position_tpsl);
+    assert_eq!((row.sz, row.orig_sz), (dec!(0), dec!(0)));
+    // The position grows after the TP/SL was placed.
+    h.place(A, ioc(BTC, Side::Bid, dec!(59120), dec!(0.05)));
+    assert_eq!(szi(&h, A, BTC), dec!(0.15));
+    btc_book(
+        &mut h,
+        2000,
+        &[(dec!(57950), dec!(1))],
+        &[(dec!(58050), dec!(1))],
+    );
+    let fills = fills_of(&mark(&mut h, BTC, 3000, dec!(57999)));
+    assert_eq!(fills.len(), 1);
+    assert_eq!(fills[0].sz, dec!(0.15));
+    assert_eq!(szi(&h, A, BTC), dec!(0));
+    assert_eq!(h.status(A, sl), OrderStatus::Filled);
+    assert_eq!(h.status(A, tp), OrderStatus::Canceled);
+    // Not reduce-only: a whole-request error.
+    let mut bad = trig(Side::Ask, dec!(0.1), dec!(58000), Tpsl::Sl, true);
+    bad.reduce_only = false;
+    let (o, _) = h.cmd(
+        A,
+        Command::Order {
+            orders: vec![bad],
+            grouping: Grouping::PositionTpsl,
+            builder: None,
+        },
+    );
+    assert_eq!(o, CommandOutcome::Error(policy::ERR_TPSL_GROUPING.into()));
+}
+
+#[test]
+fn trigger_orders_cancel_and_modify() {
+    let mut h = H::new();
+    long_0_1(&mut h);
+    let a = h.resting(A, trig(Side::Ask, dec!(0.1), dec!(58000), Tpsl::Sl, true));
+    let (o, _) = h.cmd(
+        A,
+        Command::Cancel {
+            cancels: vec![(BTC.into(), a)],
+        },
+    );
+    assert_eq!(o, CommandOutcome::Cancel(vec![CancelStatus::Success]));
+    let b = h.resting(A, trig(Side::Ask, dec!(0.1), dec!(58000), Tpsl::Sl, true));
+    let (o, _) = h.cmd(
+        A,
+        Command::Modify(ModifyRequest {
+            target: OrderRef::Oid(b),
+            order: trig(Side::Ask, dec!(0.1), dec!(57000), Tpsl::Sl, true),
+        }),
+    );
+    let c = match o {
+        CommandOutcome::Modify(v) => oid_of(&v[0]),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(h.status(A, b), OrderStatus::Canceled);
+    btc_book(
+        &mut h,
+        2000,
+        &[(dec!(56900), dec!(1))],
+        &[(dec!(58050), dec!(1))],
+    );
+    // The old trigger price no longer fires anything.
+    assert!(fills_of(&mark(&mut h, BTC, 2000, dec!(57500))).is_empty());
+    assert_eq!(fills_of(&mark(&mut h, BTC, 3000, dec!(56950))).len(), 1);
+    assert_eq!(h.status(A, c), OrderStatus::Filled);
+}
+
+#[test]
+fn a_trigger_with_no_book_inside_its_bound_is_rejected_for_liquidity() {
+    let mut h = H::new();
+    long_0_1(&mut h);
+    let oid = h.resting(A, trig(Side::Ask, dec!(0.1), dec!(58000), Tpsl::Sl, true));
+    btc_book(
+        &mut h,
+        2000,
+        &[(dec!(40000), dec!(1))],
+        &[(dec!(58050), dec!(1))],
+    );
+    mark(&mut h, BTC, 3000, dec!(57990));
+    assert_eq!(
+        h.status(A, oid),
+        OrderStatus::MarketOrderNoLiquidityRejected
+    );
+    assert_eq!(szi(&h, A, BTC), dec!(0.1));
+}
+
+// =============================================================================================
+// normalTpsl
+// =============================================================================================
+
+#[test]
+fn bracket_children_wait_for_the_parent_then_one_cancels_the_other() {
+    let mut h = H::new();
+    h.open(A, dec!(10000));
+    let st = bracket(
+        &mut h,
+        A,
+        vec![
+            limit(BTC, Side::Bid, dec!(59000), dec!(0.1), Tif::Gtc),
+            trig(Side::Ask, dec!(0.1), dec!(61000), Tpsl::Tp, true),
+            trig(Side::Ask, dec!(0.1), dec!(57000), Tpsl::Sl, true),
+        ],
+    );
+    // Object statuses for every leg (nofx and Hummingbot cannot decode bare strings).
+    assert!(
+        st.iter().all(|s| matches!(s, PlaceStatus::Resting { .. })),
+        "{st:?}"
+    );
+    let (parent, tp, sl) = (oid_of(&st[0]), oid_of(&st[1]), oid_of(&st[2]));
+    let open: Vec<Oid> = h.e.open_orders(A).iter().map(|o| o.oid).collect();
+    assert_eq!(open, vec![parent]);
+    let p = h.e.order_status(A, &OrderRef::Oid(parent)).unwrap();
+    let kids = h.e.children_of(&p);
+    assert_eq!(kids.iter().map(|k| k.oid).collect::<Vec<_>>(), vec![tp, sl]);
+    assert!(
+        kids.iter()
+            .all(|k| k.waiting && k.order_type().contains("Market"))
+    );
+    // A waiting child does not fire even when the mark crosses it.
+    btc_book(
+        &mut h,
+        2000,
+        &[(dec!(58990), dec!(1))],
+        &[(dec!(59100), dec!(1))],
+    );
+    mark(&mut h, BTC, 2000, dec!(61500));
+    assert_eq!(h.status(A, tp), OrderStatus::Open);
+    mark(&mut h, BTC, 2500, dec!(59050));
+
+    // A print through the parent's price fills it: the children go live.
+    let fx = h.ev(trade(BTC, 3000, dec!(58990), dec!(5), Side::Ask));
+    assert_eq!(fills_of(&fx).len(), 1);
+    assert_eq!(h.status(A, parent), OrderStatus::Filled);
+    let mut open: Vec<Oid> = h.e.open_orders(A).iter().map(|o| o.oid).collect();
+    open.sort();
+    assert_eq!(open, vec![tp, sl]);
+
+    btc_book(
+        &mut h,
+        4000,
+        &[(dec!(56950), dec!(1))],
+        &[(dec!(57100), dec!(1))],
+    );
+    let fills = fills_of(&mark(&mut h, BTC, 4000, dec!(56990)));
+    assert_eq!(fills.len(), 1);
+    assert_eq!(h.status(A, sl), OrderStatus::Filled);
+    assert_eq!(h.status(A, tp), OrderStatus::SiblingFilledCanceled);
+    assert_eq!(szi(&h, A, BTC), dec!(0));
+}
+
+#[test]
+fn canceling_the_parent_cancels_the_children_and_a_filled_parent_places_them_at_once() {
+    let mut h = H::new();
+    h.open(A, dec!(10000));
+    let st = bracket(
+        &mut h,
+        A,
+        vec![
+            limit(BTC, Side::Bid, dec!(59000), dec!(0.1), Tif::Gtc),
+            trig(Side::Ask, dec!(0.1), dec!(57000), Tpsl::Sl, true),
+        ],
+    );
+    let (parent, sl) = (oid_of(&st[0]), oid_of(&st[1]));
+    h.cmd(
+        A,
+        Command::Cancel {
+            cancels: vec![(BTC.into(), parent)],
+        },
+    );
+    assert_eq!(h.status(A, sl), OrderStatus::Canceled);
+
+    // Parent fills at placement: the child is live straight away.
+    let st = bracket(
+        &mut h,
+        A,
+        vec![
+            ioc(BTC, Side::Bid, dec!(59120), dec!(0.1)),
+            trig(Side::Ask, dec!(0.1), dec!(57000), Tpsl::Sl, true),
+        ],
+    );
+    assert!(matches!(st[0], PlaceStatus::Filled { .. }));
+    let sl = oid_of(&st[1]);
+    assert!(h.e.open_orders(A).iter().any(|o| o.oid == sl && !o.waiting));
+
+    // A parent that does not fill at all leaves its children unplaced.
+    let st = bracket(
+        &mut h,
+        A,
+        vec![
+            ioc(BTC, Side::Bid, dec!(50000), dec!(0.1)),
+            trig(Side::Ask, dec!(0.1), dec!(45000), Tpsl::Sl, true),
+        ],
+    );
+    assert!(
+        matches!(&st[1], PlaceStatus::Error { message, .. } if message == policy::ERR_PARENT_NOT_PLACED)
+    );
+
+    // Children must be reduce-only triggers.
+    let (o, _) = h.cmd(
+        A,
+        Command::Order {
+            orders: vec![
+                ioc(BTC, Side::Bid, dec!(59120), dec!(0.1)),
+                ioc(BTC, Side::Ask, dec!(59000), dec!(0.1)),
+            ],
+            grouping: Grouping::NormalTpsl,
+            builder: None,
+        },
+    );
+    assert_eq!(o, CommandOutcome::Error(policy::ERR_TPSL_GROUPING.into()));
+}
+
+// =============================================================================================
+// Isolated margin
+// =============================================================================================
+
+fn lev(h: &mut H, account: &str, coin: &str, leverage: u32, is_cross: bool) -> CommandOutcome {
+    h.cmd(
+        account,
+        Command::UpdateLeverage {
+            coin: coin.into(),
+            is_cross,
+            leverage,
+        },
+    )
+    .0
+}
+
+fn iso_margin(h: &mut H, account: &str, coin: &str, amount: Decimal) -> CommandOutcome {
+    h.cmd(
+        account,
+        Command::UpdateIsolatedMargin {
+            coin: coin.into(),
+            amount,
+        },
+    )
+    .0
+}
+
+#[test]
+fn isolated_worked_example_of_section_11_4() {
+    let mut h = H::new();
+    h.open(A, dec!(1000));
+    assert_eq!(lev(&mut h, A, BTC, 20, false), CommandOutcome::Default);
+    h.place(A, ioc(BTC, Side::Bid, dec!(59119), dec!(0.1)));
+    let s = h.e.clearinghouse_state(A);
+    let p = &s.asset_positions[0];
+    assert_eq!(p.isolated_raw_usd, Some(dec!(295.595) - dec!(5911.9)));
+    assert_eq!(p.margin_used, dec!(295.595));
+    assert_eq!(p.liquidation_px.unwrap().round_dp(2), dec!(56873.97));
+    // Fees come from the cross balance; the whole account is unchanged by the mode.
+    assert_eq!(s.margin_summary.account_value, dec!(997.339645));
+    assert_eq!(s.cross_margin_summary.account_value, dec!(701.744645));
+    assert_eq!(
+        s.margin_summary.account_value,
+        s.cross_margin_summary.account_value + p.margin_used
+    );
+    assert_eq!(s.margin_summary.total_margin_used, dec!(295.595));
+    assert_eq!(s.cross_margin_summary.total_margin_used, dec!(0));
+    assert_eq!(s.cross_maintenance_margin_used, dec!(0));
+    assert_eq!(
+        s.margin_summary.total_raw_usd,
+        dec!(1000) - dec!(5911.9) - dec!(2.660355)
+    );
+    assert_eq!(s.cross_margin_summary.total_raw_usd, dec!(701.744645));
+    assert_eq!(s.withdrawable, dec!(701.744645));
+
+    // The mirror-image short.
+    let mut h = H::new();
+    btc_book(
+        &mut h,
+        1100,
+        &[(dec!(59119), dec!(1))],
+        &[(dec!(59120), dec!(1))],
+    );
+    h.open(B, dec!(1000));
+    lev(&mut h, B, BTC, 20, false);
+    h.place(B, ioc(BTC, Side::Ask, dec!(59119), dec!(0.1)));
+    let p = h.e.clearinghouse_state(B).asset_positions.remove(0);
+    assert_eq!(p.isolated_raw_usd, Some(dec!(295.595) + dec!(5911.9)));
+    assert_eq!(p.liquidation_px.unwrap().round_dp(2), dec!(61308.59));
+}
+
+#[test]
+fn isolated_margin_updates_and_refusals() {
+    let mut h = H::new();
+    h.open(A, dec!(1000));
+    assert_eq!(
+        iso_margin(&mut h, A, BTC, dec!(10)),
+        CommandOutcome::Error(policy::ERR_NO_ISOLATED_POSITION.into())
+    );
+    lev(&mut h, A, BTC, 20, false);
+    h.place(A, ioc(BTC, Side::Bid, dec!(59119), dec!(0.1)));
+    assert_eq!(
+        lev(&mut h, A, BTC, 20, true),
+        CommandOutcome::Error(policy::ERR_MARGIN_MODE_SWITCH.into())
+    );
+    assert_eq!(
+        iso_margin(&mut h, A, BTC, dec!(100)),
+        CommandOutcome::Default
+    );
+    let s = h.e.clearinghouse_state(A);
+    assert_eq!(s.asset_positions[0].margin_used, dec!(395.595));
+    assert_eq!(s.cross_margin_summary.account_value, dec!(601.744645));
+    assert_eq!(s.margin_summary.account_value, dec!(997.339645));
+    let liq = s.asset_positions[0].liquidation_px.unwrap();
+    assert_eq!(
+        liq.round_dp(6),
+        (dec!(59119) - (dec!(395.595) - dec!(73.89875)) / dec!(0.1) / dec!(0.9875)).round_dp(6)
+    );
+    // More than the cross account holds; then more than the position may give back.
+    assert_eq!(
+        iso_margin(&mut h, A, BTC, dec!(700)),
+        CommandOutcome::Error(policy::ERR_ISOLATED_MARGIN.into())
+    );
+    assert_eq!(
+        iso_margin(&mut h, A, BTC, dec!(-200)),
+        CommandOutcome::Error(policy::ERR_ISOLATED_MARGIN.into())
+    );
+    // 10% of 5911.9 must stay: 395.595 - 591.19 < 0, so even 1 USDC cannot leave... but the
+    // requirement is max(initial, 10%) = 591.19 > 395.595 already.
+    assert_eq!(
+        iso_margin(&mut h, A, BTC, dec!(-1)),
+        CommandOutcome::Error(policy::ERR_ISOLATED_MARGIN.into())
+    );
+    assert_eq!(
+        iso_margin(&mut h, A, BTC, dec!(300)),
+        CommandOutcome::Default
+    );
+    assert_eq!(
+        iso_margin(&mut h, A, BTC, dec!(-100)),
+        CommandOutcome::Default
+    );
+    assert_eq!(
+        h.e.clearinghouse_state(A).asset_positions[0].margin_used,
+        dec!(595.595)
+    );
+    // Lowering isolated leverage needs the margin for it.
+    assert_eq!(lev(&mut h, A, BTC, 25, false), CommandOutcome::Default);
+    assert_eq!(
+        lev(&mut h, A, BTC, 5, false),
+        CommandOutcome::Error(policy::ERR_LEVERAGE_MARGIN.into())
+    );
+    assert_eq!(h.e.leverage_of(A, BTC), 25);
+    // Closing returns everything to the cross balance.
+    h.place(
+        A,
+        OrderRequest {
+            reduce_only: true,
+            ..ioc(BTC, Side::Ask, dec!(59118), dec!(0.1))
+        },
+    );
+    let s = h.e.clearinghouse_state(A);
+    assert_eq!(s.margin_summary, s.cross_margin_summary);
+    let close_fee = dec!(5911.8) * dec!(0.00045);
+    assert_eq!(
+        s.cross_margin_summary.account_value,
+        dec!(1000) - dec!(2.660355) - dec!(0.1) - close_fee.trunc_with_scale(6)
+    );
+    // Flat again: the mode can change.
+    assert_eq!(lev(&mut h, A, BTC, 20, true), CommandOutcome::Default);
+}
+
+#[test]
+fn isolated_only_assets_default_to_isolated_and_are_strict() {
+    let mut metas = metas();
+    let mut xten = asset("XTEN", 7, 0, 3, &[]);
+    xten.only_isolated = true;
+    metas.push(xten);
+    let mut h = H::new();
+    h.ev(MarketEvent::Meta {
+        time_ms: 1500,
+        assets: metas,
+    });
+    h.ev(book(
+        "XTEN",
+        1500,
+        &[(dec!(0.18790), dec!(10000))],
+        &[(dec!(0.18800), dec!(10000))],
+    ));
+    h.ev(ctx("XTEN", 1500, dec!(0.18795), dec!(0.18795)));
+    h.open(A, dec!(1000));
+    assert!(h.e.is_isolated(A, "XTEN"));
+    assert_eq!(h.e.leverage_of(A, "XTEN"), 3);
+    assert_eq!(
+        lev(&mut h, A, "XTEN", 3, true),
+        CommandOutcome::Error(policy::ERR_CROSS_NOT_ALLOWED.into())
+    );
+    h.place(A, ioc("XTEN", Side::Ask, dec!(0.1879), dec!(114)));
+    let s = h.e.clearinghouse_state(A);
+    let p = &s.asset_positions[0];
+    assert!(p.isolated_raw_usd.is_some());
+    assert_eq!(
+        iso_margin(&mut h, A, "XTEN", dec!(1)),
+        CommandOutcome::Default
+    );
+    assert_eq!(
+        iso_margin(&mut h, A, "XTEN", dec!(-1)),
+        CommandOutcome::Error(policy::ERR_STRICT_ISOLATED.into())
+    );
+    // The live isolated short of section 11.2, rebuilt: marginUsed 7.17973 at mark 0.18795.
+    let raw = dec!(28.60603);
+    let m = dec!(0.18795);
+    let mm = dec!(114) * m / dec!(6);
+    let liq = m + (raw - dec!(114) * m - mm) / dec!(114) / (Decimal::ONE + Decimal::ONE / dec!(6));
+    assert_eq!(liq.round_dp(10), dec!(0.2150829323));
+}
+
+// =============================================================================================
+// Liquidation
+// =============================================================================================
+
+#[test]
+fn cross_long_is_liquidated_at_the_worked_example_price() {
+    let mut h = H::new();
+    long_0_1(&mut h);
+    let s = h.e.clearinghouse_state(A);
+    let liq = s.asset_positions[0].liquidation_px.unwrap();
+    assert_eq!(liq.round_dp(4), dec!(49767.6998));
+    btc_book(
+        &mut h,
+        2000,
+        &[(dec!(49700), dec!(1))],
+        &[(dec!(49800), dec!(1))],
+    );
+    // A falling mark: nothing until it crosses the liquidation price.
+    let mut t = 2000;
+    for m in [dec!(55000), dec!(50000), dec!(49800), dec!(49768)] {
+        t += 1000;
+        let fx = mark(&mut h, BTC, t, m);
+        assert!(liqs(&fx).is_empty(), "liquidated early at {m}");
+        assert_eq!(szi(&h, A, BTC), dec!(0.1));
+    }
+    let fx = mark(&mut h, BTC, t + 1000, dec!(49767));
+    let events = liqs(&fx);
+    assert_eq!(events.len(), 1);
+    let ev = &events[0];
+    assert_eq!(ev.method, LiquidationMethod::Market);
+    assert_eq!(ev.isolated_coin, None);
+    assert_eq!(ev.liquidated_ntl_pos, dec!(4976.7));
+    assert_eq!(ev.balance_adjustment, dec!(0));
+    let fills = fills_of(&fx);
+    assert_eq!(fills.len(), 1);
+    let f = &fills[0];
+    assert_eq!((f.px, f.sz, f.side), (dec!(49700), dec!(0.1), Side::Ask));
+    assert_eq!(f.dir, "Liquidated Cross Long");
+    assert_eq!(f.fee, dec!(2.2365));
+    assert_eq!(f.closed_pnl, dec!(-941.9));
+    assert_eq!(
+        f.liquidation,
+        Some(FillLiquidation {
+            liquidated_user: A.into(),
+            mark_px: dec!(49767),
+            method: LiquidationMethod::Market,
+        })
+    );
+    // 997.339645 - 0.1 x (59119 - 49700) - 2.2365 = 53.203145 (section 11.4: "53.20").
+    let s = h.e.clearinghouse_state(A);
+    assert!(s.asset_positions.is_empty());
+    assert_eq!(s.margin_summary.account_value, dec!(53.203145));
+    let order = h.e.order_status(A, &OrderRef::Oid(f.oid)).unwrap();
+    assert_eq!(order.display_tif(), Some("LiquidationMarket"));
+    assert_eq!(order.status, OrderStatus::Filled);
+}
+
+#[test]
+fn cross_short_is_liquidated_within_one_mark_update_of_its_liquidation_price() {
+    let mut h = H::new();
+    h.open(B, dec!(1000));
+    h.place(B, ioc(BTC, Side::Ask, dec!(59118), dec!(0.1)));
+    let liq = h.e.clearinghouse_state(B).asset_positions[0]
+        .liquidation_px
+        .unwrap();
+    let expect = dec!(59119)
+        + (dec!(1000) - dec!(2.66031) - dec!(0.1) - dec!(5911.9) * dec!(0.0125))
+            / dec!(0.1)
+            / dec!(1.0125);
+    assert_eq!(liq, expect);
+    let fill_px = liq.ceil() + dec!(20);
+    btc_book(
+        &mut h,
+        2000,
+        &[(dec!(59000), dec!(1))],
+        &[(fill_px, dec!(1))],
+    );
+    let mut t = 2000;
+    let mut m = dec!(59119);
+    loop {
+        m += dec!(173);
+        t += 1000;
+        let fx = mark(&mut h, BTC, t, m);
+        if m <= liq {
+            assert!(liqs(&fx).is_empty(), "liquidated early at {m} < {liq}");
+            continue;
+        }
+        // The first mark beyond the liquidation price liquidates.
+        assert_eq!(liqs(&fx).len(), 1, "not liquidated at {m} > {liq}");
+        let f = fills_of(&fx).remove(0);
+        assert_eq!((f.px, f.dir.as_str()), (fill_px, "Liquidated Cross Short"));
+        let fee_open = dec!(2.66031);
+        let fee_close = (fill_px * dec!(0.1) * dec!(0.00045)).trunc_with_scale(6);
+        let left = dec!(1000) - fee_open - dec!(0.1) * (fill_px - dec!(59118)) - fee_close;
+        assert_eq!(
+            h.e.clearinghouse_state(B).margin_summary.account_value,
+            left
+        );
+        assert!(left > dec!(0));
+        break;
+    }
+}
+
+#[test]
+fn a_gap_through_two_thirds_of_maintenance_goes_to_the_backstop() {
+    let mut h = H::new();
+    long_0_1(&mut h);
+    let oid = h.resting(A, limit(BTC, Side::Bid, dec!(40000), dec!(0.01), Tif::Gtc));
+    btc_book(
+        &mut h,
+        2000,
+        &[(dec!(47900), dec!(1))],
+        &[(dec!(48100), dec!(1))],
+    );
+    let fx = mark(&mut h, BTC, 3000, dec!(48000));
+    assert_eq!(h.status(A, oid), OrderStatus::LiquidatedCanceled);
+    let ev = liqs(&fx).remove(0);
+    assert_eq!(ev.method, LiquidationMethod::Backstop);
+    // Equity at 48000 is 997.339645 - 1111.9 = -114.560355: the debt is written off with the
+    // positions; the trader keeps nothing.
+    assert_eq!(ev.liquidated_account_value, dec!(-114.560355));
+    assert_eq!(ev.balance_adjustment, dec!(114.560355));
+    let f = fills_of(&fx).remove(0);
+    assert_eq!((f.px, f.fee), (dec!(48000), dec!(0)));
+    assert_eq!(f.liquidation.unwrap().method, LiquidationMethod::Backstop);
+    let s = h.e.clearinghouse_state(A);
+    assert!(s.asset_positions.is_empty());
+    assert_eq!(s.margin_summary.account_value, dec!(0));
+}
+
+#[test]
+fn a_book_that_cannot_absorb_the_liquidation_hands_it_to_the_backstop() {
+    let mut h = H::new();
+    long_0_1(&mut h);
+    btc_book(
+        &mut h,
+        2000,
+        &[(dec!(44000), dec!(5))],
+        &[(dec!(49800), dec!(1))],
+    );
+    // Equity 55.439645, maintenance 62.125, two thirds 41.4167: a book liquidation first.
+    let fx = mark(&mut h, BTC, 3000, dec!(49700));
+    let ev = liqs(&fx).remove(0);
+    assert_eq!(ev.method, LiquidationMethod::Backstop);
+    assert_eq!(ev.balance_adjustment, dec!(-55.439645));
+    let rejected = updates_of(&fx).into_iter().any(|o| {
+        o.status == OrderStatus::MarketOrderNoLiquidityRejected && o.liquidation.is_some()
+    });
+    assert!(rejected);
+    assert_eq!(
+        h.e.clearinghouse_state(A).margin_summary.account_value,
+        dec!(0)
+    );
+}
+
+#[test]
+fn large_positions_are_liquidated_a_fifth_at_a_time_then_in_full_during_the_cooldown() {
+    let mut h = H::with(EngineConfig {
+        liquidation_partial_threshold: dec!(4000),
+        ..EngineConfig::default()
+    });
+    long_0_1(&mut h);
+    btc_book(
+        &mut h,
+        2000,
+        &[(dec!(49700), dec!(1))],
+        &[(dec!(49800), dec!(1))],
+    );
+    let fx = mark(&mut h, BTC, 3000, dec!(49767));
+    let ev = liqs(&fx).remove(0);
+    assert_eq!(ev.closed_ntl, dec!(0.02) * dec!(49767));
+    assert_eq!(szi(&h, A, BTC), dec!(0.08));
+    let until = h.e.account(A).unwrap().liq_cooldown_until;
+    assert_eq!(until, Some(3000 + 30_000));
+    // Inside the cooldown and between 2/3 and 1x maintenance: the whole rest goes.
+    btc_book(
+        &mut h,
+        4000,
+        &[(dec!(49450), dec!(1))],
+        &[(dec!(49800), dec!(1))],
+    );
+    let fx = mark(&mut h, BTC, 13_000, dec!(49500));
+    let ev = liqs(&fx).remove(0);
+    assert_eq!(ev.method, LiquidationMethod::Market);
+    assert_eq!(ev.closed_ntl, dec!(0.08) * dec!(49500));
+    assert_eq!(szi(&h, A, BTC), dec!(0));
+}
+
+#[test]
+fn a_multi_position_cross_account_closes_the_largest_first_and_stops_when_healthy() {
+    let mut h = H::new();
+    h.ev(book(
+        ETH,
+        1000,
+        &[(dec!(1649.9), dec!(10))],
+        &[(dec!(1650.0), dec!(10))],
+    ));
+    h.ev(ctx(ETH, 1000, dec!(1650), dec!(1650)));
+    long_0_1(&mut h);
+    h.place(A, ioc(ETH, Side::Bid, dec!(1650.0), dec!(1)));
+    let cash = h.e.account(A).unwrap().cash;
+    assert_eq!(cash, dec!(-6565.302855));
+    btc_book(
+        &mut h,
+        2000,
+        &[(dec!(49950), dec!(1))],
+        &[(dec!(50100), dec!(1))],
+    );
+    // Cross value 84.697145 < maintenance 95.5, above two thirds of it.
+    let fx = mark(&mut h, BTC, 3000, dec!(50000));
+    let ev = liqs(&fx).remove(0);
+    assert_eq!(ev.liquidated_account_value, dec!(84.697145));
+    assert_eq!(ev.method, LiquidationMethod::Market);
+    let fills = fills_of(&fx);
+    assert_eq!(fills.len(), 1);
+    assert_eq!(fills[0].coin, BTC);
+    assert_eq!(szi(&h, A, BTC), dec!(0));
+    assert_eq!(szi(&h, A, ETH), dec!(1));
+    assert_eq!(h.e.account(A).unwrap().cash, dec!(-1572.550605));
+    let s = h.e.clearinghouse_state(A);
+    assert!(s.cross_margin_summary.account_value >= s.cross_maintenance_margin_used);
+}
+
+#[test]
+fn an_isolated_position_is_liquidated_while_the_cross_account_survives() {
+    let mut h = H::new();
+    h.ev(book(
+        ETH,
+        1000,
+        &[(dec!(1649.9), dec!(10))],
+        &[(dec!(1650.0), dec!(10))],
+    ));
+    h.ev(ctx(ETH, 1000, dec!(1650), dec!(1650)));
+    h.open(A, dec!(1000));
+    lev(&mut h, A, BTC, 20, false);
+    h.place(A, ioc(BTC, Side::Bid, dec!(59119), dec!(0.1)));
+    h.place(A, ioc(ETH, Side::Bid, dec!(1650.0), dec!(0.1)));
+    let eth_order = h.resting(A, limit(ETH, Side::Bid, dec!(1500.0), dec!(0.1), Tif::Gtc));
+    let btc_order = h.resting(A, limit(BTC, Side::Bid, dec!(50000), dec!(0.001), Tif::Gtc));
+    let liq = h.e.clearinghouse_state(A).asset_positions[0]
+        .liquidation_px
+        .unwrap();
+    assert_eq!(liq.round_dp(2), dec!(56873.97));
+    btc_book(
+        &mut h,
+        2000,
+        &[(dec!(56800), dec!(1))],
+        &[(dec!(57000), dec!(1))],
+    );
+    assert!(liqs(&mark(&mut h, BTC, 2500, dec!(56874))).is_empty());
+    let cash_before = h.e.account(A).unwrap().cash;
+    let fx = mark(&mut h, BTC, 3000, dec!(56873));
+    let ev = liqs(&fx).remove(0);
+    assert_eq!(ev.isolated_coin.as_deref(), Some(BTC));
+    let f = fills_of(&fx).remove(0);
+    assert_eq!(f.dir, "Liquidated Isolated Long");
+    assert_eq!(h.status(A, btc_order), OrderStatus::LiquidatedCanceled);
+    assert_eq!(h.status(A, eth_order), OrderStatus::Open);
+    assert_eq!(szi(&h, A, ETH), dec!(0.1));
+    // Released isolated equity at 56800: -5616.305 + 5680 = 63.695, less the 2.556 fee.
+    assert_eq!(
+        h.e.account(A).unwrap().cash - cash_before,
+        dec!(63.695) - dec!(2.556)
+    );
+    let s = h.e.clearinghouse_state(A);
+    assert_eq!(s.asset_positions.len(), 1);
+    assert_eq!(s.margin_summary, s.cross_margin_summary);
+}
+
+// =============================================================================================
+// Determinism and snapshots
+// =============================================================================================
+
+fn scripted() -> (H, Vec<Effect>) {
+    let mut h = H::with(EngineConfig {
+        liquidation_partial_threshold: dec!(4000),
+        ..EngineConfig::default()
+    });
+    long_0_1(&mut h);
+    h.open(B, dec!(5000));
+    lev(&mut h, B, BTC, 10, false);
+    h.place(B, ioc(BTC, Side::Ask, dec!(59118), dec!(0.05)));
+    bracket(
+        &mut h,
+        B,
+        vec![
+            limit(BTC, Side::Ask, dec!(60000), dec!(0.05), Tif::Gtc),
+            trig(Side::Bid, dec!(0.05), dec!(55000), Tpsl::Tp, true),
+        ],
+    );
+    h.resting(A, trig(Side::Ask, dec!(0.05), dec!(45000), Tpsl::Sl, true));
+    btc_book(
+        &mut h,
+        2000,
+        &[(dec!(49700), dec!(1))],
+        &[(dec!(49800), dec!(1))],
+    );
+    mark(&mut h, BTC, 3000, dec!(49767));
+    let fx = h.fx.clone();
+    (h, fx)
+}
+
+#[test]
+fn determinism_and_snapshot_round_trip_with_the_new_state() {
+    let (a, fx_a) = scripted();
+    let (b, fx_b) = scripted();
+    assert_eq!(fx_a, fx_b);
+    assert_eq!(a.e, b.e);
+    // There is something to snapshot: a cooldown, an isolated position, waiting children.
+    assert!(a.e.account(A).unwrap().liq_cooldown_until.is_some());
+    assert!(a.e.is_isolated(B, BTC));
+    let json = serde_json::to_string(&a.e).unwrap();
+    let restored: Engine = serde_json::from_str(&json).unwrap();
+    assert_eq!(restored, a.e);
+    let mut x = a;
+    let mut y = H {
+        e: restored,
+        req: x.req,
+        fx: Vec::new(),
+    };
+    let tail = [
+        book(
+            BTC,
+            5000,
+            &[(dec!(49450), dec!(1))],
+            &[(dec!(49800), dec!(1))],
+        ),
+        ctx(BTC, 6000, dec!(49500), dec!(49500)),
+        trade(BTC, 7000, dec!(60100), dec!(1), Side::Bid),
+        ctx(BTC, 8000, dec!(54000), dec!(54000)),
+    ];
+    for ev in tail {
+        assert_eq!(x.ev(ev.clone()), y.ev(ev));
+    }
+    assert_eq!(x.e, y.e);
+}

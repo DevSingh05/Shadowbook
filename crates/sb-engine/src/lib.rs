@@ -23,21 +23,22 @@
 //! # What is modelled
 //!
 //! Tick, lot and $10 validation; IOC, GTC and ALO limit orders against the mirrored book; taker
-//! and maker fees and builder fees; position accounting; cross margin with margin tiers; the
-//! placement margin check and the re-check when a resting order fills; reduce-only; self-trade
-//! prevention; resting fills through the queue estimator of
-//! `docs/spec/market-data-measurements.md` section 8 ([`queue`]); hourly funding mirrored from
-//! mainnet; scheduled cancels; agent wallets.
+//! and maker fees and builder fees; position accounting; cross and isolated margin with margin
+//! tiers; the placement margin check and the re-check when a resting order fills; reduce-only;
+//! self-trade prevention; resting fills through the queue estimator of
+//! `docs/spec/market-data-measurements.md` section 8 ([`queue`]); trigger (TP/SL) orders fired on
+//! the mirrored mark price, with the `normalTpsl` and `positionTpsl` groupings; the liquidation
+//! process ([`liquidation`]); hourly funding mirrored from mainnet; scheduled cancels; agent
+//! wallets.
 //!
-//! Not modelled yet: the liquidation process, trigger and TP/SL orders, isolated margin, TWAP,
-//! spot, and rate-limit enforcement. Trigger orders and TP/SL groupings are rejected with a clear
-//! message; maintenance margin and the liquidation price are computed and shown in views.
+//! Not modelled yet: ADL, TWAP, trailing stops, spot, and rate-limit enforcement.
 //!
 //! Behaviour the spec marks UNVERIFIED is collected in [`policy`].
 
 #![warn(missing_docs)]
 
 pub mod engine;
+pub mod liquidation;
 pub mod market;
 pub mod policy;
 pub mod queue;

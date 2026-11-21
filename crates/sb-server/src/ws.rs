@@ -575,12 +575,18 @@ impl Conn {
                         frames.push(frame(&ServerMessage::User(UserEvent::Fills(fills))));
                     }
                     for e in &batch.effects {
-                        if let Effect::Funding { account, payment } = e
-                            && account == user.as_str()
-                        {
-                            frames.push(frame(&ServerMessage::User(UserEvent::Funding(
-                                format::ws_funding(payment),
-                            ))));
+                        match e {
+                            Effect::Funding { account, payment } if account == user.as_str() => {
+                                frames.push(frame(&ServerMessage::User(UserEvent::Funding(
+                                    format::ws_funding(payment),
+                                ))));
+                            }
+                            Effect::Liquidation { account, event } if account == user.as_str() => {
+                                frames.push(frame(&ServerMessage::User(UserEvent::Liquidation(
+                                    format::ws_liquidation(event),
+                                ))));
+                            }
+                            _ => {}
                         }
                     }
                 }
@@ -611,9 +617,9 @@ impl Conn {
                     // State channels are pushed on change as well as on their timer.
                     let touched = batch.effects.iter().any(|e| match e {
                         Effect::OrderUpdate { order } => order.account == user.as_str(),
-                        Effect::Fill { account, .. } | Effect::Funding { account, .. } => {
-                            account == user.as_str()
-                        }
+                        Effect::Fill { account, .. }
+                        | Effect::Funding { account, .. }
+                        | Effect::Liquidation { account, .. } => account == user.as_str(),
                         _ => false,
                     });
                     if touched {
@@ -723,7 +729,7 @@ impl Conn {
                                 "" => !o.coin.contains(':'),
                                 d => o.coin.split_once(':').is_some_and(|(p, _)| p == d),
                             })
-                            .map(format::frontend_order)
+                            .map(|o| format::frontend_order_in(e, o))
                             .collect::<Vec<_>>()
                     })
                     .await

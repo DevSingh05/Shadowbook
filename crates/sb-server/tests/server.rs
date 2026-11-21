@@ -646,7 +646,7 @@ async fn exchange_rejections_and_paper_mode_answers() {
     assert!(st[2]["resting"]["oid"].is_u64());
     assert!(
         st[3]["error"].is_string(),
-        "trigger orders are rejected as objects: {}",
+        "a reduce-only stop with no position is an object error: {}",
         st[3]
     );
     assert!(st[4]["error"].is_string(), "unknown asset: {}", st[4]);
@@ -1390,4 +1390,193 @@ async fn state_survives_a_restart() {
         .info(json!({"type": "clearinghouseState", "user": fresh.address}))
         .await;
     assert_eq!(cs["marginSummary"]["accountValue"], "777.0");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Trigger orders, normalTpsl, isolated margin, liquidation
+// ---------------------------------------------------------------------------------------------
+
+fn trigger(asset: u32, buy: bool, px: &str, sz: &str, tpsl: &str) -> Value {
+    json!({"a": asset, "b": buy, "p": px, "s": sz, "r": true,
+        "t": {"trigger": {"isMarket": true, "triggerPx": px, "tpsl": tpsl}}})
+}
+
+#[tokio::test]
+async fn trigger_orders_brackets_isolated_margin_and_liquidation() {
+    let t = start().await;
+    let w = Wallet::new(21, Source::Testnet);
+    let user = w.address.as_str();
+    let r = t
+        .exchange(&w.l1(order_action(vec![limit(0, true, "60000", "0.002", "Ioc")])))
+        .await;
+    assert!(statuses(&r)[0]["filled"].is_object(), "{r}");
+
+    // A stop loss and a take profit on the position: object statuses.
+    let r = t
+        .exchange(&w.l1(order_action(vec![
+            trigger(0, false, "45000", "0.002", "sl"),
+            trigger(0, false, "80000", "0.002", "tp"),
+        ])))
+        .await;
+    let st = statuses(&r);
+    let sl = st[0]["resting"]["oid"].as_u64().expect("sl resting");
+    let tp = st[1]["resting"]["oid"].as_u64().expect("tp resting");
+    // Already through the mark: the mainnet error.
+    let r = t
+        .exchange(&w.l1(order_action(vec![trigger(
+            0, false, "80000", "0.002", "sl",
+        )])))
+        .await;
+    assert_eq!(statuses(&r)[0], json!({"error": "Invalid TP/SL price."}));
+
+    // A normalTpsl bracket: parent limit buy with both legs.
+    let mut bracket = order_action(vec![
+        limit(0, true, "50000", "0.001", "Gtc"),
+        trigger(0, false, "81000", "0.001", "tp"),
+        trigger(0, false, "44000", "0.001", "sl"),
+    ]);
+    bracket["grouping"] = json!("normalTpsl");
+    let r = t.exchange(&w.l1(bracket)).await;
+    let st = statuses(&r);
+    assert_eq!(st.len(), 3);
+    assert!(st.iter().all(|s| s["resting"]["oid"].is_u64()), "{r}");
+    let parent = st[0]["resting"]["oid"].as_u64().unwrap();
+
+    let open = t
+        .info(json!({"type": "frontendOpenOrders", "user": user}))
+        .await;
+    let rows = open.as_array().unwrap();
+    assert_eq!(
+        rows.len(),
+        3,
+        "waiting children are nested, not listed: {open}"
+    );
+    let row = |oid: u64| rows.iter().find(|o| o["oid"] == oid).unwrap().clone();
+    let s = row(sl);
+    assert_eq!(s["orderType"], "Stop Market");
+    assert_eq!(s["isTrigger"], true);
+    assert_eq!(s["triggerCondition"], "Price below 45000");
+    assert_eq!(s["triggerPx"], "45000.0");
+    assert_eq!(s["tif"], Value::Null);
+    assert_eq!(s["reduceOnly"], true);
+    assert_eq!(row(tp)["orderType"], "Take Profit Market");
+    assert_eq!(row(tp)["triggerCondition"], "Price above 80000");
+    let p = row(parent);
+    assert_eq!(p["orderType"], "Limit");
+    let kids = p["children"].as_array().unwrap();
+    assert_eq!(kids.len(), 2);
+    assert_eq!(kids[0]["orderType"], "Take Profit Market");
+    assert_eq!(kids[1]["triggerCondition"], "Price below 44000");
+    // Every row and child against the captured historicalOrders rows, which hold mainnet's
+    // trigger and bracket shapes (the frontendOpenOrders capture has plain limits only).
+    let history = fixture("historicalOrders.response.json");
+    let shapes: Vec<Value> = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["order"].clone())
+        .collect();
+    for o in rows.iter().chain(kids) {
+        assert!(
+            shapes.iter().any(|f| same_shape(o, f, "").is_ok()),
+            "no fixture row has this shape: {o}"
+        );
+    }
+
+    // Cancel the parent: its children go with it. Cancel the stop.
+    let cancel = json!({"type": "cancel", "cancels": [{"a": 0, "o": parent}, {"a": 0, "o": sl}]});
+    let r = t.exchange(&w.l1(cancel)).await;
+    assert_eq!(statuses(&r), &vec![json!("success"), json!("success")]);
+    let open = t
+        .info(json!({"type": "frontendOpenOrders", "user": user}))
+        .await;
+    assert_eq!(open.as_array().unwrap().len(), 1, "{open}");
+    assert_eq!(open[0]["oid"], tp);
+    let kid = kids[1]["oid"].as_u64().unwrap();
+    let status = t
+        .info(json!({"type": "orderStatus", "user": user, "oid": kid}))
+        .await;
+    assert_eq!(status["order"]["status"], "canceled");
+    // A fast cancel may not name a trigger order.
+    let r = t
+        .exchange(&w.l1(json!({"type": "cancel", "cancels": [{"a": 0, "o": tp}], "f": true})))
+        .await;
+    assert!(statuses(&r)[0]["error"].is_string(), "{r}");
+
+    // Isolated margin on a second account.
+    let v = Wallet::new(22, Source::Testnet);
+    let r = t
+        .exchange(
+            &v.l1(json!({"type": "updateLeverage", "asset": 0, "isCross": false, "leverage": 10})),
+        )
+        .await;
+    assert_eq!(r, json!({"status": "ok", "response": {"type": "default"}}));
+    let r = t
+        .exchange(&v.l1(order_action(vec![limit(0, true, "60000", "0.002", "Ioc")])))
+        .await;
+    assert!(statuses(&r)[0]["filled"].is_object(), "{r}");
+    let r = t
+        .exchange(&v.l1(
+            json!({"type": "updateIsolatedMargin", "asset": 0, "isBuy": true, "ntli": 1_000_000}),
+        ))
+        .await;
+    assert_eq!(r, json!({"status": "ok", "response": {"type": "default"}}));
+    let r = t
+        .exchange(
+            &v.l1(json!({"type": "updateLeverage", "asset": 0, "isCross": true, "leverage": 10})),
+        )
+        .await;
+    assert_eq!(r["status"], "err", "{r}");
+    let cs = t
+        .info(json!({"type": "clearinghouseState", "user": v.address}))
+        .await;
+    let pos = &cs["assetPositions"][0]["position"];
+    assert_eq!(pos["leverage"]["type"], "isolated");
+    assert_eq!(pos["leverage"]["value"], 10);
+    let raw: f64 = pos["leverage"]["rawUsd"].as_str().unwrap().parse().unwrap();
+    let ntl: f64 = pos["positionValue"].as_str().unwrap().parse().unwrap();
+    assert!(raw < 0.0 && raw > -ntl, "rawUsd {raw} for notional {ntl}");
+    assert_eq!(cs["crossMarginSummary"]["totalMarginUsed"], "0.0");
+    let liq: f64 = pos["liquidationPx"].as_str().unwrap().parse().unwrap();
+    assert!(liq > 45000.0, "{liq}");
+
+    // The mark falls through the stop and the isolated liquidation price.
+    let (status, body) = t
+        .post(
+            "/shadowbook/mark",
+            &json!({"coin": "BTC", "markPx": "44999"}),
+        )
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let (status, _) = t
+        .post("/shadowbook/mark", &json!({"coin": "NOPE", "markPx": "1"}))
+        .await;
+    assert_eq!(status, 400);
+    // The first account's stop was canceled above, so its position is still open and its take
+    // profit still rests: a cross account with 10000 USDC survives the move.
+    let status = t
+        .info(json!({"type": "orderStatus", "user": user, "oid": tp}))
+        .await;
+    assert_eq!(status["order"]["status"], "open");
+    let fills = t
+        .info(json!({"type": "userFills", "user": v.address}))
+        .await;
+    let f = &fills[0];
+    assert_eq!(f["dir"], "Liquidated Isolated Long", "{fills}");
+    assert_eq!(f["liquidation"]["liquidatedUser"], v.address.as_str());
+    assert_eq!(f["liquidation"]["markPx"], "44999.0");
+    // Isolated equity at 44999 is far below two thirds of maintenance: the backstop, at the mark.
+    assert_eq!(f["liquidation"]["method"], "backstop");
+    assert_eq!(f["px"], "44999.0");
+    assert_eq!(f["fee"], "0.0");
+    let cs = t
+        .info(json!({"type": "clearinghouseState", "user": v.address}))
+        .await;
+    assert!(cs["assetPositions"].as_array().unwrap().is_empty());
+    let value: f64 = cs["marginSummary"]["accountValue"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(value > 0.0);
 }
