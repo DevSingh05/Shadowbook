@@ -4,7 +4,7 @@
 //! was added. The state at the cursor itself comes from [`Session::state_at`] and
 //! [`Session::advance`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use rust_decimal::Decimal;
@@ -124,6 +124,9 @@ pub struct Model {
     /// Equity right after each `ResetAccount`, per account, in time order: what PnL is measured
     /// from after it.
     pub resets: BTreeMap<String, Vec<(u64, f64)>>,
+    /// Accounts that sent a command, were reset or moved, or filled during the session (as
+    /// opposed to accounts carried over in the starting state that did nothing).
+    pub active: BTreeSet<String>,
     /// The engine after the last step walked, positioned to walk on after a refresh.
     walked: StateAt,
     first_step_ms: Option<u64>,
@@ -154,6 +157,7 @@ impl Model {
             liquidations: Vec::new(),
             step_times: Vec::with_capacity(session.steps() as usize),
             resets: BTreeMap::new(),
+            active: BTreeSet::new(),
             walked,
             first_step_ms: None,
             next_sample: 0,
@@ -185,6 +189,7 @@ impl Model {
             liquidations,
             step_times,
             resets,
+            active,
             first_step_ms,
             next_sample,
             interval,
@@ -203,6 +208,20 @@ impl Model {
             {
                 *coin_events.entry(coin.to_string()).or_default() += 1;
             }
+            match &step.input {
+                Input::Submit(sub) | Input::Execute(sub)
+                    if sub.account.bytes().skip(2).any(|b| b != b'0') =>
+                {
+                    active.insert(sub.account.to_ascii_lowercase());
+                }
+                Input::ResetAccount { address, .. } => {
+                    active.insert(address.to_ascii_lowercase());
+                }
+                Input::MoveAccount { to, .. } => {
+                    active.insert(to.to_ascii_lowercase());
+                }
+                _ => {}
+            }
             let mut notable = matches!(
                 step.input,
                 Input::Execute(_) | Input::ResetAccount { .. } | Input::MoveAccount { .. }
@@ -211,6 +230,7 @@ impl Model {
                 match effect {
                     Effect::Fill { account, fill } => {
                         notable = true;
+                        active.insert(account.to_ascii_lowercase());
                         push_fill(fills, account, fill);
                     }
                     Effect::Liquidation { account, .. } => {

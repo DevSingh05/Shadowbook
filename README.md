@@ -66,7 +66,7 @@ Then watch the session:
 shadowbook scope               # the newest session; or: shadowbook scope --live
 ```
 
-Run it from the directory you started `serve` in: live runs record to `./data/recordings` there. Scope opens at the end of the session, so every fill is on screen; space replays from the start, shift+←/→ jump between fills and notes, `q` quits.
+Run it from the directory you started `serve` in: live runs record to `./data/recordings` there. Scope opens at the end of the session, so every fill is on screen; space replays from the start, shift+←/→ jump between fills and notes, `q` quits. For the numbers without the UI (PnL, drawdown, fees, how much volume came from estimated queue fills), run `shadowbook report`, or `shadowbook report --json` in scripts and CI.
 
 A new address gets a paper account with 10000 USDC the first time it signs or reads its balance. No network? `shadowbook serve --replay fixtures/ws/BTC.all.jsonl --record data/recordings` runs against a bundled recording. Step-by-step guides per client are in [docs/quickstart/](docs/quickstart/).
 

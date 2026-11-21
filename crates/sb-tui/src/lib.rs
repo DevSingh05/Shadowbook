@@ -19,6 +19,7 @@
 pub mod app;
 pub mod fmt;
 pub mod model;
+pub mod report;
 pub mod theme;
 pub mod ui;
 
@@ -28,6 +29,7 @@ use std::time::{Duration, Instant};
 pub use app::{App, Overlay, Panel};
 use crossterm::event::{self, Event, KeyEventKind};
 pub use model::{FillRow, Liquidity, Model};
+pub use report::{AccountReport, Report};
 pub use theme::Theme;
 
 /// How often a live session is checked for growth.

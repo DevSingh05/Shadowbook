@@ -47,6 +47,22 @@ enum Cmd {
     #[command(after_long_help = SCOPE_EXAMPLES)]
     Scope(ScopeArgs),
 
+    /// Summarize a recorded session per account: PnL, drawdown, fills, fees, liquidity sources.
+    ///
+    /// Prints the results without opening the terminal UI, for scripts, CI and comparing runs.
+    /// With --json, prints them as JSON instead.
+    #[command(after_long_help = REPORT_EXAMPLES)]
+    Report {
+        /// Session: a directory, a session name under --dir, or `latest` (the default).
+        session: Option<String>,
+        /// Directory that holds sessions by name.
+        #[arg(long, value_name = "DIR", default_value = "data/recordings")]
+        dir: PathBuf,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+
     /// List the recorded sessions in a directory.
     Sessions {
         /// Recording directory.
@@ -54,6 +70,12 @@ enum Cmd {
         dir: PathBuf,
     },
 }
+
+const REPORT_EXAMPLES: &str = "\
+Examples:
+  shadowbook report                            the newest session under ./data/recordings
+  shadowbook report fixtures/sessions/demo     the demo session in this repository
+  shadowbook report latest --json | jq '.accounts[0].pnl'";
 
 const REPLAY_EXAMPLES: &str = "\
 Examples:
@@ -564,8 +586,27 @@ async fn main() -> anyhow::Result<()> {
         Cmd::Serve(args) => serve(*args).await,
         Cmd::Replay(args) => replay(&args),
         Cmd::Scope(args) => scope(&args),
+        Cmd::Report { session, dir, json } => report(session.as_deref(), &dir, json),
         Cmd::Sessions { dir } => sessions(&dir),
     }
+}
+
+fn report(session: Option<&str>, dir: &std::path::Path, json: bool) -> anyhow::Result<()> {
+    let path = resolve_session(session.unwrap_or("latest"), dir)?;
+    let model = sb_tui::Model::open(&path)
+        .map_err(|e| anyhow::anyhow!("{e}"))
+        .with_context(|| format!("report of {}", path.display()))?;
+    let name = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    let report = sb_tui::Report::of(&model, &name);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        print!("{}", report.to_text());
+    }
+    Ok(())
 }
 
 fn scope(args: &ScopeArgs) -> anyhow::Result<()> {
