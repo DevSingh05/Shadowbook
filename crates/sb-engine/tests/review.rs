@@ -942,7 +942,11 @@ fn maintenance_margin_at_tier_boundaries() {
 
 #[test]
 fn a_position_may_not_enter_a_tier_below_the_leverage_setting() {
-    // ENA tier 1 starts at 20M and allows 5x. At 10x a 21M position is refused; at 5x it passes.
+    // ENA tier 1 starts at 20M and allows 5x. At 10x a position growing to 22M is refused; at 5x
+    // it passes. One order may not exceed ENA's caps (trading-rules 4.2: $2M market, $20M limit),
+    // so the position is built from ten IOC buys of 3,999,000 @ 0.5001 (1,999,899.90 each, under
+    // the $2M IOC cap); costed at min(limit, mark) = 0.5 that is 39,990,000 x 0.5 = 19,995,000,
+    // still tier 0.
     let mut h = H::new();
     h.open(A, dec!(100000000));
     h.ev(book(
@@ -952,7 +956,15 @@ fn a_position_may_not_enter_a_tier_below_the_leverage_setting() {
         &[(dec!(0.5001), dec!(900000000))],
     ));
     h.ev(ctx("ENA", 2000, dec!(0.5), dec!(0.5)));
-    let big = limit("ENA", Side::Bid, dec!(0.4), dec!(52500000), Tif::Gtc); // 21M at 0.4
+    for _ in 0..10 {
+        let (st, _) = h.place(
+            A,
+            limit("ENA", Side::Bid, dec!(0.5001), dec!(3999000), Tif::Ioc),
+        );
+        assert!(matches!(st, PlaceStatus::Filled { .. }), "{st:?}");
+    }
+    // One more: (39,990,000 + 3,999,000) x 0.5 = 21,994,500 enters tier 1.
+    let big = limit("ENA", Side::Bid, dec!(0.5001), dec!(3999000), Tif::Ioc);
     assert_eq!(
         h.err(A, big.clone()),
         "Order would cause position to exceed margin tier limit at current leverage"
@@ -965,7 +977,8 @@ fn a_position_may_not_enter_a_tier_below_the_leverage_setting() {
             leverage: 5,
         },
     );
-    h.resting(A, big);
+    let (st, _) = h.place(A, big);
+    assert!(matches!(st, PlaceStatus::Filled { .. }), "{st:?}");
 }
 
 #[test]
@@ -1918,6 +1931,7 @@ fn cancel_and_modify_of_dead_or_unknown_orders() {
             Command::Modify(ModifyRequest {
                 target: OrderRef::Oid(target),
                 order: limit(BTC, Side::Bid, dec!(59001), dec!(0.1), Tif::Gtc),
+                always_place: false,
             }),
         );
         let CommandOutcome::Modify(v) = o else {
@@ -1934,6 +1948,7 @@ fn cancel_and_modify_of_dead_or_unknown_orders() {
         Command::Modify(ModifyRequest {
             target: OrderRef::Oid(oid),
             order: limit(BTC, Side::Bid, dec!(59117), dec!(0.2), Tif::Gtc),
+            always_place: false,
         }),
     );
     let CommandOutcome::Modify(v) = o else {

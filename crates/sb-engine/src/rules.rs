@@ -9,6 +9,8 @@ use crate::policy;
 
 /// Price decimals allowed on perps before subtracting `szDecimals` (section 3).
 pub const MAX_DECIMALS_PERP: u32 = 6;
+/// Price decimals allowed on spot before subtracting the base token's `szDecimals` (section 3).
+pub const MAX_DECIMALS_SPOT: u32 = 8;
 /// Significant figures allowed in a non-integer price (section 3).
 pub const MAX_SIG_FIGS: u32 = 5;
 
@@ -26,11 +28,17 @@ fn mantissa_digits(d: Decimal) -> u32 {
 /// Tick rule (section 3): at most 5 significant figures and at most `6 − szDecimals` decimals;
 /// integer prices are always valid. The caller checks that the price is positive.
 pub fn is_valid_price(px: Px, sz_decimals: u32) -> bool {
+    is_valid_price_in(px, sz_decimals, MAX_DECIMALS_PERP)
+}
+
+/// The tick rule with the market's `MAX_DECIMALS` ([`MAX_DECIMALS_PERP`] or
+/// [`MAX_DECIMALS_SPOT`]).
+pub fn is_valid_price_in(px: Px, sz_decimals: u32, max_decimals: u32) -> bool {
     let n = px.normalize();
     if n.scale() == 0 {
         return true;
     }
-    n.scale() <= MAX_DECIMALS_PERP.saturating_sub(sz_decimals) && mantissa_digits(n) <= MAX_SIG_FIGS
+    n.scale() <= max_decimals.saturating_sub(sz_decimals) && mantissa_digits(n) <= MAX_SIG_FIGS
 }
 
 /// Lot rule (section 3): at most `szDecimals` decimals.
@@ -229,6 +237,9 @@ mod tests {
                 .collect(),
             only_isolated: false,
             is_delisted: false,
+            spot: None,
+            deployer_fee_scale: None,
+            growth_mode: false,
         }
     }
 

@@ -1,0 +1,54 @@
+[
+  {
+    "universe": [
+      {
+        "szDecimals": 2,
+        "name": "flx:TSLA",
+        "maxLeverage": 10,
+        "marginTableId": 10,
+        "isDelisted": true,
+        "growthMode": "enabled",
+        "lastFeeScaleChangeTime": "2025-11-24T21:19:25.980742012",
+        "deployerFeeScale": "1.0"
+      },
+      {
+        "szDecimals": 2,
+        "name": "flx:NVDA",
+        "maxLeverage": 10,
+        "marginTableId": 10,
+        "isDelisted": true,
+        "growthMode": "enabled",
+        "lastFeeScaleChangeTime": "2026-03-08T03:42:24.011287219",
+        "deployerFeeScale": "1.0"
+      }
+    ],
+    "marginTables": [],
+    "collateralToken": 360
+  },
+  [
+    {
+      "funding": "0.0",
+      "openInterest": "0.0",
+      "prevDayPx": "395.5",
+      "dayNtlVlm": "0.0",
+      "premium": null,
+      "oraclePx": "400.53",
+      "markPx": "395.5",
+      "midPx": null,
+      "impactPxs": null,
+      "dayBaseVlm": "0.0"
+    },
+    {
+      "funding": "0.0",
+      "openInterest": "0.0",
+      "prevDayPx": "208.99",
+      "dayNtlVlm": "0.0",
+      "premium": null,
+      "oraclePx": "210.49",
+      "markPx": "208.99",
+      "midPx": null,
+      "impactPxs": null,
+      "dayBaseVlm": "0.0"
+    }
+  ]
+]

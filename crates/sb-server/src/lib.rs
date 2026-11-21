@@ -260,6 +260,22 @@ impl Server {
             })
         });
 
+        // Mirror mainnet's open-interest cap list (trading-rules 4.3); in a replay the fixture's.
+        {
+            let state = state.clone();
+            let mut stopped = stopped.clone();
+            tokio::spawn(async move {
+                let mut last: Option<Vec<String>> = None;
+                loop {
+                    refresh_oi_cap(&state, &mut last).await;
+                    tokio::select! {
+                        _ = tokio::time::sleep(state::OI_CAP_REFRESH) => {}
+                        _ = stopped.changed() => break,
+                    }
+                }
+            });
+        }
+
         tracing::info!(%addr, replay = state.market.is_replay(), "shadowbook listening");
         Ok(Self {
             addr,
@@ -396,7 +412,12 @@ fn start_replay(
     if metas.is_empty() {
         tracing::warn!(dir = %dir.display(), "no meta fixture found; no asset will be tradable");
     }
-    let assets = sb_feed::meta::assets_from_all_metas(&metas);
+    let mut assets = sb_feed::meta::assets_from_all_metas(&metas);
+    if let Some(v) = parse("spotMeta")?
+        && let Ok(spot) = serde_json::from_value::<sb_types::info::SpotMeta>(v)
+    {
+        assets.extend(sb_feed::meta::assets_from_spot_meta(&spot));
+    }
 
     let pace = match replay.pace {
         ReplayPace::Fast => Pace::AsFast,
@@ -423,4 +444,31 @@ fn start_replay(
         }
     });
     Ok((rx, Market::replay(cache, fixtures, timeout)))
+}
+
+/// Fetch `perpsAtOpenInterestCap` and hand the list to the engine when it changed.
+async fn refresh_oi_cap(state: &Shared, last: &mut Option<Vec<String>>) {
+    let request = serde_json::json!({"type": "perpsAtOpenInterestCap"});
+    let up = state.market.upstream(&request, Duration::ZERO).await;
+    if up.status != 200 {
+        return;
+    }
+    let Ok(mut coins) = serde_json::from_slice::<Vec<String>>(&up.body) else {
+        return;
+    };
+    coins.sort();
+    if last.as_ref() == Some(&coins) {
+        return;
+    }
+    let command = sb_engine::Command::SetOpenInterestCapped {
+        coins: coins.clone(),
+    };
+    if state
+        .rt
+        .execute(state::OI_CAP_ACCOUNT, command)
+        .await
+        .is_ok()
+    {
+        *last = Some(coins);
+    }
 }

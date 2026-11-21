@@ -113,6 +113,29 @@ pub struct ModifyRequest {
     pub target: OrderRef,
     /// The replacement.
     pub order: OrderRequest,
+    /// `always_place` (`exchange.md` 11.5): place the replacement even when the target is no
+    /// longer open. Without it the replacement must be passive (see
+    /// [`policy::MODIFY_PASSIVE_WITHOUT_ALWAYS_PLACE`]).
+    #[serde(default)]
+    pub always_place: bool,
+}
+
+/// One balance of an account: a perp dex's cross collateral or the spot balances.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Pool {
+    /// The clearinghouse of a perp dex: `""` is the first dex, otherwise a builder dex name.
+    Perp(String),
+    /// Spot balances.
+    Spot,
+}
+
+/// A spot token by name and `spotMeta` index.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenRef {
+    /// Token name (`USDC`).
+    pub name: String,
+    /// `spotMeta.tokens[].index`.
+    pub index: u32,
 }
 
 /// Everything a caller can ask the engine to do for one account.
@@ -180,10 +203,36 @@ pub enum Command {
         /// Starting balance; `None` uses the configuration.
         balance: Option<Usd>,
     },
+    /// Admin: the account's fee discounts (trading-rules 7.1). `None` leaves a value unchanged.
+    SetFeeDiscounts {
+        /// HYPE staked, for the staking discount tier.
+        hype_staked: Option<Decimal>,
+        /// A referral code is set (4% off for the first $25M of volume).
+        referred: Option<bool>,
+    },
+    /// Admin, not tied to the account it is sent for: the coins at their open-interest cap,
+    /// mirrored from mainnet's `perpsAtOpenInterestCap` (trading-rules 4.3). Replaces the list.
+    SetOpenInterestCapped {
+        /// Coin names.
+        coins: Vec<Coin>,
+    },
     /// Admin: add USDC to the account (creating it empty first if needed).
     Fund {
         /// Amount to add, not negative.
         amount: Usd,
+    },
+    /// Move a token between this account's balances: `usdClassTransfer` (USDC, first perp dex
+    /// and spot) and `sendAsset` to oneself (any dex's collateral token). The server checks
+    /// that `token` is the collateral of every perp dex named.
+    Transfer {
+        /// Where the amount leaves.
+        from: Pool,
+        /// Where it arrives.
+        to: Pool,
+        /// The token moved.
+        token: TokenRef,
+        /// Amount, positive.
+        amount: Decimal,
     },
     /// Admin: let `agent` sign for this account.
     RegisterAgent {
@@ -234,6 +283,10 @@ pub enum OrderStatus {
     MarketOrderNoLiquidityRejected,
     OracleRejected,
     PerpMaxPositionRejected,
+    InsufficientSpotBalanceRejected,
+    PositionIncreaseAtOpenInterestCapRejected,
+    PositionFlipAtOpenInterestCapRejected,
+    TooAggressiveAtOpenInterestCapRejected,
 }
 
 impl OrderStatus {
@@ -263,6 +316,14 @@ impl OrderStatus {
             Self::MarketOrderNoLiquidityRejected => "marketOrderNoLiquidityRejected",
             Self::OracleRejected => "oracleRejected",
             Self::PerpMaxPositionRejected => "perpMaxPositionRejected",
+            Self::InsufficientSpotBalanceRejected => "insufficientSpotBalanceRejected",
+            Self::PositionIncreaseAtOpenInterestCapRejected => {
+                "positionIncreaseAtOpenInterestCapRejected"
+            }
+            Self::PositionFlipAtOpenInterestCapRejected => "positionFlipAtOpenInterestCapRejected",
+            Self::TooAggressiveAtOpenInterestCapRejected => {
+                "tooAggressiveAtOpenInterestCapRejected"
+            }
         }
     }
 
@@ -300,6 +361,22 @@ pub enum RejectReason {
     MarketOrderNoLiquidity,
     /// A `normalTpsl` child whose parent was rejected or canceled unfilled.
     ParentNotPlaced,
+    /// Spot order below 10 units of the quote token; carries the quote token's name.
+    MinTradeSpotNtl(String),
+    /// Spot order the balance (less what open orders hold) cannot cover.
+    InsufficientSpotBalance,
+    /// Order value above the cap of trading-rules 4.2.
+    MaxOrderValue {
+        cap: Usd,
+    },
+    /// Would grow (`flip: false`) or flip a position in a coin at its open-interest cap (4.3).
+    OiCapIncrease {
+        flip: bool,
+    },
+    /// Priced more aggressively than the oracle in a coin at its open-interest cap (4.3).
+    OiCapAggressive,
+    /// A modify without `always_place` whose replacement is a trigger or IOC order.
+    ModifyNeedsAlwaysPlace,
 }
 
 impl RejectReason {
@@ -330,6 +407,12 @@ impl RejectReason {
             Self::BadTriggerPx => "Invalid TP/SL price.".into(),
             Self::MarketOrderNoLiquidity => "No liquidity available for market order.".into(),
             Self::ParentNotPlaced => policy::ERR_PARENT_NOT_PLACED.into(),
+            Self::MinTradeSpotNtl(quote) => format!("Order must have minimum value of 10 {quote}."),
+            Self::InsufficientSpotBalance => policy::ERR_INSUFFICIENT_SPOT_BALANCE.into(),
+            Self::MaxOrderValue { cap } => policy::err_max_order_value(*cap),
+            Self::OiCapIncrease { .. } => policy::ERR_OI_CAP_INCREASE.into(),
+            Self::OiCapAggressive => policy::ERR_OI_CAP_AGGRESSIVE.into(),
+            Self::ModifyNeedsAlwaysPlace => policy::ERR_MODIFY_NEEDS_ALWAYS_PLACE.into(),
         }
     }
 
@@ -345,6 +428,15 @@ impl RejectReason {
             Self::PerpMaxPosition => OrderStatus::PerpMaxPositionRejected,
             Self::BadTriggerPx => OrderStatus::BadTriggerPxRejected,
             Self::MarketOrderNoLiquidity => OrderStatus::MarketOrderNoLiquidityRejected,
+            Self::MinTradeSpotNtl(_) => OrderStatus::MinTradeNtlRejected,
+            Self::InsufficientSpotBalance => OrderStatus::InsufficientSpotBalanceRejected,
+            Self::OiCapIncrease { flip: false } => {
+                OrderStatus::PositionIncreaseAtOpenInterestCapRejected
+            }
+            Self::OiCapIncrease { flip: true } => {
+                OrderStatus::PositionFlipAtOpenInterestCapRejected
+            }
+            Self::OiCapAggressive => OrderStatus::TooAggressiveAtOpenInterestCapRejected,
             _ => OrderStatus::Rejected,
         }
     }
@@ -580,7 +672,7 @@ pub struct Fill {
     pub cloid: Option<Cloid>,
     /// Builder fee charged on top, when the order carried one and it is not zero.
     pub builder_fee: Option<Usd>,
-    /// Always `"USDC"` for perps.
+    /// `"USDC"` for perps; for spot the token received: the base on a buy, the quote on a sell.
     pub fee_token: String,
     /// Estimator details; `Some` on resting (maker) fills only.
     pub queue: Option<QueueFillInfo>,
@@ -856,6 +948,18 @@ pub struct FeeView {
     pub user_cross_rate: Decimal,
     /// The user's perp maker rate.
     pub user_add_rate: Decimal,
+    /// VIP tier (0-6) from the 14 completed UTC days of volume before today.
+    #[serde(default)]
+    pub tier: u32,
+    /// Active staking discount (`activeStakingDiscount.discount`).
+    #[serde(default)]
+    pub staking_discount: Decimal,
+    /// Its `bpsOfMaxSupply`.
+    #[serde(default)]
+    pub staking_bps_of_max_supply: Decimal,
+    /// Active referral discount (`activeReferralDiscount`), not folded into the user rates.
+    #[serde(default)]
+    pub referral_discount: Decimal,
     /// Paper volume per UTC day, oldest first; days without volume are absent.
     pub daily_user_vlm: Vec<DailyVolume>,
 }

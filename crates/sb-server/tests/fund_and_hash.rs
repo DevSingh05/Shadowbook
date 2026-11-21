@@ -225,12 +225,13 @@ async fn frontend_market_executes_as_ioc() {
         )])))
         .await;
     assert!(statuses(&r)[0]["filled"].is_object(), "{r}");
-    // Not marketable: the remainder is cancelled instead of resting.
+    // Not marketable: the remainder is cancelled instead of resting. (Inside the 80% price band
+    // of trading-rules 4.1, which would otherwise reject the whole request.)
     let r = t
         .exchange(&w.l1(order_action(vec![limit(
             0,
             true,
-            "1000",
+            "50000",
             "0.001",
             "FrontendMarket",
         )])))

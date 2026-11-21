@@ -20,17 +20,26 @@
 use rust_decimal::{Decimal, RoundingStrategy};
 use sb_core::{Address, Coin, Px, Side, Sz, Usd};
 
-use crate::engine::Engine;
+use crate::engine::{Engine, coin_dex};
 use crate::policy;
 use crate::types::*;
 
 /// What one liquidation acts on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Scope {
-    /// All cross positions and the cross balance.
-    Cross,
+    /// All cross positions and the cross balance of one perp dex (`""` = the first dex; every
+    /// builder dex is its own clearinghouse).
+    Cross(String),
     /// One isolated position and its margin.
     Isolated(Coin),
+}
+
+/// The perp dex whose clearinghouse a scope belongs to.
+fn scope_dex(scope: &Scope) -> String {
+    match scope {
+        Scope::Cross(dex) => dex.clone(),
+        Scope::Isolated(coin) => coin_dex(coin).to_string(),
+    }
 }
 
 impl Engine {
@@ -49,7 +58,7 @@ impl Engine {
             let scope = if isolated {
                 Scope::Isolated(coin.to_string())
             } else {
-                Scope::Cross
+                Scope::Cross(coin_dex(coin).to_string())
             };
             if self.liquidatable(&addr, &scope) {
                 self.liquidate(&addr, scope, fx);
@@ -61,8 +70,8 @@ impl Engine {
     fn scope_figures(&self, addr: &str, scope: &Scope) -> Option<(Usd, Usd, Usd)> {
         let acct = self.accounts.get(addr)?;
         match scope {
-            Scope::Cross => {
-                let t = self.totals(acct);
+            Scope::Cross(dex) => {
+                let t = self.totals_in(acct, dex);
                 Some((t.cross_value, t.cross_maintenance, t.cross_ntl))
             }
             Scope::Isolated(coin) => self.iso_figures(acct, coin),
@@ -85,7 +94,7 @@ impl Engine {
             .filter(|(c, p)| {
                 !p.szi.is_zero()
                     && match scope {
-                        Scope::Cross => !self.isolated_in(acct, c),
+                        Scope::Cross(dex) => coin_dex(c) == dex && !self.isolated_in(acct, c),
                         Scope::Isolated(coin) => *c == coin,
                     }
             })
@@ -104,8 +113,9 @@ impl Engine {
         };
         let lid = self.next_lid.max(1);
         self.next_lid = lid + 1;
+        let scope_dex = scope_dex(&scope);
         let isolated_coin = match &scope {
-            Scope::Cross => None,
+            Scope::Cross(_) => None,
             Scope::Isolated(c) => Some(c.clone()),
         };
 
@@ -119,7 +129,10 @@ impl Engine {
                     .filter_map(|o| self.orders.get(o))
                     .filter(|o| match &isolated_coin {
                         None => {
-                            policy::LIQ_CANCELS_ALL_ORDERS_ON_CROSS || !self.isolated_in(a, &o.coin)
+                            coin_dex(&o.coin) == scope_dex
+                                && !self.is_spot(&o.coin)
+                                && (policy::LIQ_CANCELS_ALL_ORDERS_ON_CROSS
+                                    || !self.isolated_in(a, &o.coin))
                         }
                         Some(c) => o.coin == *c,
                     })
@@ -131,7 +144,10 @@ impl Engine {
             self.finish(oid, OrderStatus::LiquidatedCanceled, fx);
         }
 
-        let cash_before = self.accounts.get(addr).map_or(zero, |a| a.cash);
+        let cash_before = self
+            .accounts
+            .get(addr)
+            .map_or(zero, |a| a.cash_of(&scope_dex));
         let mut method = LiquidationMethod::Market;
         let mut closed_ntl = zero;
         let mut adjustment = zero;
@@ -240,7 +256,8 @@ impl Engine {
     /// `(notional closed, adjustment)`.
     fn backstop(&mut self, addr: &Address, scope: &Scope, fx: &mut Vec<Effect>) -> (Usd, Usd) {
         let zero = Decimal::ZERO;
-        let cash_start = self.accounts.get(addr).map_or(zero, |a| a.cash);
+        let dex = scope_dex(scope);
+        let cash_start = self.accounts.get(addr).map_or(zero, |a| a.cash_of(&dex));
         let adl = self
             .scope_figures(addr, scope)
             .is_some_and(|(equity, _, _)| policy::adl_applies(equity));
@@ -292,13 +309,14 @@ impl Engine {
         let Some(acct) = self.accounts.get_mut(addr) else {
             return (closed, zero);
         };
+        let cash = acct.cash_of(&dex);
         let adjustment = match scope {
             // The trader keeps nothing in the cross account.
-            Scope::Cross => -acct.cash,
+            Scope::Cross(_) => -cash,
             // The isolated margin went to the liquidator; the cross balance is untouched.
-            Scope::Isolated(_) => cash_start - acct.cash,
+            Scope::Isolated(_) => cash_start - cash,
         };
-        acct.cash += adjustment;
+        *acct.cash_mut(&dex) += adjustment;
         (closed, adjustment)
     }
 
@@ -310,12 +328,14 @@ impl Engine {
         let Some(acct) = self.accounts.get_mut(addr) else {
             return zero;
         };
+        let dex = scope_dex(scope);
+        let cash = acct.cash_of(&dex);
         let adjustment = match scope {
-            Scope::Cross if flat && acct.cash < zero => -acct.cash,
-            Scope::Isolated(_) if acct.cash < cash_before => cash_before - acct.cash,
+            Scope::Cross(_) if flat && cash < zero => -cash,
+            Scope::Isolated(_) if cash < cash_before => cash_before - cash,
             _ => zero,
         };
-        acct.cash += adjustment;
+        *acct.cash_mut(&dex) += adjustment;
         adjustment
     }
 
@@ -389,7 +409,7 @@ impl Engine {
                 let value = if self.isolated_in(acct, coin) {
                     self.iso_figures(acct, coin)?.0
                 } else {
-                    self.totals(acct).cross_value
+                    self.totals_in(acct, coin_dex(coin)).cross_value
                 };
                 let ntl = pos.szi.abs() * mark;
                 let rank =

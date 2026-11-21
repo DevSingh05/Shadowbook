@@ -203,16 +203,18 @@ async fn all_mids(state: &AppState, body: &Value, dex: Option<&str>) -> Reply {
         return Reply::json(&Value::Null);
     }
     let upstream = state.market.upstream(body, TTL_LIVE).await;
-    if !state.market.is_replay() || upstream.status != 200 || dex.is_some_and(|d| !d.is_empty()) {
+    if !state.market.is_replay() || upstream.status != 200 {
         return upstream.into();
     }
     // Replay: the captured mids are overlaid with the recording's current mids so that market
-    // orders are priced against the book the engine actually holds.
+    // orders are priced against the book the engine actually holds. A builder dex's mids hold
+    // only its own `dex:` coins; the first dex's only unprefixed ones.
     let Ok(Value::Object(mut mids)) = serde_json::from_slice::<Value>(&upstream.body) else {
         return upstream.into();
     };
+    let dex = dex.unwrap_or_default();
     for coin in state.market.cache().coins() {
-        if coin.contains(':') {
+        if sb_engine::coin_dex(&coin) != dex {
             continue;
         }
         if let Some(mid) = state.market.cache().mid(&coin) {
@@ -236,9 +238,9 @@ async fn l2_book(
     if !params_valid {
         return Reply::null_500();
     }
-    if n_sig_figs.is_none() && state.market.perp(coin).is_some() {
-        // A perp at full precision: subscribe on first use and answer from the same book the
-        // engine fills against.
+    if n_sig_figs.is_none() && state.market.asset(coin).is_some() {
+        // A perp or spot pair at full precision: subscribe on first use and answer from the
+        // same book the engine fills against.
         if state.market.ensure_coin(coin).await.is_ok()
             && let Some(mut book) = state.market.cache().book(coin)
         {
@@ -314,17 +316,15 @@ async fn account_request(state: &AppState, request: InfoRequest) -> Reply {
             if !state.market.dex_known(dex.as_deref()) {
                 return Reply::null_500();
             }
-            let first_dex = dex.as_deref().is_none_or(str::is_empty);
+            let dex = dex.unwrap_or_default();
             view(state, move |e| {
-                if first_dex {
-                    format::clearinghouse_state(&e.clearinghouse_state(&user))
-                } else {
-                    format::empty_clearinghouse_state(e.now())
-                }
+                format::clearinghouse_state(&e.clearinghouse_state_in(&user, &dex))
             })
             .await
         }
-        InfoRequest::SpotClearinghouseState { .. } => Reply::json(&json!({"balances": []})),
+        InfoRequest::SpotClearinghouseState { .. } => {
+            view(state, move |e| format::spot_clearinghouse_state(e, &user)).await
+        }
         InfoRequest::OpenOrders { dex, .. } => {
             if !state.market.dex_known(dex.as_deref()) {
                 return Reply::null_500();
@@ -565,6 +565,11 @@ async fn user_fees(state: &AppState, user: String) -> Reply {
         });
     fees.user_cross_rate = Num(view.user_cross_rate);
     fees.user_add_rate = Num(view.user_add_rate);
+    fees.active_referral_discount = Num(view.referral_discount);
+    fees.active_staking_discount = winfo::StakingDiscount {
+        bps_of_max_supply: Num(view.staking_bps_of_max_supply),
+        discount: Num(view.staking_discount),
+    };
     for day in &view.daily_user_vlm {
         let date = format::date_of_day(day.day);
         match fees.daily_user_vlm.iter_mut().find(|r| r.date == date) {

@@ -431,7 +431,8 @@ impl Conn {
                 }
             }
             Subscription::ActiveAssetCtx { coin } => {
-                if self.state.market.perp(coin).is_none() {
+                // Perps and spot pairs; spot is answered on `activeSpotAssetCtx`.
+                if self.state.market.asset(coin).is_none() {
                     // Mainnet answers this one with an error frame too.
                     self.out
                         .push(frame(&ServerMessage::invalid_subscription(&sub)));
@@ -883,6 +884,23 @@ impl Conn {
                     r#"{{"channel":"allMids","data":{{{dex_key}"mids":{body}}}}}"#
                 ))
             }
+            Subscription::ActiveAssetCtx { coin } if state.market.asset(coin)?.is_spot() => {
+                let request = json!({"type": "spotMetaAndAssetCtxs"});
+                let up = state
+                    .market
+                    .upstream(&request, Duration::from_secs(1))
+                    .await;
+                let (_, ctxs): sb_types::info::SpotMetaAndAssetCtxs =
+                    serde_json::from_slice(&up.body).ok()?;
+                // Not aligned with the universe: join on the coin (`info.md` 4.9).
+                let ctx = ctxs.into_iter().find(|c| c.coin == *coin)?;
+                Some(frame(&ServerMessage::ActiveSpotAssetCtx(
+                    sb_types::ws::WsActiveSpotAssetCtx {
+                        coin: coin.clone(),
+                        ctx,
+                    },
+                )))
+            }
             Subscription::ActiveAssetCtx { coin } => {
                 let ctx = asset_ctx(state, coin).await?;
                 Some(frame(&ServerMessage::ActiveAssetCtx(WsActiveAssetCtx {
@@ -891,17 +909,10 @@ impl Conn {
                 })))
             }
             Subscription::ClearinghouseState { dex, user } => {
-                let u = user.as_str().to_string();
-                let first_dex = dex.is_empty();
+                let (u, d) = (user.as_str().to_string(), dex.clone());
                 let cs = state
                     .rt
-                    .view(move |e| {
-                        if first_dex {
-                            format::clearinghouse_state(&e.clearinghouse_state(&u))
-                        } else {
-                            format::empty_clearinghouse_state(e.now())
-                        }
-                    })
+                    .view(move |e| format::clearinghouse_state(&e.clearinghouse_state_in(&u, &d)))
                     .await
                     .ok()?;
                 Some(frame(&ServerMessage::ClearinghouseState(Box::new(
@@ -967,12 +978,15 @@ impl Conn {
                 })))
             }
             Subscription::SpotState { user, .. } => {
+                let u = user.as_str().to_string();
+                let spot_state = state
+                    .rt
+                    .view(move |e| format::spot_clearinghouse_state(e, &u))
+                    .await
+                    .ok()?;
                 Some(frame(&ServerMessage::SpotState(WsSpotState {
                     user: user.as_str().to_string(),
-                    spot_state: sb_types::common::SpotClearinghouseState {
-                        balances: Vec::new(),
-                        token_to_available_after_maintenance: None,
-                    },
+                    spot_state,
                 })))
             }
             _ => None,

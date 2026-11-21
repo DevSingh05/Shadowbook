@@ -1,0 +1,453 @@
+//! Spot pairs and builder-dex (HIP-3) perps (issue #21, the HIP-3 part of #6): token balances,
+//! spot validation and fills, transfers between balances, per-dex collateral and HIP-3 fee
+//! scaling, with the numbers worked out by hand in each test.
+
+mod common;
+
+use common::*;
+use rust_decimal::Decimal;
+use rust_decimal_macros::dec;
+use sb_core::{AssetMeta, MarketEvent, Side, SpotPairMeta, SpotToken};
+use sb_engine::*;
+
+const HYPE: &str = "@107";
+const PURR: &str = "PURR/USDC";
+const XYZ: &str = "xyz:XYZ100";
+const FLX: &str = "flx:TSLA";
+
+fn token(name: &str, index: u32, sz_decimals: u32, wei_decimals: u32) -> SpotToken {
+    SpotToken {
+        index,
+        name: name.into(),
+        sz_decimals,
+        wei_decimals,
+    }
+}
+
+fn spot(coin: &str, index: u32, base: SpotToken) -> AssetMeta {
+    let mut a = asset(coin, 10000 + index, base.sz_decimals, 1, &[]);
+    a.spot = Some(SpotPairMeta {
+        base,
+        quote: token("USDC", 0, 8, 8),
+    });
+    a
+}
+
+/// `metas()` with the HIP-3 fields of the live `meta__dex_xyz` capture on `xyz:XYZ100`, a
+/// builder-dex asset with a fee scale below 1, and two spot pairs of the `spotMeta` capture.
+fn assets() -> Vec<AssetMeta> {
+    let mut v = metas();
+    let xyz = v.iter_mut().find(|a| a.coin == XYZ).expect("xyz");
+    xyz.deployer_fee_scale = Some(dec!(1.0));
+    xyz.growth_mode = true;
+    let mut flx = asset(FLX, 120000, 3, 10, &[]);
+    flx.deployer_fee_scale = Some(dec!(0.5));
+    v.push(flx);
+    v.push(spot(HYPE, 107, token("HYPE", 150, 2, 8)));
+    v.push(spot(PURR, 0, token("PURR", 1, 0, 5)));
+    v
+}
+
+fn usdc() -> TokenRef {
+    TokenRef {
+        name: "USDC".into(),
+        index: 0,
+    }
+}
+
+fn perp(dex: &str) -> Pool {
+    Pool::Perp(dex.into())
+}
+
+fn harness() -> H {
+    let mut h = H::new();
+    h.ev(MarketEvent::Meta {
+        time_ms: 1000,
+        assets: assets(),
+    });
+    h.ev(book(
+        HYPE,
+        1000,
+        &[(dec!(71.8), dec!(100))],
+        &[(dec!(71.844), dec!(100)), (dec!(71.85), dec!(100))],
+    ));
+    h.ev(book(
+        PURR,
+        1000,
+        &[(dec!(0.00123), dec!(100000))],
+        &[(dec!(0.001235), dec!(100000))],
+    ));
+    h.ev(book(
+        XYZ,
+        1000,
+        &[(dec!(25366), dec!(10))],
+        &[(dec!(25375), dec!(10))],
+    ));
+    h.ev(ctx(XYZ, 1000, dec!(25370), dec!(25370)));
+    h.ev(book(
+        FLX,
+        1000,
+        &[(dec!(400.0), dec!(100))],
+        &[(dec!(400.1), dec!(100))],
+    ));
+    h.ev(ctx(FLX, 1000, dec!(400.05), dec!(400.05)));
+    h.open(A, dec!(10000));
+    h
+}
+
+fn transfer(h: &mut H, from: Pool, to: Pool, amount: Decimal) -> CommandOutcome {
+    h.cmd(
+        A,
+        Command::Transfer {
+            from,
+            to,
+            token: usdc(),
+            amount,
+        },
+    )
+    .0
+}
+
+fn balance(h: &H, token: &str) -> (Decimal, Decimal, Decimal) {
+    h.e.spot_balances(A)
+        .into_iter()
+        .find(|(n, _, _)| n == token)
+        .map(|(_, b, hold)| (b.total, hold, b.entry_ntl))
+        .unwrap_or_default()
+}
+
+fn one_fill(fx: &[Effect]) -> Fill {
+    let fills = fills_of(fx);
+    assert_eq!(fills.len(), 1, "{fills:?}");
+    fills.into_iter().next().expect("fill")
+}
+
+#[test]
+fn class_transfer_moves_usdc_between_perp_and_spot() {
+    let mut h = harness();
+    assert_eq!(
+        transfer(&mut h, perp(""), Pool::Spot, dec!(10000.01)),
+        CommandOutcome::Error(policy::ERR_INSUFFICIENT_TRANSFER.into())
+    );
+    assert_eq!(
+        transfer(&mut h, perp(""), Pool::Spot, dec!(1000)),
+        CommandOutcome::Default
+    );
+    assert_eq!(balance(&h, "USDC"), (dec!(1000), dec!(0), dec!(0)));
+    let s = h.e.clearinghouse_state(A);
+    assert_eq!(s.margin_summary.account_value, dec!(9000));
+    assert_eq!(s.withdrawable, dec!(9000));
+    assert_eq!(
+        transfer(&mut h, Pool::Spot, perp(""), dec!(1000.5)),
+        CommandOutcome::Error(policy::ERR_INSUFFICIENT_TRANSFER.into())
+    );
+    assert_eq!(
+        transfer(&mut h, Pool::Spot, perp(""), dec!(250)),
+        CommandOutcome::Default
+    );
+    assert_eq!(balance(&h, "USDC").0, dec!(750));
+    assert_eq!(
+        h.e.clearinghouse_state(A).margin_summary.account_value,
+        dec!(9250)
+    );
+}
+
+#[test]
+fn spot_buy_and_sell_pay_fees_in_the_token_received() {
+    let mut h = harness();
+    transfer(&mut h, perp(""), Pool::Spot, dec!(1000));
+
+    // Buy 10 HYPE as taker: 10 × 71.844 = 718.44 USDC; fee 10 × 0.0007 = 0.007 HYPE.
+    let (st, fx) = h.place(A, limit(HYPE, Side::Bid, dec!(72), dec!(10), Tif::Ioc));
+    assert!(matches!(st, PlaceStatus::Filled { total_sz, .. } if total_sz == dec!(10)));
+    let f = one_fill(&fx);
+    assert_eq!(
+        (f.px, f.sz, f.fee, f.fee_token.as_str(), f.dir.as_str()),
+        (dec!(71.844), dec!(10), dec!(0.007), "HYPE", "Buy")
+    );
+    assert_eq!(
+        (f.start_position, f.closed_pnl, f.crossed),
+        (dec!(0), dec!(0), true)
+    );
+    assert_eq!(f.builder_fee, None);
+    assert_eq!(balance(&h, "USDC"), (dec!(281.56), dec!(0), dec!(0)));
+    assert_eq!(balance(&h, "HYPE"), (dec!(9.993), dec!(0), dec!(718.44)));
+    // Spot never touches the perp clearinghouse.
+    let s = h.e.clearinghouse_state(A);
+    assert_eq!(s.margin_summary.account_value, dec!(9000));
+    assert!(s.asset_positions.is_empty());
+
+    // Sell 5 at the bid 71.8: 359 USDC; fee 359 × 0.0007 = 0.2513 USDC. The sold share of the
+    // entry is 718.44 × 5 / 9.993 = 359.47163014 (8 decimals), so closedPnl = -0.47163014.
+    let (_, fx) = h.place(A, limit(HYPE, Side::Ask, dec!(71), dec!(5), Tif::Ioc));
+    let f = one_fill(&fx);
+    assert_eq!(
+        (f.px, f.fee, f.fee_token.as_str(), f.dir.as_str()),
+        (dec!(71.8), dec!(0.2513), "USDC", "Sell")
+    );
+    assert_eq!(
+        (f.start_position, f.closed_pnl),
+        (dec!(9.993), dec!(-0.47163014))
+    );
+    assert_eq!(balance(&h, "USDC"), (dec!(640.3087), dec!(0), dec!(0)));
+    assert_eq!(
+        balance(&h, "HYPE"),
+        (dec!(4.993), dec!(0), dec!(358.96836986))
+    );
+    // Rows are listed by token index: USDC (0) before HYPE (150).
+    let names: Vec<String> =
+        h.e.spot_balances(A)
+            .into_iter()
+            .map(|(n, _, _)| n)
+            .collect();
+    assert_eq!(names, ["USDC", "HYPE"]);
+    // Spot volume counts toward the request and open-order allowances like perp volume.
+    assert_eq!(h.e.rate_limit(A).cum_vlm, dec!(1077.44));
+}
+
+#[test]
+fn spot_builder_fee_is_charged_on_sells_only() {
+    let mut h = harness();
+    transfer(&mut h, perp(""), Pool::Spot, dec!(1000));
+    let builder = Some(BuilderFee {
+        builder: B.into(),
+        fee: 1000, // 1%, the spot cap
+    });
+    let order = |side, px, sz| Command::Order {
+        orders: vec![limit(HYPE, side, px, sz, Tif::Ioc)],
+        grouping: Grouping::Na,
+        builder: builder.clone(),
+    };
+    let (_, fx) = h.cmd(A, order(Side::Bid, dec!(72), dec!(10)));
+    assert_eq!(one_fill(&fx).builder_fee, None);
+    // 5 × 71.8 = 359; 1% = 3.59 USDC on top of the 0.2513 fee.
+    let (_, fx) = h.cmd(A, order(Side::Ask, dec!(71), dec!(5)));
+    assert_eq!(one_fill(&fx).builder_fee, Some(dec!(3.59)));
+    assert_eq!(
+        balance(&h, "USDC").0,
+        dec!(281.56) + dec!(359) - dec!(0.2513) - dec!(3.59)
+    );
+    // Above 1% is refused.
+    let (o, _) = h.cmd(
+        A,
+        Command::Order {
+            orders: vec![limit(HYPE, Side::Ask, dec!(71), dec!(1), Tif::Ioc)],
+            grouping: Grouping::Na,
+            builder: Some(BuilderFee {
+                builder: B.into(),
+                fee: 1001,
+            }),
+        },
+    );
+    assert!(
+        matches!(&o, CommandOutcome::Order(s) if matches!(&s[0], PlaceStatus::Error { message, .. } if message == policy::ERR_BUILDER_FEE)),
+        "{o:?}"
+    );
+}
+
+#[test]
+fn spot_validation_uses_base_size_decimals_and_eight_price_decimals() {
+    let mut h = harness();
+    transfer(&mut h, perp(""), Pool::Spot, dec!(1000));
+    // HYPE szDecimals 2: 0.001 is off-lot.
+    assert_eq!(
+        h.err(A, limit(HYPE, Side::Bid, dec!(71), dec!(10.001), Tif::Gtc)),
+        policy::ERR_INVALID_SIZE
+    );
+    // Five significant figures still apply.
+    assert_eq!(
+        h.err(A, limit(HYPE, Side::Bid, dec!(71.8001), dec!(1), Tif::Gtc)),
+        "Price must be divisible by tick size."
+    );
+    // PURR szDecimals 0: spot allows 8 − 0 = 8 price decimals, so 0.0012345 (7 decimals) is a
+    // valid spot price where a perp would allow only 6. 10000 × 0.0012345 = 12.345 USDC. (The
+    // test book quotes PURR near 0.00123 to stay inside the price band.)
+    let oid = h.resting(
+        A,
+        limit(PURR, Side::Bid, dec!(0.0012345), dec!(10000), Tif::Gtc),
+    );
+    assert_eq!(h.status(A, oid), OrderStatus::Open);
+    assert_eq!(balance(&h, "USDC").1, dec!(12.345));
+    // 0.00123456 has six significant figures.
+    assert_eq!(
+        h.err(
+            A,
+            limit(PURR, Side::Bid, dec!(0.00123456), dec!(10000), Tif::Gtc)
+        ),
+        "Price must be divisible by tick size."
+    );
+    // The minimum is 10 of the quote token: 0.1 × 71.8 = 7.18.
+    let order = limit(HYPE, Side::Bid, dec!(71.8), dec!(0.1), Tif::Gtc);
+    assert_eq!(h.err(A, order), "Order must have minimum value of 10 USDC.");
+    let last = h.e.historical_orders(A, 1).pop().expect("row");
+    assert_eq!(last.status, OrderStatus::MinTradeNtlRejected);
+    // Spot has nothing to reduce.
+    let mut ro = limit(HYPE, Side::Ask, dec!(80), dec!(1), Tif::Gtc);
+    ro.reduce_only = true;
+    assert_eq!(h.err(A, ro), "Reduce only order would increase position.");
+}
+
+#[test]
+fn spot_orders_hold_balance_and_are_refused_beyond_it() {
+    let mut h = harness();
+    transfer(&mut h, perp(""), Pool::Spot, dec!(1000));
+    // 14 × 72 = 1008 USDC > 1000.
+    assert_eq!(
+        h.err(A, limit(HYPE, Side::Bid, dec!(72), dec!(14), Tif::Ioc)),
+        policy::ERR_INSUFFICIENT_SPOT_BALANCE
+    );
+    let last = h.e.historical_orders(A, 1).pop().expect("row");
+    assert_eq!(last.status, OrderStatus::InsufficientSpotBalanceRejected);
+    // A resting bid holds size × limit price of USDC: 10 × 70 = 700.
+    let bid = h.resting(A, limit(HYPE, Side::Bid, dec!(70), dec!(10), Tif::Gtc));
+    assert_eq!(balance(&h, "USDC"), (dec!(1000), dec!(700), dec!(0)));
+    // 300 left: 5 × 71.85 = 359.25 is too much, and so is a transfer of 300.01.
+    assert_eq!(
+        h.err(A, limit(HYPE, Side::Bid, dec!(71.85), dec!(5), Tif::Ioc)),
+        policy::ERR_INSUFFICIENT_SPOT_BALANCE
+    );
+    assert_eq!(
+        transfer(&mut h, Pool::Spot, perp(""), dec!(300.01)),
+        CommandOutcome::Error(policy::ERR_INSUFFICIENT_TRANSFER.into())
+    );
+    h.cmd(
+        A,
+        Command::Cancel {
+            cancels: vec![(HYPE.into(), bid)],
+        },
+    );
+    assert_eq!(balance(&h, "USDC").1, dec!(0));
+    // Buy 10 (9.993 after the fee), then a resting ask of 4 holds 4 HYPE: 5.993 are free.
+    h.place(A, limit(HYPE, Side::Bid, dec!(72), dec!(10), Tif::Ioc));
+    h.resting(A, limit(HYPE, Side::Ask, dec!(80), dec!(4), Tif::Gtc));
+    assert_eq!(balance(&h, "HYPE").1, dec!(4));
+    assert_eq!(
+        h.err(A, limit(HYPE, Side::Ask, dec!(80), dec!(6), Tif::Gtc)),
+        policy::ERR_INSUFFICIENT_SPOT_BALANCE
+    );
+    h.resting(A, limit(HYPE, Side::Ask, dec!(80), dec!(5.99), Tif::Gtc));
+    assert_eq!(balance(&h, "HYPE"), (dec!(9.993), dec!(9.99), dec!(718.44)));
+}
+
+#[test]
+fn spot_maker_fill_pays_the_maker_rate() {
+    let mut h = harness();
+    transfer(&mut h, perp(""), Pool::Spot, dec!(1000));
+    // Rest a bid at the touch, then trades at 71.8 eat the 100 ahead of it and 10 more.
+    let oid = h.resting(A, limit(HYPE, Side::Bid, dec!(71.8), dec!(10), Tif::Gtc));
+    let fx = h.ev(trade(HYPE, 2000, dec!(71.8), dec!(110), Side::Ask));
+    let f = one_fill(&fx);
+    assert!(!f.crossed);
+    // 10 × 0.0004 = 0.004 HYPE.
+    assert_eq!(
+        (f.sz, f.fee, f.fee_token.as_str()),
+        (dec!(10), dec!(0.004), "HYPE")
+    );
+    assert_eq!(h.status(A, oid), OrderStatus::Filled);
+    assert_eq!(balance(&h, "USDC"), (dec!(282), dec!(0), dec!(0)));
+    assert_eq!(balance(&h, "HYPE"), (dec!(9.996), dec!(0), dec!(718)));
+}
+
+#[test]
+fn a_builder_dex_has_its_own_collateral() {
+    let mut h = harness();
+    // Nothing on the xyz dex yet: the main balance does not margin it.
+    assert_eq!(
+        h.err(A, limit(XYZ, Side::Bid, dec!(25400), dec!(0.1), Tif::Ioc)),
+        "Insufficient margin to place order."
+    );
+    assert_eq!(
+        transfer(&mut h, perp(""), perp("xyz"), dec!(1000)),
+        CommandOutcome::Default
+    );
+    // 0.1 × 25375 = 2537.5; taker 0.00045 × 2 (deployerFeeScale 1.0) × 0.1 (growth mode)
+    // = 0.00009, fee 0.228375.
+    let (_, fx) = h.place(A, limit(XYZ, Side::Bid, dec!(25400), dec!(0.1), Tif::Ioc));
+    let f = one_fill(&fx);
+    assert_eq!(
+        (f.px, f.fee, f.fee_token.as_str(), f.dir.as_str()),
+        (dec!(25375), dec!(0.228375), "USDC", "Open Long")
+    );
+    let x = h.e.clearinghouse_state_in(A, "xyz");
+    assert_eq!(x.margin_summary.total_raw_usd, dec!(-1537.728375));
+    // Mark 25370: 2537.0 of notional, account value 999.271625.
+    assert_eq!(x.margin_summary.account_value, dec!(999.271625));
+    assert_eq!(x.asset_positions.len(), 1);
+    assert_eq!(x.asset_positions[0].coin, XYZ);
+    // Transfer requirement: max(2537 / 20, 2537 / 10) = 253.7.
+    assert_eq!(x.withdrawable, dec!(745.571625));
+    // The first dex shows only its own balance and no positions.
+    let main = h.e.clearinghouse_state(A);
+    assert_eq!(main.margin_summary.account_value, dec!(9000));
+    assert!(main.asset_positions.is_empty());
+    assert_eq!(main.withdrawable, dec!(9000));
+    // Sending back is limited by the transfer requirement.
+    assert_eq!(
+        transfer(&mut h, perp("xyz"), perp(""), dec!(745.58)),
+        CommandOutcome::Error(policy::ERR_INSUFFICIENT_TRANSFER.into())
+    );
+    assert_eq!(
+        transfer(&mut h, perp("xyz"), perp(""), dec!(745)),
+        CommandOutcome::Default
+    );
+    assert_eq!(
+        h.e.clearinghouse_state(A).margin_summary.account_value,
+        dec!(9745)
+    );
+}
+
+#[test]
+fn hip3_fee_scale_below_one_and_maker_rates() {
+    let mut h = harness();
+    transfer(&mut h, perp(""), perp("flx"), dec!(1000));
+    // flx:TSLA, deployerFeeScale 0.5, no growth mode: taker 0.00045 × 1.5 = 0.000675.
+    // 1 × 400.1 = 400.1 → 0.2700675, truncated to 0.270067.
+    let (_, fx) = h.place(A, limit(FLX, Side::Bid, dec!(401), dec!(1), Tif::Ioc));
+    assert_eq!(one_fill(&fx).fee, dec!(0.270067));
+    // xyz maker: 0.00015 × 2 × 0.1 = 0.00003. 0.1 × 25366 = 2536.6 → 0.076098.
+    transfer(&mut h, perp(""), perp("xyz"), dec!(1000));
+    h.resting(A, limit(XYZ, Side::Bid, dec!(25366), dec!(0.1), Tif::Gtc));
+    let fx = h.ev(trade(XYZ, 2000, dec!(25366), dec!(10.1), Side::Ask));
+    let f = one_fill(&fx);
+    assert!(!f.crossed);
+    assert_eq!(f.fee, dec!(0.076098));
+    // Each dex's balance pays its own fees.
+    assert_eq!(
+        h.e.clearinghouse_state_in(A, "flx")
+            .margin_summary
+            .total_raw_usd,
+        dec!(1000) - dec!(400.1) - dec!(0.270067)
+    );
+    assert_eq!(
+        h.e.clearinghouse_state_in(A, "xyz")
+            .margin_summary
+            .total_raw_usd,
+        dec!(1000) - dec!(2536.6) - dec!(0.076098)
+    );
+}
+
+#[test]
+fn hip3_fee_rate_formula() {
+    // trading-rules 7.4: `< 1` → × (1 + scale); `≥ 1` → × (2 × scale); rebates unscaled by the
+    // deployer, growth mode × 0.1 on everything.
+    assert_eq!(
+        policy::market_fee_rate(dec!(0.00045), None, false),
+        dec!(0.00045)
+    );
+    assert_eq!(
+        policy::market_fee_rate(dec!(0.00045), Some(dec!(1.0)), true),
+        dec!(0.00009)
+    );
+    assert_eq!(
+        policy::market_fee_rate(dec!(0.00045), Some(dec!(0.25)), false),
+        dec!(0.0005625)
+    );
+    assert_eq!(
+        policy::market_fee_rate(dec!(0.00045), Some(dec!(1.5)), false),
+        dec!(0.00135)
+    );
+    assert_eq!(
+        policy::market_fee_rate(dec!(-0.00002), Some(dec!(1.0)), true),
+        dec!(-0.000002)
+    );
+}

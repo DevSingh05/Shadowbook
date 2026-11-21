@@ -11,6 +11,11 @@ use crate::config::ServerConfig;
 use crate::market::Market;
 use crate::runtime::Runtime;
 
+/// Account named on engine commands that belong to no account (the open-interest cap list).
+pub const OI_CAP_ACCOUNT: &str = "0x0000000000000000000000000000000000000000";
+/// How often mainnet's `perpsAtOpenInterestCap` is mirrored (trading-rules 4.3).
+pub const OI_CAP_REFRESH: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Nonces kept per signer (`exchange.md` section 8).
 pub const NONCES_KEPT: usize = 100;
 /// Default lifetime of an agent approved without `valid_until`: the documented maximum.

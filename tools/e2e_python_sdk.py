@@ -8,8 +8,14 @@ userFills and orderUpdates over the SDK's websocket manager, places a stop loss 
 profit on the open position and a normalTpsl bracket, reads them back with frontend_open_orders,
 cancels them, market-closes, then opens and closes a small isolated-margin position.
 
+With --hip3-coin it also sends USDC to that builder dex, market-opens and closes there and checks
+the per-dex state and the HIP-3 fee; with --spot-coin it moves USDC to spot, buys and sells the
+pair and checks balances and fee tokens. --skip-main leaves out the --coin flow, for a replay
+that has only a HIP-3 recording.
+
 Usage:
     python tools/e2e_python_sdk.py --base-url http://127.0.0.1:3001 [--coin BTC] [--size 0.001]
+        [--hip3-coin xyz:XYZ100] [--spot-coin @107] [--skip-main]
 
 The private key is a throwaway paper key. It is read from --key or $SHADOWBOOK_E2E_KEY; when
 neither is given a fresh random key is generated for the run. No key is stored anywhere.
@@ -95,6 +101,11 @@ def main():
     parser.add_argument("--coin", default="BTC")
     parser.add_argument("--size", type=float, default=0.001)
     parser.add_argument("--leverage", type=int, default=5)
+    parser.add_argument("--hip3-coin", default="", help="also trade this builder-dex perp, e.g. xyz:XYZ100")
+    parser.add_argument("--hip3-size", type=float, default=0.001)
+    parser.add_argument("--spot-coin", default="", help="also buy and sell this spot pair, e.g. @107")
+    parser.add_argument("--spot-size", type=float, default=0.5)
+    parser.add_argument("--skip-main", action="store_true", help="skip the --coin perp flow")
     args = parser.parse_args()
 
     base_url = args.base_url.rstrip("/")
@@ -119,301 +130,409 @@ def main():
 
         return callback
 
-    info = run.step("construct Info (spotMeta, meta, websocket connect)", lambda: Info(base_url, skip_ws=False))
+    # A builder dex has to be named for the SDK to map its coins to asset ids.
+    perp_dexs = ["", args.hip3_coin.split(":")[0]] if args.hip3_coin else None
+    info = run.step(
+        "construct Info (spotMeta, meta, websocket connect)",
+        lambda: Info(base_url, skip_ws=False, perp_dexs=perp_dexs),
+    )
     if info is None:
         return finish(run, ws_messages)
-    exchange = run.step("construct Exchange", lambda: Exchange(wallet, base_url))
+    exchange = run.step("construct Exchange", lambda: Exchange(wallet, base_url, perp_dexs=perp_dexs))
     if exchange is None:
         return finish(run, ws_messages)
 
-    meta = run.step(
-        "info.meta",
-        info.meta,
-        lambda m: None if any(a["name"] == coin for a in m.get("universe", [])) else f"{coin} not in universe",
-    )
-    sz_decimals = next((a["szDecimals"] for a in (meta or {}).get("universe", []) if a["name"] == coin), 5)
+    if not args.skip_main:
+        meta = run.step(
+            "info.meta",
+            info.meta,
+            lambda m: None if any(a["name"] == coin for a in m.get("universe", [])) else f"{coin} not in universe",
+        )
+        sz_decimals = next((a["szDecimals"] for a in (meta or {}).get("universe", []) if a["name"] == coin), 5)
 
+        run.step(
+            "info.user_state (before)",
+            lambda: info.user_state(address),
+            lambda s: None if "marginSummary" in s and "assetPositions" in s else "missing keys",
+        )
+
+        run.step(
+            "ws subscribe userFills",
+            lambda: info.subscribe({"type": "userFills", "user": address}, on_ws("userFills")),
+        )
+        run.step(
+            "ws subscribe orderUpdates",
+            lambda: info.subscribe({"type": "orderUpdates", "user": address}, on_ws("orderUpdates")),
+        )
+
+        run.step("exchange.update_leverage", lambda: exchange.update_leverage(args.leverage, coin), expect_ok)
+
+        opened = run.step(
+            f"exchange.market_open {coin} buy {size}",
+            lambda: exchange.market_open(coin, True, size, None, 0.01),
+            expect_status("filled"),
+        )
+        st = statuses(opened) or [{}]
+        if isinstance(st[0], dict) and "filled" in st[0]:
+            print(f"       filled {st[0]['filled']['totalSz']} @ {st[0]['filled']['avgPx']}")
+
+        def funded_state(s):
+            value = float(s["marginSummary"]["accountValue"])
+            if value <= 0:
+                return f"account value {value}"
+            positions = [p["position"] for p in s["assetPositions"] if p["position"]["coin"] == coin]
+            if not positions or float(positions[0]["szi"]) <= 0:
+                return f"no long {coin} position: {s['assetPositions']!r}"
+            if positions[0]["leverage"]["value"] != args.leverage:
+                return f"leverage {positions[0]['leverage']!r}, expected {args.leverage}"
+            return None
+
+        run.step("info.user_state (after open)", lambda: info.user_state(address), funded_state)
+
+        mids = run.step(
+            "info.all_mids", info.all_mids, lambda m: None if coin in m else f"{coin} missing from allMids"
+        )
+        mid = float((mids or {}).get(coin, 0))
+        # 10% and 12% below the market, rounded to five significant figures (a valid perp price).
+        rest_px = float(f"{mid * 0.90:.5g}")
+        moved_px = float(f"{mid * 0.88:.5g}")
+        rest_sz = round(max(size, 12.0 / max(rest_px, 1e-9)), sz_decimals)
+
+        resting = run.step(
+            f"exchange.order resting GTC buy {rest_sz} @ {rest_px}",
+            lambda: exchange.order(coin, True, rest_sz, rest_px, {"limit": {"tif": "Gtc"}}),
+            expect_status("resting"),
+        )
+        st = statuses(resting) or [{}]
+        oid = st[0].get("resting", {}).get("oid") if isinstance(st[0], dict) else None
+
+        run.step(
+            "info.query_order_by_oid (resting)",
+            lambda: info.query_order_by_oid(address, oid),
+            lambda r: None if r.get("status") == "order" and r["order"]["status"] == "open" else f"got {r!r}",
+        )
+
+        modified = run.step(
+            f"exchange.modify_order -> {moved_px}",
+            lambda: exchange.modify_order(oid, coin, True, rest_sz, moved_px, {"limit": {"tif": "Gtc"}}),
+            expect_status("resting"),
+        )
+        st = statuses(modified) or [{}]
+        new_oid = st[0].get("resting", {}).get("oid") if isinstance(st[0], dict) else None
+
+        def has_modified_order(orders):
+            mine = [o for o in orders if o["oid"] == new_oid]
+            if not mine:
+                return f"oid {new_oid} not in open orders: {orders!r}"
+            if float(mine[0]["limitPx"]) != moved_px:
+                return f"limitPx {mine[0]['limitPx']} != {moved_px}"
+            return None
+
+        run.step("info.open_orders (modified order present)", lambda: info.open_orders(address), has_modified_order)
+        run.step(
+            "info.frontend_open_orders",
+            lambda: info.frontend_open_orders(address),
+            lambda o: None if any(x["oid"] == new_oid and x["orderType"] == "Limit" for x in o) else f"got {o!r}",
+        )
+
+        def canceled(response):
+            problem = expect_ok(response)
+            if problem:
+                return problem
+            return None if statuses(response) == ["success"] else f"statuses {statuses(response)!r}"
+
+        run.step("exchange.cancel", lambda: exchange.cancel(coin, new_oid), canceled)
+        run.step(
+            "info.open_orders (empty after cancel)",
+            lambda: info.open_orders(address),
+            lambda o: None if o == [] else f"still open: {o!r}",
+        )
+
+        def has_fill(fills):
+            if not fills:
+                return "no fills"
+            need = {"coin", "px", "sz", "side", "time", "dir", "closedPnl", "fee", "feeToken", "tid", "oid", "hash",
+                    "startPosition", "crossed"}
+            missing = need - set(fills[0])
+            if missing:
+                return f"fill row lacks {sorted(missing)}"
+            return None if fills[0]["coin"] == coin and fills[0]["dir"] == "Open Long" else f"got {fills[0]!r}"
+
+        run.step("info.user_fills", lambda: info.user_fills(address), has_fill)
+
+        # --- Trigger orders on the open position -------------------------------------------------
+        sl_px = float(f"{mid * 0.85:.5g}")
+        tp_px = float(f"{mid * 1.15:.5g}")
+
+        def trigger(px, tpsl):
+            return {"trigger": {"triggerPx": px, "isMarket": True, "tpsl": tpsl}}
+
+        def resting_oid(response):
+            st = statuses(response) or [{}]
+            return st[0].get("resting", {}).get("oid") if isinstance(st[0], dict) else None
+
+        sl = run.step(
+            f"exchange.order stop loss sell {size} trigger {sl_px}",
+            lambda: exchange.order(coin, False, size, sl_px, trigger(sl_px, "sl"), reduce_only=True),
+            expect_status("resting"),
+        )
+        tp = run.step(
+            f"exchange.order take profit sell {size} trigger {tp_px}",
+            lambda: exchange.order(coin, False, size, tp_px, trigger(tp_px, "tp"), reduce_only=True),
+            expect_status("resting"),
+        )
+        sl_oid, tp_oid = resting_oid(sl), resting_oid(tp)
+
+        bracket_px = float(f"{mid * 0.90:.5g}")
+        bracket_sz = round(max(size, 12.0 / max(bracket_px, 1e-9)), sz_decimals)
+        bracket_orders = [
+            {"coin": coin, "is_buy": True, "sz": bracket_sz, "limit_px": bracket_px,
+             "order_type": {"limit": {"tif": "Gtc"}}, "reduce_only": False},
+            {"coin": coin, "is_buy": False, "sz": bracket_sz, "limit_px": tp_px,
+             "order_type": trigger(tp_px, "tp"), "reduce_only": True},
+            {"coin": coin, "is_buy": False, "sz": bracket_sz, "limit_px": float(f"{mid * 0.80:.5g}"),
+             "order_type": trigger(float(f"{mid * 0.80:.5g}"), "sl"), "reduce_only": True},
+        ]
+
+        def all_resting(response):
+            problem = expect_ok(response)
+            if problem:
+                return problem
+            st = statuses(response)
+            ok = len(st) == 3 and all(isinstance(x, dict) and "resting" in x for x in st)
+            return None if ok else f"statuses {st!r}"
+
+        bracket = run.step(
+            "exchange.bulk_orders normalTpsl bracket (limit + TP + SL)",
+            lambda: exchange.bulk_orders(bracket_orders, grouping="normalTpsl"),
+            all_resting,
+        )
+        parent_oid = resting_oid(bracket)
+
+        def triggers_listed(orders):
+            by_oid = {o["oid"]: o for o in orders}
+            s, t, p = by_oid.get(sl_oid), by_oid.get(tp_oid), by_oid.get(parent_oid)
+            if not s or not t or not p:
+                return f"missing sl/tp/parent in {orders!r}"
+            if s["orderType"] != "Stop Market" or not s["isTrigger"] or s["tif"] is not None:
+                return f"stop row {s!r}"
+            if s["triggerCondition"] != f"Price below {sl_px:g}":
+                return f"stop condition {s['triggerCondition']!r}"
+            if t["orderType"] != "Take Profit Market" or float(t["triggerPx"]) != tp_px:
+                return f"take profit row {t!r}"
+            kids = p["children"]
+            if len(kids) != 2 or {k["orderType"] for k in kids} != {"Stop Market", "Take Profit Market"}:
+                return f"bracket children {kids!r}"
+            return None
+
+        run.step("info.frontend_open_orders (triggers and bracket)", lambda: info.frontend_open_orders(address),
+                 triggers_listed)
+
+        def all_success(response):
+            problem = expect_ok(response)
+            if problem:
+                return problem
+            st = statuses(response)
+            return None if st == ["success"] * 3 else f"statuses {st!r}"
+
+        run.step(
+            "exchange.bulk_cancel (stop, take profit, bracket parent)",
+            lambda: exchange.bulk_cancel([{"coin": coin, "oid": o} for o in (sl_oid, tp_oid, parent_oid)]),
+            all_success,
+        )
+        run.step(
+            "info.frontend_open_orders (empty after cancel)",
+            lambda: info.frontend_open_orders(address),
+            lambda o: None if o == [] else f"still open: {o!r}",
+        )
+
+        closed = run.step(
+            f"exchange.market_close {coin}", lambda: exchange.market_close(coin), expect_status("filled")
+        )
+        st = statuses(closed) or [{}]
+        if isinstance(st[0], dict) and "filled" in st[0]:
+            print(f"       filled {st[0]['filled']['totalSz']} @ {st[0]['filled']['avgPx']}")
+
+        run.step(
+            "info.user_state (flat after close)",
+            lambda: info.user_state(address),
+            lambda s: None if s["assetPositions"] == [] else f"positions left: {s['assetPositions']!r}",
+        )
+        run.step(
+            "info.user_fills (open and close)",
+            lambda: info.user_fills(address),
+            lambda f: None if len(f) >= 2 and f[0]["dir"] == "Close Long" else f"got {f!r}",
+        )
+
+        # --- Isolated margin -----------------------------------------------------------------------
+        run.step(
+            f"exchange.update_leverage {args.leverage}x isolated",
+            lambda: exchange.update_leverage(args.leverage, coin, is_cross=False),
+            expect_ok,
+        )
+        run.step(
+            f"exchange.market_open {coin} buy {size} (isolated)",
+            lambda: exchange.market_open(coin, True, size, None, 0.01),
+            expect_status("filled"),
+        )
+        run.step("exchange.update_isolated_margin +1", lambda: exchange.update_isolated_margin(1, coin), expect_ok)
+
+        def isolated_state(s):
+            positions = [p["position"] for p in s["assetPositions"] if p["position"]["coin"] == coin]
+            if not positions:
+                return f"no {coin} position"
+            lev = positions[0]["leverage"]
+            if lev.get("type") != "isolated" or lev.get("value") != args.leverage or "rawUsd" not in lev:
+                return f"leverage {lev!r}"
+            if float(s["crossMarginSummary"]["totalMarginUsed"]) != 0:
+                return f"cross margin used {s['crossMarginSummary']!r}"
+            return None
+
+        run.step("info.user_state (isolated leverage)", lambda: info.user_state(address), isolated_state)
+        run.step(
+            "exchange.update_leverage cross with an open isolated position (refused)",
+            lambda: exchange.update_leverage(args.leverage, coin, is_cross=True),
+            lambda r: None if r.get("status") == "err" else f"accepted: {r!r}",
+        )
+        run.step(
+            f"exchange.market_close {coin} (isolated)", lambda: exchange.market_close(coin), expect_status("filled")
+        )
+        run.step(
+            "info.user_state (flat after isolated close)",
+            lambda: info.user_state(address),
+            lambda s: None if s["assetPositions"] == [] else f"positions left: {s['assetPositions']!r}",
+        )
+
+        # The websocket frames arrive on the SDK's own thread; give the last ones a moment.
+        time.sleep(1.5)
+
+        def ws_fills_ok(_):
+            with ws_lock:
+                frames = list(ws_messages["userFills"])
+            if not frames:
+                return "no userFills frame at all"
+            if not frames[0]["data"].get("isSnapshot"):
+                return f"first frame is not the snapshot: {frames[0]!r}"
+            streamed = [f for f in frames[1:] if "isSnapshot" not in f["data"]]
+            fills = [x for f in streamed for x in f["data"]["fills"]]
+            if len(fills) < 2:
+                return f"expected the open and the close fill, got {len(fills)} in {len(frames)} frames"
+            return None
+
+        def ws_orders_ok(_):
+            with ws_lock:
+                frames = list(ws_messages["orderUpdates"])
+            seen = {u["status"] for f in frames for u in f["data"]}
+            missing = {"open", "filled", "canceled"} - seen
+            return f"statuses seen {sorted(seen)}, missing {sorted(missing)}" if missing else None
+
+        run.step("ws userFills: snapshot then streamed fills", lambda: None, ws_fills_ok)
+        run.step("ws orderUpdates: open, filled, canceled", lambda: None, ws_orders_ok)
+
+    if args.hip3_coin:
+        hip3_steps(run, info, exchange, address, args.hip3_coin, args.hip3_size)
+    if args.spot_coin:
+        spot_steps(run, info, exchange, address, args.spot_coin, args.spot_size)
+
+    run.step("disconnect websocket", info.disconnect_websocket)
+    return finish(run, ws_messages)
+
+
+def hip3_steps(run, info, exchange, address, coin, size):
+    """A builder-dex perp: collateral sent to its dex, a market open and close, the dex's state."""
+    dex = coin.split(":")[0]
     run.step(
-        "info.user_state (before)",
-        lambda: info.user_state(address),
-        lambda s: None if "marginSummary" in s and "assetPositions" in s else "missing keys",
+        f"exchange.order {coin} without collateral on {dex} (refused)",
+        lambda: exchange.market_open(coin, True, size, None, 0.05),
+        lambda r: None
+        if (statuses(r) or [{}])[0].get("error") == "Insufficient margin to place order."
+        else f"expected the margin refusal, got {r!r}",
     )
+    run.step(f"exchange.send_asset 100 USDC to the {dex} dex",
+             lambda: exchange.send_asset(address, "", dex, "USDC", 100.0), expect_ok)
 
-    run.step(
-        "ws subscribe userFills",
-        lambda: info.subscribe({"type": "userFills", "user": address}, on_ws("userFills")),
-    )
-    run.step(
-        "ws subscribe orderUpdates",
-        lambda: info.subscribe({"type": "orderUpdates", "user": address}, on_ws("orderUpdates")),
-    )
+    def dex_funded(s):
+        return None if float(s["marginSummary"]["accountValue"]) == 100.0 else f"got {s['marginSummary']!r}"
 
-    run.step("exchange.update_leverage", lambda: exchange.update_leverage(args.leverage, coin), expect_ok)
-
-    opened = run.step(
-        f"exchange.market_open {coin} buy {size}",
-        lambda: exchange.market_open(coin, True, size, None, 0.01),
-        expect_status("filled"),
-    )
+    run.step(f"info.user_state dex={dex} (funded)", lambda: info.user_state(address, dex), dex_funded)
+    opened = run.step(f"exchange.market_open {coin} buy {size}",
+                      lambda: exchange.market_open(coin, True, size, None, 0.05), expect_status("filled"))
     st = statuses(opened) or [{}]
     if isinstance(st[0], dict) and "filled" in st[0]:
         print(f"       filled {st[0]['filled']['totalSz']} @ {st[0]['filled']['avgPx']}")
 
-    def funded_state(s):
-        value = float(s["marginSummary"]["accountValue"])
-        if value <= 0:
-            return f"account value {value}"
-        positions = [p["position"] for p in s["assetPositions"] if p["position"]["coin"] == coin]
-        if not positions or float(positions[0]["szi"]) <= 0:
-            return f"no long {coin} position: {s['assetPositions']!r}"
-        if positions[0]["leverage"]["value"] != args.leverage:
-            return f"leverage {positions[0]['leverage']!r}, expected {args.leverage}"
+    def hip3_fill(fills):
+        rows = [f for f in fills if f["coin"] == coin]
+        if not rows:
+            return f"no {coin} fill"
+        f = rows[0]
+        # deployerFeeScale 1.0 and growth mode on xyz:XYZ100: 0.00045 x 2 x 0.1 = 0.00009.
+        expected = float(f["px"]) * float(f["sz"]) * 0.00009
+        if abs(float(f["fee"]) - expected) > 1e-6:
+            return f"fee {f['fee']}, expected {expected:.6f} for {f!r}"
         return None
 
-    run.step("info.user_state (after open)", lambda: info.user_state(address), funded_state)
+    run.step(f"info.user_fills ({coin} fee at the HIP-3 rate)", lambda: info.user_fills(address), hip3_fill)
 
-    mids = run.step(
-        "info.all_mids", info.all_mids, lambda m: None if coin in m else f"{coin} missing from allMids"
-    )
-    mid = float((mids or {}).get(coin, 0))
-    # 10% and 12% below the market, rounded to five significant figures (a valid perp price).
-    rest_px = float(f"{mid * 0.90:.5g}")
-    moved_px = float(f"{mid * 0.88:.5g}")
-    rest_sz = round(max(size, 12.0 / max(rest_px, 1e-9)), sz_decimals)
+    def dex_position(s):
+        coins = [p["position"]["coin"] for p in s["assetPositions"]]
+        return None if coins == [coin] else f"positions {coins!r}"
 
-    resting = run.step(
-        f"exchange.order resting GTC buy {rest_sz} @ {rest_px}",
-        lambda: exchange.order(coin, True, rest_sz, rest_px, {"limit": {"tif": "Gtc"}}),
-        expect_status("resting"),
-    )
-    st = statuses(resting) or [{}]
-    oid = st[0].get("resting", {}).get("oid") if isinstance(st[0], dict) else None
-
+    run.step(f"info.user_state dex={dex} (position)", lambda: info.user_state(address, dex), dex_position)
     run.step(
-        "info.query_order_by_oid (resting)",
-        lambda: info.query_order_by_oid(address, oid),
-        lambda r: None if r.get("status") == "order" and r["order"]["status"] == "open" else f"got {r!r}",
+        "info.user_state first dex (no HIP-3 position)",
+        lambda: info.user_state(address),
+        lambda s: None if all(p["position"]["coin"] != coin for p in s["assetPositions"]) else "leaked",
     )
+    run.step(f"exchange.market_close {coin}", lambda: exchange.market_close(coin, None, None, 0.05),
+             expect_status("filled"))
 
-    modified = run.step(
-        f"exchange.modify_order -> {moved_px}",
-        lambda: exchange.modify_order(oid, coin, True, rest_sz, moved_px, {"limit": {"tif": "Gtc"}}),
-        expect_status("resting"),
-    )
-    st = statuses(modified) or [{}]
-    new_oid = st[0].get("resting", {}).get("oid") if isinstance(st[0], dict) else None
 
-    def has_modified_order(orders):
-        mine = [o for o in orders if o["oid"] == new_oid]
-        if not mine:
-            return f"oid {new_oid} not in open orders: {orders!r}"
-        if float(mine[0]["limitPx"]) != moved_px:
-            return f"limitPx {mine[0]['limitPx']} != {moved_px}"
-        return None
+def spot_steps(run, info, exchange, address, coin, size):
+    """A spot pair: USDC moved to spot, a market buy and sell, balances and fills."""
+    run.step("exchange.usd_class_transfer 100 USDC perp -> spot",
+             lambda: exchange.usd_class_transfer(100.0, False), expect_ok)
 
-    run.step("info.open_orders (modified order present)", lambda: info.open_orders(address), has_modified_order)
-    run.step(
-        "info.frontend_open_orders",
-        lambda: info.frontend_open_orders(address),
-        lambda o: None if any(x["oid"] == new_oid and x["orderType"] == "Limit" for x in o) else f"got {o!r}",
-    )
+    def usdc_row(s):
+        rows = [b for b in s.get("balances", []) if b["coin"] == "USDC"]
+        return None if rows and float(rows[0]["total"]) == 100.0 else f"balances {s!r}"
 
-    def canceled(response):
-        problem = expect_ok(response)
-        if problem:
-            return problem
-        return None if statuses(response) == ["success"] else f"statuses {statuses(response)!r}"
-
-    run.step("exchange.cancel", lambda: exchange.cancel(coin, new_oid), canceled)
-    run.step(
-        "info.open_orders (empty after cancel)",
-        lambda: info.open_orders(address),
-        lambda o: None if o == [] else f"still open: {o!r}",
-    )
-
-    def has_fill(fills):
-        if not fills:
-            return "no fills"
-        need = {"coin", "px", "sz", "side", "time", "dir", "closedPnl", "fee", "feeToken", "tid", "oid", "hash",
-                "startPosition", "crossed"}
-        missing = need - set(fills[0])
-        if missing:
-            return f"fill row lacks {sorted(missing)}"
-        return None if fills[0]["coin"] == coin and fills[0]["dir"] == "Open Long" else f"got {fills[0]!r}"
-
-    run.step("info.user_fills", lambda: info.user_fills(address), has_fill)
-
-    # --- Trigger orders on the open position -------------------------------------------------
-    sl_px = float(f"{mid * 0.85:.5g}")
-    tp_px = float(f"{mid * 1.15:.5g}")
-
-    def trigger(px, tpsl):
-        return {"trigger": {"triggerPx": px, "isMarket": True, "tpsl": tpsl}}
-
-    def resting_oid(response):
-        st = statuses(response) or [{}]
-        return st[0].get("resting", {}).get("oid") if isinstance(st[0], dict) else None
-
-    sl = run.step(
-        f"exchange.order stop loss sell {size} trigger {sl_px}",
-        lambda: exchange.order(coin, False, size, sl_px, trigger(sl_px, "sl"), reduce_only=True),
-        expect_status("resting"),
-    )
-    tp = run.step(
-        f"exchange.order take profit sell {size} trigger {tp_px}",
-        lambda: exchange.order(coin, False, size, tp_px, trigger(tp_px, "tp"), reduce_only=True),
-        expect_status("resting"),
-    )
-    sl_oid, tp_oid = resting_oid(sl), resting_oid(tp)
-
-    bracket_px = float(f"{mid * 0.90:.5g}")
-    bracket_sz = round(max(size, 12.0 / max(bracket_px, 1e-9)), sz_decimals)
-    bracket_orders = [
-        {"coin": coin, "is_buy": True, "sz": bracket_sz, "limit_px": bracket_px,
-         "order_type": {"limit": {"tif": "Gtc"}}, "reduce_only": False},
-        {"coin": coin, "is_buy": False, "sz": bracket_sz, "limit_px": tp_px,
-         "order_type": trigger(tp_px, "tp"), "reduce_only": True},
-        {"coin": coin, "is_buy": False, "sz": bracket_sz, "limit_px": float(f"{mid * 0.80:.5g}"),
-         "order_type": trigger(float(f"{mid * 0.80:.5g}"), "sl"), "reduce_only": True},
-    ]
-
-    def all_resting(response):
-        problem = expect_ok(response)
-        if problem:
-            return problem
-        st = statuses(response)
-        ok = len(st) == 3 and all(isinstance(x, dict) and "resting" in x for x in st)
-        return None if ok else f"statuses {st!r}"
-
-    bracket = run.step(
-        "exchange.bulk_orders normalTpsl bracket (limit + TP + SL)",
-        lambda: exchange.bulk_orders(bracket_orders, grouping="normalTpsl"),
-        all_resting,
-    )
-    parent_oid = resting_oid(bracket)
-
-    def triggers_listed(orders):
-        by_oid = {o["oid"]: o for o in orders}
-        s, t, p = by_oid.get(sl_oid), by_oid.get(tp_oid), by_oid.get(parent_oid)
-        if not s or not t or not p:
-            return f"missing sl/tp/parent in {orders!r}"
-        if s["orderType"] != "Stop Market" or not s["isTrigger"] or s["tif"] is not None:
-            return f"stop row {s!r}"
-        if s["triggerCondition"] != f"Price below {sl_px:g}":
-            return f"stop condition {s['triggerCondition']!r}"
-        if t["orderType"] != "Take Profit Market" or float(t["triggerPx"]) != tp_px:
-            return f"take profit row {t!r}"
-        kids = p["children"]
-        if len(kids) != 2 or {k["orderType"] for k in kids} != {"Stop Market", "Take Profit Market"}:
-            return f"bracket children {kids!r}"
-        return None
-
-    run.step("info.frontend_open_orders (triggers and bracket)", lambda: info.frontend_open_orders(address),
-             triggers_listed)
-
-    def all_success(response):
-        problem = expect_ok(response)
-        if problem:
-            return problem
-        st = statuses(response)
-        return None if st == ["success"] * 3 else f"statuses {st!r}"
-
-    run.step(
-        "exchange.bulk_cancel (stop, take profit, bracket parent)",
-        lambda: exchange.bulk_cancel([{"coin": coin, "oid": o} for o in (sl_oid, tp_oid, parent_oid)]),
-        all_success,
-    )
-    run.step(
-        "info.frontend_open_orders (empty after cancel)",
-        lambda: info.frontend_open_orders(address),
-        lambda o: None if o == [] else f"still open: {o!r}",
-    )
-
-    closed = run.step(
-        f"exchange.market_close {coin}", lambda: exchange.market_close(coin), expect_status("filled")
-    )
-    st = statuses(closed) or [{}]
+    run.step("info.spot_user_state (100 USDC)", lambda: info.spot_user_state(address), usdc_row)
+    bought = run.step(f"exchange.market_open {coin} buy {size}",
+                      lambda: exchange.market_open(coin, True, size, None, 0.02), expect_status("filled"))
+    st = statuses(bought) or [{}]
     if isinstance(st[0], dict) and "filled" in st[0]:
         print(f"       filled {st[0]['filled']['totalSz']} @ {st[0]['filled']['avgPx']}")
 
-    run.step(
-        "info.user_state (flat after close)",
-        lambda: info.user_state(address),
-        lambda s: None if s["assetPositions"] == [] else f"positions left: {s['assetPositions']!r}",
-    )
-    run.step(
-        "info.user_fills (open and close)",
-        lambda: info.user_fills(address),
-        lambda f: None if len(f) >= 2 and f[0]["dir"] == "Close Long" else f"got {f!r}",
-    )
-
-    # --- Isolated margin -----------------------------------------------------------------------
-    run.step(
-        f"exchange.update_leverage {args.leverage}x isolated",
-        lambda: exchange.update_leverage(args.leverage, coin, is_cross=False),
-        expect_ok,
-    )
-    run.step(
-        f"exchange.market_open {coin} buy {size} (isolated)",
-        lambda: exchange.market_open(coin, True, size, None, 0.01),
-        expect_status("filled"),
-    )
-    run.step("exchange.update_isolated_margin +1", lambda: exchange.update_isolated_margin(1, coin), expect_ok)
-
-    def isolated_state(s):
-        positions = [p["position"] for p in s["assetPositions"] if p["position"]["coin"] == coin]
-        if not positions:
-            return f"no {coin} position"
-        lev = positions[0]["leverage"]
-        if lev.get("type") != "isolated" or lev.get("value") != args.leverage or "rawUsd" not in lev:
-            return f"leverage {lev!r}"
-        if float(s["crossMarginSummary"]["totalMarginUsed"]) != 0:
-            return f"cross margin used {s['crossMarginSummary']!r}"
+    def spot_fills(fills):
+        rows = [f for f in fills if f["coin"] == coin]
+        if not rows:
+            return f"no {coin} fill"
+        f = rows[0]
+        if f["dir"] != "Buy" or f["feeToken"] == "USDC":
+            return f"expected a Buy paying its fee in the base token: {f!r}"
+        expected = float(f["sz"]) * 0.0007
+        if abs(float(f["fee"]) - expected) > 1e-8:
+            return f"fee {f['fee']}, expected {expected:.8f}"
         return None
 
-    run.step("info.user_state (isolated leverage)", lambda: info.user_state(address), isolated_state)
-    run.step(
-        "exchange.update_leverage cross with an open isolated position (refused)",
-        lambda: exchange.update_leverage(args.leverage, coin, is_cross=True),
-        lambda r: None if r.get("status") == "err" else f"accepted: {r!r}",
-    )
-    run.step(
-        f"exchange.market_close {coin} (isolated)", lambda: exchange.market_close(coin), expect_status("filled")
-    )
-    run.step(
-        "info.user_state (flat after isolated close)",
-        lambda: info.user_state(address),
-        lambda s: None if s["assetPositions"] == [] else f"positions left: {s['assetPositions']!r}",
-    )
+    run.step(f"info.user_fills ({coin} buy, fee in the base token)", lambda: info.user_fills(address), spot_fills)
+    state = run.step("info.spot_user_state (base token bought)", lambda: info.spot_user_state(address),
+                     lambda s: None if len(s.get("balances", [])) >= 2 else f"balances {s!r}")
+    base = [b for b in (state or {}).get("balances", []) if b["coin"] != "USDC"]
+    held = float(base[0]["total"]) if base else 0.0
+    sz_decimals = info.asset_to_sz_decimals[info.coin_to_asset[info.name_to_coin[coin]]]
+    sell = float(int(held * 10**sz_decimals) / 10**sz_decimals)
+    run.step(f"exchange.market_open {coin} sell {sell}",
+             lambda: exchange.market_open(coin, False, sell, None, 0.02), expect_status("filled"))
 
-    # The websocket frames arrive on the SDK's own thread; give the last ones a moment.
-    time.sleep(1.5)
-
-    def ws_fills_ok(_):
-        with ws_lock:
-            frames = list(ws_messages["userFills"])
-        if not frames:
-            return "no userFills frame at all"
-        if not frames[0]["data"].get("isSnapshot"):
-            return f"first frame is not the snapshot: {frames[0]!r}"
-        streamed = [f for f in frames[1:] if "isSnapshot" not in f["data"]]
-        fills = [x for f in streamed for x in f["data"]["fills"]]
-        if len(fills) < 2:
-            return f"expected the open and the close fill, got {len(fills)} in {len(frames)} frames"
+    def sold(fills):
+        rows = [f for f in fills if f["coin"] == coin]
+        if not rows or rows[0]["dir"] != "Sell" or rows[0]["feeToken"] != "USDC":
+            return f"expected a Sell paying USDC: {rows[:1]!r}"
         return None
 
-    def ws_orders_ok(_):
-        with ws_lock:
-            frames = list(ws_messages["orderUpdates"])
-        seen = {u["status"] for f in frames for u in f["data"]}
-        missing = {"open", "filled", "canceled"} - seen
-        return f"statuses seen {sorted(seen)}, missing {sorted(missing)}" if missing else None
-
-    run.step("ws userFills: snapshot then streamed fills", lambda: None, ws_fills_ok)
-    run.step("ws orderUpdates: open, filled, canceled", lambda: None, ws_orders_ok)
-
-    run.step("disconnect websocket", info.disconnect_websocket)
-    return finish(run, ws_messages)
+    run.step(f"info.user_fills ({coin} sell, fee in USDC)", lambda: info.user_fills(address), sold)
 
 
 def finish(run, ws_messages):

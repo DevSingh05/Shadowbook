@@ -88,6 +88,247 @@ pub const ERR_SCHEDULE_TOO_SOON: &str =
 /// Amount in an admin command is negative or out of range. Wording is Shadowbook's own.
 pub const ERR_INVALID_AMOUNT: &str = "Invalid amount.";
 
+// ---------------------------------------------------------------------------------------------
+// Spot and builder-dex (HIP-3) markets (sections 3, 7.3, 7.4; `exchange.md` 11.9, 13.1)
+// ---------------------------------------------------------------------------------------------
+
+/// Largest builder fee on spot, in tenths of a basis point (section 7.3: 1%).
+pub const MAX_BUILDER_FEE_SPOT: u32 = 1000;
+/// Minimum spot order value, in units of the quote token (section 3).
+pub const MIN_SPOT_ORDER_NTL: Decimal = dec!(10);
+/// Spot order the balance cannot cover. `exchange.md` 13.1 prints it as
+/// `(Spot-only) Order has insufficient spot balance to trade`; the prefix is read as an
+/// annotation and the period-less form kept (punctuation UNVERIFIED).
+pub const ERR_INSUFFICIENT_SPOT_BALANCE: &str = "Order has insufficient spot balance to trade";
+/// A transfer (`usdClassTransfer`, `sendAsset`) larger than what the source can release. The
+/// string is not documented; wording is Shadowbook's own.
+pub const ERR_INSUFFICIENT_TRANSFER: &str = "Insufficient balance for transfer.";
+/// A reduce-only spot order. Spot has no position to reduce; what mainnet answers is
+/// undocumented, so it is refused as an order that would increase the position.
+pub const SPOT_REDUCE_ONLY_REJECTED: bool = true;
+/// Spot fees are truncated at 8 decimals (section 7.2), and never below the fee token's own
+/// precision (`weiDecimals`; PURR has 5, matching the `0.01259` PURR fee of the `userFills`
+/// fixture).
+pub const SPOT_FEE_DECIMALS: u32 = 8;
+/// What a spot sell realises: proceeds minus the sold share of the base token's `entryNtl`,
+/// gross of fees like perp `closedPnl`. The fixture's `@107` sell (`closedPnl -364.68983366`)
+/// fits this form but cannot confirm it without the account's entry notional.
+pub const SPOT_CLOSED_PNL_GROSS: bool = true;
+/// Open spot orders hold balance (`spotClearinghouseState.hold`): a sell holds its remaining
+/// size of the base token, a buy its remaining size times its limit price of the quote token.
+/// Untriggered trigger orders hold nothing until they fire (assumed).
+pub const SPOT_TRIGGER_HOLDS: bool = false;
+
+/// Fee multiplier of a builder-dex perp (section 7.4 `scaleIfHip3`): `1 + scale` below 1,
+/// `2 × scale` from 1 up.
+pub fn hip3_fee_scale(deployer_fee_scale: Decimal) -> Decimal {
+    if deployer_fee_scale < Decimal::ONE {
+        Decimal::ONE + deployer_fee_scale
+    } else {
+        deployer_fee_scale * Decimal::TWO
+    }
+}
+
+/// Base-tier spot taker rate (section 7.1 `spotCross`).
+pub const SPOT_TAKER_FEE_RATE: Decimal = dec!(0.0007);
+/// Base-tier spot maker rate (section 7.1 `spotAdd`).
+pub const SPOT_MAKER_FEE_RATE: Decimal = dec!(0.0004);
+
+/// The fee rate of a fill on a perp market given the account's rate: a builder-dex perp scales a
+/// fee (not a rebate) by [`hip3_fee_scale`], and growth mode scales fees and rebates by
+/// [`GROWTH_MODE_FEE_SCALE`] (section 7.4: `xyz:XYZ100` taker `0.00045 × 2 × 0.1 = 0.00009`).
+/// First-dex perps carry neither and keep `rate`.
+pub fn market_fee_rate(
+    rate: Decimal,
+    deployer_fee_scale: Option<Decimal>,
+    growth: bool,
+) -> Decimal {
+    let mut rate = rate;
+    if let Some(scale) = deployer_fee_scale
+        && rate > Decimal::ZERO
+    {
+        rate *= hip3_fee_scale(scale);
+    }
+    if growth {
+        rate *= GROWTH_MODE_FEE_SCALE;
+    }
+    rate
+}
+
+/// Fee multiplier of a builder-dex market in growth mode (section 7.4: fees, rebates and volume
+/// contribution × 0.1).
+pub const GROWTH_MODE_FEE_SCALE: Decimal = dec!(0.1);
+
+/// Spot fee truncation for a fee paid in a token with `wei_decimals` (see
+/// [`SPOT_FEE_DECIMALS`]).
+pub fn round_spot_fee(fee: Decimal, wei_decimals: u32) -> Decimal {
+    fee.round_dp_with_strategy(
+        SPOT_FEE_DECIMALS.min(wei_decimals),
+        RoundingStrategy::ToZero,
+    )
+}
+
+// ---------------------------------------------------------------------------------------------
+// Price band, maximum order value, open-interest caps (section 4)
+// ---------------------------------------------------------------------------------------------
+
+/// Largest distance of a limit price from the reference price, as a share of it (section 4.1:
+/// the 80% figure is ccxt only).
+pub const PRICE_BAND: Decimal = dec!(0.8);
+/// Whole-request pre-validation error for a price outside [`PRICE_BAND`] (section 4.1: ccxt
+/// string, UNVERIFIED against a primary source).
+pub const ERR_PRICE_BAND: &str =
+    "Order price cannot be more than 80% away from the reference price";
+
+/// Reference price of the band (section 4.1: "what reference price is (mark, oracle or mid) is
+/// UNVERIFIED ... the 80% rule against mark covers every realistic client"). Mark first, then the
+/// oracle, then the engine's own fallback (book mid, last trade). `None` skips the check.
+pub fn band_reference_px(mark: Option<Px>, oracle: Option<Px>, fallback: Option<Px>) -> Option<Px> {
+    mark.or(oracle).or(fallback)
+}
+
+/// True when `px` is more than [`PRICE_BAND`] away from `reference`. Exactly 80% passes.
+pub fn outside_price_band(px: Px, reference: Px) -> bool {
+    reference > Decimal::ZERO && (px - reference).abs() > reference * PRICE_BAND
+}
+
+/// The per-order oracle check (`Order price too far from oracle`, `oracleRejected`, section 4.1)
+/// is not applied: its threshold is not documented, and any threshold Shadowbook picked would
+/// reject orders mainnet accepts or the reverse.
+pub const ORACLE_CHECK: bool = false;
+
+/// `maxMarketOrderNtls` (section 4.2, live): `(minimum asset max leverage, cap in USD)`, highest
+/// first. An asset below the last row's leverage uses the last row.
+pub const MAX_MARKET_ORDER_NTLS: [(u32, Decimal); 4] = [
+    (25, dec!(30000000)),
+    (20, dec!(5000000)),
+    (10, dec!(2000000)),
+    (1, dec!(500000)),
+];
+/// Limit-order cap as a multiple of the market-order cap (section 4.2, docs).
+pub const LIMIT_ORDER_NTL_MULTIPLE: Decimal = dec!(10);
+
+/// Which orders the market-order cap applies to (section 4.2: "only `FrontendMarket`, or any
+/// marketable IOC" is UNVERIFIED). Shadowbook's reading: every IOC order and every market trigger;
+/// GTC, ALO and limit triggers get the limit cap.
+pub fn is_market_for_cap(ioc: bool, market_trigger: bool) -> bool {
+    ioc || market_trigger
+}
+
+/// Largest order value for an asset with this max leverage (section 4.2).
+pub fn max_order_value(asset_max_leverage: u32, market: bool) -> Usd {
+    let cap = MAX_MARKET_ORDER_NTLS
+        .iter()
+        .find(|(lev, _)| asset_max_leverage >= *lev)
+        .map_or(MAX_MARKET_ORDER_NTLS[3].1, |r| r.1);
+    if market {
+        cap
+    } else {
+        cap * LIMIT_ORDER_NTL_MULTIPLE
+    }
+}
+
+/// Price an order's value is measured at for the cap: its limit price (section 4.2 does not
+/// say; a market order's limit is its slippage bound, so this is the most it can cost).
+pub fn order_value_px(limit_px: Px) -> Px {
+    limit_px
+}
+
+/// Per-order error above the cap (section 4.2: string UNVERIFIED). Wording is Shadowbook's own.
+pub fn err_max_order_value(cap: Usd) -> String {
+    format!("Order value cannot exceed ${}.", cap.normalize())
+}
+
+/// Order that would grow or flip a position in a coin at its open-interest cap (section 4.3,
+/// docs error table).
+pub const ERR_OI_CAP_INCREASE: &str =
+    "Order would increase open interest while open interest is capped";
+/// Order priced more aggressively than the oracle in a coin at its cap (section 4.3, docs).
+pub const ERR_OI_CAP_AGGRESSIVE: &str =
+    "Order rejected due to price more aggressive than oracle while at open interest cap";
+
+/// Which orders the "more aggressive than oracle" rule of section 4.3 applies to. The docs list
+/// it without saying; Shadowbook applies it to the non-trigger orders the increase rule lets
+/// through (those that only reduce a position): a buy above the oracle or a sell below it is
+/// rejected. Trigger orders are exempt, so a position TP/SL can still be placed. Without an oracle
+/// price the rule is skipped.
+pub fn too_aggressive_vs_oracle(side: Side, limit_px: Px, oracle: Option<Px>) -> bool {
+    match (side, oracle) {
+        (_, None) => false,
+        (Side::Bid, Some(o)) => limit_px > o,
+        (Side::Ask, Some(o)) => limit_px < o,
+    }
+}
+
+/// When a coin joins the capped list, its resting orders that would grow or flip a position are
+/// canceled with `openInterestCapCanceled` (section 4.3 lists the status; when mainnet uses it is
+/// not documented).
+pub const CANCEL_RESTING_ON_OI_CAP: bool = true;
+
+// ---------------------------------------------------------------------------------------------
+// `modify` without `always_place` (`exchange.md` 11.5)
+// ---------------------------------------------------------------------------------------------
+
+/// Apply the documented rule for `always_place = false`: "the new order must be a non-trigger
+/// order, and must have TIF = ALO or a non-executable order with TIF = GTC. In the latter case,
+/// TIF of the new order is overridden to ALO." Shadowbook turns a GTC replacement into ALO, so an
+/// executable one is refused with the post-only error, and refuses IOC and trigger replacements
+/// with [`ERR_MODIFY_NEEDS_ALWAYS_PLACE`]. Not checked against a live modify.
+pub const MODIFY_PASSIVE_WITHOUT_ALWAYS_PLACE: bool = true;
+/// A modify without `always_place` whose replacement is a trigger or IOC order. Wording is
+/// Shadowbook's own (no capture).
+pub const ERR_MODIFY_NEEDS_ALWAYS_PLACE: &str =
+    "Modify without always_place requires a non-trigger order with TIF Alo or Gtc.";
+
+// ---------------------------------------------------------------------------------------------
+// Fee tiers and discounts (section 7.1, 7.2)
+// ---------------------------------------------------------------------------------------------
+
+/// VIP tiers 1-6: `(14-day weighted volume cutoff, perp taker, perp maker)` (section 7.1). A tier
+/// applies when the volume is strictly above its cutoff (the table's "> $5M").
+pub const VIP_TIERS: [(Decimal, Decimal, Decimal); 6] = [
+    (dec!(5000000), dec!(0.0004), dec!(0.00012)),
+    (dec!(25000000), dec!(0.00035), dec!(0.00008)),
+    (dec!(100000000), dec!(0.0003), dec!(0.00004)),
+    (dec!(500000000), dec!(0.00028), dec!(0)),
+    (dec!(2000000000), dec!(0.00026), dec!(0)),
+    (dec!(7000000000), dec!(0.00024), dec!(0)),
+];
+/// Days of volume that set the tier (section 7.1: rolling 14 days).
+pub const FEE_TIER_DAYS: u64 = 14;
+/// Staking discount tiers: `(HYPE staked, discount)` (section 7.1). Strictly above the amount, as
+/// the table's "> 10" reads.
+pub const STAKING_TIERS: [(Decimal, Decimal); 6] = [
+    (dec!(10), dec!(0.05)),
+    (dec!(100), dec!(0.1)),
+    (dec!(1000), dec!(0.15)),
+    (dec!(10000), dec!(0.2)),
+    (dec!(100000), dec!(0.3)),
+    (dec!(500000), dec!(0.4)),
+];
+/// Referral discount and the volume it lasts for (section 7.1).
+pub const REFERRAL_DISCOUNT: Decimal = dec!(0.04);
+/// See [`REFERRAL_DISCOUNT`].
+pub const REFERRAL_VLM_LIMIT: Decimal = dec!(25000000);
+
+/// The 14 days that set the tier for a fill on UTC day `today`: volume is "assessed at the end of
+/// each UTC day" (section 7.1), so the window is the 14 completed days before today.
+pub fn fee_tier_window(today: u64) -> std::ops::Range<u64> {
+    today.saturating_sub(FEE_TIER_DAYS)..today
+}
+
+/// Whether the referral discount still applies: while the account's cumulative volume before the
+/// fill is under [`REFERRAL_VLM_LIMIT`] (section 7.1 "first $25M of volume"; whether a fill that
+/// crosses the limit is discounted in part is not documented, the whole fill is).
+pub fn referral_active(referred: bool, cum_vlm: Usd) -> bool {
+    referred && cum_vlm < REFERRAL_VLM_LIMIT
+}
+
+/// Maker rebate tiers (section 7.1) are not modelled: they need the user's share of the
+/// **exchange's** 14-day maker volume, which a paper account cannot reach in any useful way. HIP-3
+/// fee scaling and spot rates (section 7.4) apply to markets Shadowbook does not trade.
+pub const MAKER_REBATE_TIERS: bool = false;
+
 /// Whole-request error for an address with no paper account (`exchange.md` 13.2, verbatim).
 pub fn err_must_deposit(user: &str) -> String {
     format!("Must deposit before performing actions. User: {user}")

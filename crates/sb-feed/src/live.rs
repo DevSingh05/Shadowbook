@@ -100,8 +100,12 @@ enum ProbeOutcome {
 
 enum Internal {
     Connected(Result<Box<Ws>, String>),
-    Probe { coin: String, outcome: ProbeOutcome },
-    Meta(Result<Vec<Meta>, String>),
+    Probe {
+        coin: String,
+        outcome: ProbeOutcome,
+    },
+    /// Every perp dex's `meta`, and `spotMeta` (`None` when only that request failed).
+    Meta(Result<(Vec<Meta>, Option<sb_types::info::SpotMeta>), String>),
 }
 
 /// The handle the server holds: subscribe and unsubscribe coins, read the cache and stats.
@@ -263,7 +267,20 @@ impl Feed {
 
 async fn meta_task(rest: RestClient, refresh: Duration, out: mpsc::UnboundedSender<Internal>) {
     loop {
-        let result = rest.all_perp_metas().await.map_err(|e| e.to_string());
+        let result = match rest.all_perp_metas().await {
+            Ok(metas) => {
+                // Spot pairs are tradable too; a failed `spotMeta` must not hide the perps.
+                let spot = match rest.spot_meta().await {
+                    Ok(s) => Some(s),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "spotMeta load failed; spot pairs are not tradable");
+                        None
+                    }
+                };
+                Ok((metas, spot))
+            }
+            Err(e) => Err(e.to_string()),
+        };
         let wait = if result.is_ok() {
             refresh
         } else {
@@ -815,8 +832,11 @@ impl Actor {
             }
             Internal::Meta(result) => {
                 match result {
-                    Ok(metas) => {
-                        let assets = assets_from_all_metas(&metas);
+                    Ok((metas, spot)) => {
+                        let mut assets = assets_from_all_metas(&metas);
+                        if let Some(spot) = &spot {
+                            assets.extend(crate::meta::assets_from_spot_meta(spot));
+                        }
                         self.core.cache().set_meta(metas, assets.clone());
                         self.meta = MetaState::Loaded;
                         if assets != self.last_assets {

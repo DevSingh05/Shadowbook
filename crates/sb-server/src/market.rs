@@ -190,7 +190,30 @@ impl Market {
 
     /// The perp asset called `coin`, if the loaded meta has it.
     pub fn perp(&self, coin: &str) -> Option<AssetMeta> {
+        self.asset(coin).filter(|a| !a.is_spot())
+    }
+
+    /// The perp or spot asset called `coin`, if the loaded metadata has it.
+    pub fn asset(&self, coin: &str) -> Option<AssetMeta> {
         self.cache.assets().iter().find(|a| a.coin == coin).cloned()
+    }
+
+    /// The collateral token index of a perp dex (`""` = the first dex): `meta.collateralToken`.
+    pub fn dex_collateral(&self, dex: &str) -> Option<u32> {
+        let metas = self.cache.metas();
+        if dex.is_empty() {
+            return metas.first().map(|m| m.collateral_token);
+        }
+        metas
+            .iter()
+            .skip(1)
+            .find(|m| {
+                m.universe
+                    .first()
+                    .and_then(|a| a.name.split_once(':'))
+                    .is_some_and(|(d, _)| d == dex)
+            })
+            .map(|m| m.collateral_token)
     }
 
     /// Names of the builder perp dexes (everything but the first dex), from the loaded meta.

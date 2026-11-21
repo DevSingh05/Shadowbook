@@ -68,11 +68,13 @@ pub struct MarginTier {
     pub max_leverage: u32,
 }
 
-/// Static description of a perp market, taken from Hyperliquid's `meta`.
+/// Static description of a market: a perp from Hyperliquid's `meta` (any dex) or a spot pair
+/// from `spotMeta`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssetMeta {
     pub coin: Coin,
-    /// The integer used in order actions (`a`). Perps: index in the universe.
+    /// The integer used in order actions (`a`). First-dex perps: index in the universe; builder
+    /// dex perps: `100000 + dex index × 10000 + index`; spot: `10000 + spotMeta.universe[i].index`.
     pub asset_id: u32,
     pub sz_decimals: u32,
     pub max_leverage: u32,
@@ -81,6 +83,55 @@ pub struct AssetMeta {
     /// Asset can only be traded with isolated margin.
     pub only_isolated: bool,
     pub is_delisted: bool,
+    /// The two tokens of a spot pair; `None` for perps. Spot `sz_decimals` is the base token's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spot: Option<SpotPairMeta>,
+    /// Builder-dex (HIP-3) perps: `deployerFeeScale` from the dex's `meta`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployer_fee_scale: Option<Decimal>,
+    /// Builder-dex (HIP-3) perps: `growthMode: "enabled"` (fees and rebates × 0.1).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub growth_mode: bool,
+}
+
+impl AssetMeta {
+    /// The builder dex of a HIP-3 perp (`"xyz"` for `xyz:XYZ100`); `None` for first-dex perps
+    /// and spot pairs.
+    pub fn dex(&self) -> Option<&str> {
+        dex_of(&self.coin)
+    }
+
+    /// True for a spot pair.
+    pub fn is_spot(&self) -> bool {
+        self.spot.is_some()
+    }
+}
+
+/// The builder dex named by a coin string (`"xyz"` for `xyz:XYZ100`), `None` otherwise.
+pub fn dex_of(coin: &str) -> Option<&str> {
+    coin.split_once(':').map(|(d, _)| d)
+}
+
+/// One token of a spot pair, from `spotMeta.tokens`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpotToken {
+    /// `tokens[].index`.
+    pub index: u32,
+    /// Token name (`USDC`, `HYPE`).
+    pub name: String,
+    /// Decimal places allowed in sizes.
+    pub sz_decimals: u32,
+    /// Decimal places the token is stored with.
+    pub wei_decimals: u32,
+}
+
+/// Base and quote token of a spot pair.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpotPairMeta {
+    /// The traded token.
+    pub base: SpotToken,
+    /// The token prices are quoted in.
+    pub quote: SpotToken,
 }
 
 /// Everything the engine learns about the outside market arrives as one of these.

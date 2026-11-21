@@ -845,6 +845,7 @@ fn modify_is_cancel_and_replace_with_a_new_oid() {
         Command::Modify(ModifyRequest {
             target: OrderRef::Oid(old),
             order: replacement.clone(),
+            always_place: false,
         }),
     );
     let CommandOutcome::Modify(s) = o else {
@@ -870,14 +871,17 @@ fn modify_is_cancel_and_replace_with_a_new_oid() {
                 ModifyRequest {
                     target: OrderRef::Cloid(cloid.clone()),
                     order: bad,
+                    always_place: false,
                 },
                 ModifyRequest {
                     target: OrderRef::Oid(old),
                     order: replacement.clone(),
+                    always_place: false,
                 },
                 ModifyRequest {
                     target: OrderRef::Cloid(cloid),
                     order: limit(BTC, Side::Bid, dec!(59112), dec!(0.02), Tif::Gtc),
+                    always_place: false,
                 },
             ],
         },

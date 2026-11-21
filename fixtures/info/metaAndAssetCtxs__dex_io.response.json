@@ -1,0 +1,58 @@
+[
+  {
+    "universe": [
+      {
+        "szDecimals": 3,
+        "name": "io:OAI",
+        "maxLeverage": 6,
+        "marginTableId": 6,
+        "growthMode": "enabled",
+        "lastFeeScaleChangeTime": "2026-09-02T13:30:38.854252862",
+        "deployerFeeScale": "1.0"
+      },
+      {
+        "szDecimals": 3,
+        "name": "io:ANTH",
+        "maxLeverage": 15,
+        "marginTableId": 15,
+        "growthMode": "enabled",
+        "lastFeeScaleChangeTime": "2026-08-19T14:12:26.461176669",
+        "deployerFeeScale": "1.0"
+      }
+    ],
+    "marginTables": [],
+    "collateralToken": 0
+  },
+  [
+    {
+      "funding": "0.0000121903",
+      "openInterest": "4165.262",
+      "prevDayPx": "1242.7",
+      "dayNtlVlm": "3478467.4190000035",
+      "premium": "0.0008618821",
+      "oraclePx": "1199.7",
+      "markPx": "1200.6",
+      "midPx": "1199.35",
+      "impactPxs": [
+        "1197.511",
+        "1203.957"
+      ],
+      "dayBaseVlm": "2813.728"
+    },
+    {
+      "funding": "0.0001041795",
+      "openInterest": "52241.006",
+      "prevDayPx": "1609.1",
+      "dayNtlVlm": "53315118.5219999924",
+      "premium": "0.0002505017",
+      "oraclePx": "1544.9",
+      "markPx": "1544.7",
+      "midPx": "1545.15",
+      "impactPxs": [
+        "1544.909",
+        "1545.665"
+      ],
+      "dayBaseVlm": "34473.838"
+    }
+  ]
+]

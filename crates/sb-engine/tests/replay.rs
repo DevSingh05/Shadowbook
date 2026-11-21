@@ -276,7 +276,16 @@ fn check_bounds(e: &Engine, coin: &str, oid: Oid, stats: &mut Stats) {
 }
 
 fn equity_identity(e: &Engine, account: &str) {
-    let s = e.clearinghouse_state(account);
+    // Every perp dex is its own clearinghouse; the identity holds over all of them together.
+    let mut dexes: Vec<String> = metas()
+        .iter()
+        .map(|m| coin_dex(&m.coin).to_string())
+        .collect();
+    dexes.dedup();
+    let states: Vec<ClearinghouseState> = dexes
+        .iter()
+        .map(|d| e.clearinghouse_state_in(account, d))
+        .collect();
     let fills = e.fills(account, usize::MAX);
     let realised: Decimal = fills
         .iter()
@@ -287,24 +296,31 @@ fn equity_identity(e: &Engine, account: &str) {
         .iter()
         .map(|f| f.usdc)
         .sum();
-    let unrealised: Decimal = s.asset_positions.iter().map(|p| p.unrealized_pnl).sum();
-    let diff = s.margin_summary.account_value - START - (realised + funding + unrealised);
+    let unrealised: Decimal = states
+        .iter()
+        .flat_map(|s| &s.asset_positions)
+        .map(|p| p.unrealized_pnl)
+        .sum();
+    let account_value: Decimal = states.iter().map(|s| s.margin_summary.account_value).sum();
+    let diff = account_value - START - (realised + funding + unrealised);
     assert!(
         diff.abs() < dec!(0.000000001),
         "{account}: equity off by {diff}"
     );
-    // Section 12 identities.
-    let ntl: Decimal = s.asset_positions.iter().map(|p| p.position_value).sum();
-    let signed: Decimal = s
-        .asset_positions
-        .iter()
-        .map(|p| p.szi.signum() * p.position_value)
-        .sum();
-    assert_eq!(s.margin_summary.total_ntl_pos, ntl);
-    assert_eq!(
-        s.margin_summary.account_value,
-        s.margin_summary.total_raw_usd + signed
-    );
+    // Section 12 identities, per dex.
+    for s in &states {
+        let ntl: Decimal = s.asset_positions.iter().map(|p| p.position_value).sum();
+        let signed: Decimal = s
+            .asset_positions
+            .iter()
+            .map(|p| p.szi.signum() * p.position_value)
+            .sum();
+        assert_eq!(s.margin_summary.total_ntl_pos, ntl);
+        assert_eq!(
+            s.margin_summary.account_value,
+            s.margin_summary.total_raw_usd + signed
+        );
+    }
 }
 
 fn replay(file: &str, coin: &str) -> (Stats, String) {
@@ -334,6 +350,23 @@ fn replay(file: &str, coin: &str) -> (Stats, String) {
                 balance: Some(START),
             },
         );
+        // A builder dex is its own clearinghouse: its collateral has to be sent there first.
+        if let Some(dex) = sb_core::dex_of(coin) {
+            exec(
+                &mut e,
+                &mut req,
+                a,
+                Command::Transfer {
+                    from: Pool::Perp(String::new()),
+                    to: Pool::Perp(dex.to_string()),
+                    token: TokenRef {
+                        name: "USDC".into(),
+                        index: 0,
+                    },
+                    amount: START,
+                },
+            );
+        }
     }
 
     let mut tracked: BTreeMap<Oid, Tracked> = BTreeMap::new();

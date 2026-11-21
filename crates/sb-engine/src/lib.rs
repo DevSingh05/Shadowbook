@@ -29,9 +29,15 @@
 //! `docs/spec/market-data-measurements.md` section 8 ([`queue`]); trigger (TP/SL) orders fired on
 //! the mirrored mark price, with the `normalTpsl` and `positionTpsl` groupings; the liquidation
 //! process ([`liquidation`]); hourly funding mirrored from mainnet; scheduled cancels; agent
-//! wallets.
+//! wallets. The 80% price band, maximum order values, open-interest caps and `always_place` on
+//! modify; perp fee tiers by 14-day volume with staking and referral discounts ([`limits`]).
+//! Maker rebate tiers are not modelled (they depend on the exchange's maker volume).
 //!
-//! Not modelled yet: TWAP, trailing stops, spot, and rate-limit enforcement. ADL closes paper
+//! Spot pairs trade against token balances (fees in the token received, `Buy` / `Sell` fills);
+//! every builder (HIP-3) perp dex is its own clearinghouse with its own collateral balance, and
+//! its fees carry the deployer fee scale and growth-mode discount.
+//!
+//! Not modelled yet: TWAP, trailing stops, and rate-limit enforcement. ADL closes paper
 //! counterparties only (the liquidator vault is not a paper account).
 //!
 //! Behaviour the spec marks UNVERIFIED is collected in [`policy`].
@@ -39,6 +45,7 @@
 #![warn(missing_docs)]
 
 pub mod engine;
+pub mod limits;
 pub mod liquidation;
 pub mod market;
 pub mod policy;
@@ -46,7 +53,10 @@ pub mod queue;
 pub mod rules;
 pub mod types;
 
-pub use engine::{Account, Engine, EngineConfig, Position, Retention, calibrated_queue_params};
+pub use engine::{
+    Account, Engine, EngineConfig, Position, Retention, SpotBalance, calibrated_queue_params,
+    coin_dex,
+};
 pub use market::Market;
 pub use policy::OversizedReduceOnly;
 pub use queue::{QueueParams, QueueSource, QueueState};

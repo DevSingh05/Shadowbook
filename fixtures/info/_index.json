@@ -718,5 +718,86 @@
     "trimmed": false,
     "originalBodyBytes": 77,
     "note": "agent (API wallet) address; data.user is the master, lowercased"
+  },
+  {
+    "fixture": "metaAndAssetCtxs__dex_flx",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795256581000,
+    "trimmed": true,
+    "originalBodyBytes": 7345,
+    "note": "issue #42: universe and ctxs trimmed from 16 to positions [0, 1], the same assets allPerpMetas keeps for this dex; marginTables trimmed to the ones kept assets reference"
+  },
+  {
+    "fixture": "metaAndAssetCtxs__dex_vntl",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795256581000,
+    "trimmed": true,
+    "originalBodyBytes": 6277,
+    "note": "issue #42: universe and ctxs trimmed from 15 to positions [0, 1], the same assets allPerpMetas keeps for this dex; marginTables trimmed to the ones kept assets reference"
+  },
+  {
+    "fixture": "metaAndAssetCtxs__dex_hyna",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795256581000,
+    "trimmed": true,
+    "originalBodyBytes": 9178,
+    "note": "issue #42: universe and ctxs trimmed from 25 to positions [0, 1], the same assets allPerpMetas keeps for this dex; marginTables trimmed to the ones kept assets reference"
+  },
+  {
+    "fixture": "metaAndAssetCtxs__dex_km",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795256581000,
+    "trimmed": true,
+    "originalBodyBytes": 9661,
+    "note": "issue #42: universe and ctxs trimmed from 23 to positions [0, 1], the same assets allPerpMetas keeps for this dex; marginTables trimmed to the ones kept assets reference"
+  },
+  {
+    "fixture": "metaAndAssetCtxs__dex_abcd",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795256581000,
+    "trimmed": false,
+    "originalBodyBytes": 537,
+    "note": "issue #42: universe and ctxs trimmed from 1 to positions [0], the same assets allPerpMetas keeps for this dex; marginTables trimmed to the ones kept assets reference"
+  },
+  {
+    "fixture": "metaAndAssetCtxs__dex_cash",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795256581000,
+    "trimmed": true,
+    "originalBodyBytes": 6563,
+    "note": "issue #42: universe and ctxs trimmed from 17 to positions [0, 1], the same assets allPerpMetas keeps for this dex; marginTables trimmed to the ones kept assets reference"
+  },
+  {
+    "fixture": "metaAndAssetCtxs__dex_para",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795256581000,
+    "trimmed": true,
+    "originalBodyBytes": 17376,
+    "note": "issue #42: universe and ctxs trimmed from 40 to positions [0, 1], the same assets allPerpMetas keeps for this dex; marginTables trimmed to the ones kept assets reference"
+  },
+  {
+    "fixture": "metaAndAssetCtxs__dex_mkts",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795256581000,
+    "trimmed": true,
+    "originalBodyBytes": 9724,
+    "note": "issue #42: universe and ctxs trimmed from 24 to positions [0, 1], the same assets allPerpMetas keeps for this dex; marginTables trimmed to the ones kept assets reference"
+  },
+  {
+    "fixture": "metaAndAssetCtxs__dex_io",
+    "status": 200,
+    "contentType": "application/json",
+    "capturedAtMs": 1795256581000,
+    "trimmed": true,
+    "originalBodyBytes": 10538,
+    "note": "issue #42: universe and ctxs trimmed from 25 to positions [0, 1], the same assets allPerpMetas keeps for this dex; marginTables trimmed to the ones kept assets reference"
   }
 ]

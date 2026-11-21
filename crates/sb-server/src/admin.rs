@@ -46,6 +46,8 @@ pub fn router(state: Shared) -> Router<Shared> {
         .route("/config", get(config))
         .route("/accounts", get(accounts).post(create_account))
         .route("/accounts/{address}/fund", post(fund))
+        .route("/accounts/{address}/fees", post(fee_discounts))
+        .route("/oi-cap", post(oi_cap))
         .route("/accounts/{address}/reset", post(reset))
         .route("/agents", post(register_agent))
         .route("/agents/{agent}", delete(remove_agent))
@@ -278,6 +280,68 @@ async fn fund(
         Ok(row) => Json(row).into_response(),
         Err(r) => *r,
     }
+}
+
+/// `POST /shadowbook/accounts/{address}/fees {"hypeStaked": "1500", "referred": true}`: the
+/// account's staking and referral fee discounts (trading-rules 7.1). A missing field is left as
+/// it was.
+async fn fee_discounts(
+    State(state): State<Shared>,
+    Path(addr): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let addr = match address(&addr) {
+        Ok(a) => a,
+        Err(r) => return *r,
+    };
+    let hype_staked = match body.get("hypeStaked") {
+        None | Some(Value::Null) => None,
+        Some(v) => match decimal(v) {
+            Some(d) if !d.is_sign_negative() => Some(d),
+            _ => return bad("\"hypeStaked\" must be a non-negative decimal"),
+        },
+    };
+    let referred = match body.get("referred") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => return bad("\"referred\" must be a boolean"),
+    };
+    let command = Command::SetFeeDiscounts {
+        hype_staked,
+        referred,
+    };
+    if let Err(r) = run(&state, &addr, command).await {
+        return *r;
+    }
+    match account_row(&state, addr).await {
+        Ok(row) => Json(row).into_response(),
+        Err(r) => *r,
+    }
+}
+
+/// `POST /shadowbook/oi-cap {"coins": ["CANTO"]}`: replace the list of coins at their
+/// open-interest cap (trading-rules 4.3). The server also mirrors mainnet's
+/// `perpsAtOpenInterestCap` on its own; this overrides it until the next refresh.
+async fn oi_cap(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
+    let Some(coins) = body.get("coins").and_then(Value::as_array).and_then(|a| {
+        a.iter()
+            .map(|c| c.as_str().map(str::to_string))
+            .collect::<Option<Vec<_>>>()
+    }) else {
+        return bad("\"coins\" must be an array of coin names");
+    };
+    if let Err(r) = run(
+        &state,
+        crate::state::OI_CAP_ACCOUNT,
+        Command::SetOpenInterestCapped {
+            coins: coins.clone(),
+        },
+    )
+    .await
+    {
+        return *r;
+    }
+    Json(json!({ "coins": coins })).into_response()
 }
 
 async fn reset(

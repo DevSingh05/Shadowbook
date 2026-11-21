@@ -37,6 +37,11 @@ for arg in "$@"; do
     prev=$arg
 done
 if [ -n "$root" ]; then
+    # cargo resolves a relative --root against the current directory; print it absolute.
+    case "$root" in
+        /*) ;;
+        *) root="$(pwd)/$root" ;;
+    esac
     bindir="$root/bin"
 else
     bindir="${CARGO_HOME:-$HOME/.cargo}/bin"

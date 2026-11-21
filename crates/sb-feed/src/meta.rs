@@ -1,7 +1,10 @@
 //! Turning Hyperliquid's `meta` into [`sb_core::AssetMeta`].
 
-use sb_core::{AssetMeta, MarginTier};
-use sb_types::info::Meta;
+use sb_core::{AssetMeta, MarginTier, SpotPairMeta, SpotToken};
+use sb_types::info::{Meta, SpotMeta};
+
+/// Asset id offset of spot pairs: a pair's id is `10000 + spotMeta.universe[i].index`.
+pub const SPOT_ASSET_OFFSET: u32 = 10_000;
 
 /// Margin table ids below this are implicit: a single tier at `marginTableId` times leverage,
 /// with no entry in `marginTables` (docs/spec/info.md 4.1).
@@ -68,6 +71,45 @@ pub fn assets_from_meta(meta: &Meta, dex_index: usize) -> Vec<AssetMeta> {
             margin_tiers: margin_tiers(meta, a.margin_table_id, a.max_leverage),
             only_isolated: a.only_isolated,
             is_delisted: a.is_delisted,
+            spot: None,
+            deployer_fee_scale: a.deployer_fee_scale.map(|n| n.get()),
+            growth_mode: a.growth_mode.as_deref() == Some("enabled"),
+        })
+        .collect()
+}
+
+/// The spot pairs of `spotMeta` as tradable assets: coin `PURR/USDC` or `@{index}` (the pair's
+/// `name`), asset id `10000 + index`, `szDecimals` of the base token (`info.md` 3.1, 3.2). A
+/// pair naming a token missing from `tokens` is skipped. Spot has no leverage: `max_leverage`
+/// is 1 and there are no margin tiers.
+pub fn assets_from_spot_meta(meta: &SpotMeta) -> Vec<AssetMeta> {
+    let token = |i: u32| {
+        meta.tokens
+            .iter()
+            .find(|t| t.index == i)
+            .map(|t| SpotToken {
+                index: t.index,
+                name: t.name.clone(),
+                sz_decimals: t.sz_decimals,
+                wei_decimals: t.wei_decimals,
+            })
+    };
+    meta.universe
+        .iter()
+        .filter_map(|p| {
+            let (base, quote) = (token(p.tokens[0])?, token(p.tokens[1])?);
+            Some(AssetMeta {
+                coin: p.name.clone(),
+                asset_id: SPOT_ASSET_OFFSET.saturating_add(p.index),
+                sz_decimals: base.sz_decimals,
+                max_leverage: 1,
+                margin_tiers: Vec::new(),
+                only_isolated: false,
+                is_delisted: false,
+                spot: Some(SpotPairMeta { base, quote }),
+                deployer_fee_scale: None,
+                growth_mode: false,
+            })
         })
         .collect()
 }

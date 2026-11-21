@@ -66,13 +66,15 @@ Then watch the session:
 shadowbook scope latest        # or: shadowbook scope --live
 ```
 
+Run it from the directory you started `serve` in: live runs record to `./data/recordings` there. Scope opens at the start of the session; space plays, shift+→ jumps to the next fill, `q` quits.
+
 A new address gets a paper account with 10000 USDC the first time it signs or reads its balance. No network? `shadowbook serve --replay fixtures/ws/BTC.all.jsonl --record data/recordings` runs against a bundled recording. Step-by-step guides per client are in [docs/quickstart/](docs/quickstart/).
 
 ## Works with
 
 | Client | Change needed | Server flag | Guide | Tested |
 |---|---|---|---|---|
-| [Python SDK](https://github.com/hyperliquid-dex/hyperliquid-python-sdk) | Base URL `constants.LOCAL_API_URL` | none | [quickstart](docs/quickstart/python-sdk.md) | 0.24.0, `tools/e2e_python_sdk.py` 37/37 steps (orders, modify, triggers, TP/SL, isolated margin, websocket) |
+| [Python SDK](https://github.com/hyperliquid-dex/hyperliquid-python-sdk) | Base URL `constants.LOCAL_API_URL` | none | [quickstart](docs/quickstart/python-sdk.md) | 0.24.0, `tools/e2e_python_sdk.py` 37/37 steps (orders, modify, triggers, TP/SL, isolated margin, websocket); 52/52 with `--hip3-coin xyz:XYZ100 --spot-coin @107` against the live feed |
 | [ccxt](https://github.com/ccxt/ccxt) (Python) | Set `urls.api.public`, `urls.api.private` and, for ccxt.pro, `urls.api.ws`; no sandbox mode | `--default-source mainnet` | [quickstart](docs/quickstart/ccxt.md), [compat](docs/compat/ccxt.md) | 4.5.93, 34/34 REST and websocket steps |
 | [Hummingbot](https://github.com/hummingbot/hummingbot) | 4-line patch so the connector reads `HYPERLIQUID_PERPETUAL_BASE_URL` / `_WS_URL` (or set the two constants in code) | `--default-source mainnet` | [quickstart](docs/quickstart/hummingbot.md), [compat](docs/compat/hummingbot.md) | `3351ada`, connector 12/12 steps; CLI not tested |
 | [nofx](https://github.com/NoFxAiOS/nofx) | 3-line patch to read `NOFX_HYPERLIQUID_API_URL`, plus two nofx database flags | none | [quickstart](docs/quickstart/nofx.md), [compat](docs/compat/nofx.md) | `65e9037b`, about 2 h, TP, SL and manual close |
@@ -145,9 +147,9 @@ The admin API under `/shadowbook/` (health, accounts, funding, agents, mark over
 Every run is logged: what the market did, what the bot asked for, what filled. The engine is deterministic, so a recording replays to exactly the same state.
 
 ```sh
-cargo run -p shadowbook -- serve --record rec/      # live runs record to ./data/recordings by default
-cargo run -p shadowbook -- sessions --dir rec/
-cargo run -p shadowbook -- replay latest --dir rec/ # re-runs the log; exits 1 at the first divergence
+shadowbook serve --record rec/       # live runs record to ./data/recordings by default
+shadowbook sessions --dir rec/
+shadowbook replay latest --dir rec/  # re-runs the log; exits 1 at the first divergence
 ```
 
 Bots can pin their reasoning to the tape. A note with a `cloid` is linked to the order carrying it (at once if that order is already placed); without one, to the next order request the address sends after the note:
@@ -170,9 +172,9 @@ requests.post(f"{base_url}/shadowbook/annotate", json={
 `shadowbook scope` scrubs through a session like race telemetry: the equity trace with fills marked on it, positions, open orders, fills with where their liquidity came from, the mirrored book at the cursor, and the agent's notes up to it. The timeline along the bottom marks decisions, fills and liquidations like laps over the density of the tape.
 
 ```sh
-cargo run -p shadowbook -- scope fixtures/sessions/demo   # the demo session in this repository
-cargo run -p shadowbook -- scope latest --dir rec/
-cargo run -p shadowbook -- scope --live                   # follow what a local server is recording
+shadowbook scope fixtures/sessions/demo   # the demo session in this repository
+shadowbook scope latest --dir rec/
+shadowbook scope --live                   # follow what a local server is recording
 ```
 
 ```text

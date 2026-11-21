@@ -688,8 +688,9 @@ async fn exchange_rejections_and_paper_mode_answers() {
 
     // Paper mode and unsupported actions answer with a displayable error.
     let n = nonce();
-    let transfer = json!({"type": "usdClassTransfer", "hyperliquidChain": "Testnet",
-        "signatureChainId": "0x66eee", "amount": "10", "toPerp": true, "nonce": n});
+    let transfer = json!({"type": "usdSend", "hyperliquidChain": "Testnet",
+        "signatureChainId": "0x66eee", "destination": "0x0000000000000000000000000000000000000001",
+        "amount": "10", "time": n});
     let r = t.exchange(&w.user_signed(transfer, n)).await;
     assert_eq!(r["status"], "err");
     assert!(

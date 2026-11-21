@@ -68,8 +68,26 @@ pub fn clearinghouse_state(s: &eng::ClearinghouseState) -> wire::ClearinghouseSt
     }
 }
 
-/// The all-zero `clearinghouseState` of an address with nothing (also used for builder dexes,
-/// where paper accounts hold no separate margin).
+/// `spotClearinghouseState` (`info.md` 5.2) and the `spotState` channel body: every token the
+/// account held, by token index, with what open orders hold.
+pub fn spot_clearinghouse_state(e: &eng::Engine, user: &str) -> wire::SpotClearinghouseState {
+    wire::SpotClearinghouseState {
+        balances: e
+            .spot_balances(user)
+            .into_iter()
+            .map(|(coin, b, hold)| wire::SpotBalance {
+                coin,
+                token: b.token,
+                total: num(b.total),
+                hold: num(hold),
+                entry_ntl: num(b.entry_ntl),
+            })
+            .collect(),
+        token_to_available_after_maintenance: None,
+    }
+}
+
+/// The all-zero `clearinghouseState` of an address with nothing.
 pub fn empty_clearinghouse_state(time: u64) -> wire::ClearinghouseState {
     let zero = || wire::MarginSummary {
         account_value: Num(Decimal::ZERO),
@@ -180,6 +198,10 @@ pub fn order_update(o: &eng::Order) -> wire::OrderWithStatus<wire::BasicOrder> {
 
 /// A fill row.
 pub fn fill(f: &eng::Fill) -> wire::Fill {
+    // Spot amounts carry up to 8 decimals on the wire (`"fee":"2.15733048"`, `"closedPnl":
+    // "-364.68983366"` in the `userFills` fixture); perp USDC amounts 6.
+    let spot = f.coin.starts_with('@') || f.coin.contains('/');
+    let usd = |d: Decimal| if spot { num(d) } else { usd(d) };
     wire::Fill {
         coin: f.coin.clone(),
         px: num(f.px),

@@ -51,7 +51,7 @@ Present only when running against a recording instead of mainnet. `recording` is
 | `speed` | float | `1.0` | `--replay-speed` | Playback rate of a recorded-pace replay (2.0 = twice as fast) |
 | `info_fixtures` | path | the `info` directory next to the recording's directory (`fixtures/ws/x.jsonl` uses `fixtures/info`) | `--replay-info` | Captured `/info` responses that stand in for upstream during a replay |
 
-In a replay, an `/info` request with no captured response fails with HTTP 500. The fixtures in this repository cover the official Python SDK; ccxt's default `load_markets` asks for HIP-3 dexes that are not captured (see [quickstart/ccxt.md](quickstart/ccxt.md)).
+In a replay, an `/info` request with no captured response fails with HTTP 500. The fixtures in this repository cover the official Python SDK and ccxt's default `load_markets`, including `metaAndAssetCtxs` for every builder dex (trimmed captures, issue #42). An unknown dex answers as on mainnet.
 
 ### Example
 

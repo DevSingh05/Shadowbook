@@ -483,12 +483,129 @@ async fn user_signed(
                 .insert(format!("{account}|{}", builder.as_str()), tenths);
             Reply::json(&ExchangeResponse::default_ok())
         }
-        UserSignedAction::UsdClassTransfer(_) => paper_mode("usdClassTransfer"),
+        UserSignedAction::UsdClassTransfer(a) => {
+            if a.amount.contains("subaccount:") {
+                return unsupported("Sub-accounts");
+            }
+            let Some(amount) = parse_amount(&a.amount) else {
+                return err(eng::policy::ERR_INVALID_AMOUNT);
+            };
+            class_transfer(state, account, amount, a.to_perp).await
+        }
         UserSignedAction::UsdSend(_) => paper_mode("usdSend"),
         UserSignedAction::Withdraw3(_) => paper_mode("withdraw3"),
         UserSignedAction::SpotSend(_) => paper_mode("spotSend"),
-        UserSignedAction::SendAsset(_) => paper_mode("sendAsset"),
+        UserSignedAction::SendAsset(a) => send_asset(state, account, &a).await,
     }
+}
+
+/// A transfer amount as the client printed it (`"100.0"`): a plain positive decimal.
+fn parse_amount(s: &str) -> Option<Decimal> {
+    s.trim()
+        .parse::<Decimal>()
+        .ok()
+        .filter(|d| *d > Decimal::ZERO)
+}
+
+/// USDC of the first perp dex: what `usdClassTransfer` and the legacy `spotUser` move.
+fn usdc() -> eng::TokenRef {
+    eng::TokenRef {
+        name: "USDC".into(),
+        index: 0,
+    }
+}
+
+/// A `sendAsset` naming a dex that does not exist. Wording is Shadowbook's own.
+const ERR_UNKNOWN_DEX: &str = "Invalid dex.";
+/// A `sendAsset` moving a token that is not the collateral of a perp dex it names, or a token
+/// missing from `spotMeta`. Wording is Shadowbook's own.
+const ERR_TOKEN_NOT_COLLATERAL: &str = "Invalid token for this dex.";
+
+async fn transfer(
+    state: &AppState,
+    account: &str,
+    from: eng::Pool,
+    to: eng::Pool,
+    token: eng::TokenRef,
+    amount: Decimal,
+) -> Reply {
+    let command = eng::Command::Transfer {
+        from,
+        to,
+        token,
+        amount,
+    };
+    match state.rt.execute(account, command).await {
+        Ok(eng::CommandOutcome::Error(m)) => err(m),
+        Ok(_) => Reply::json(&ExchangeResponse::default_ok()),
+        Err(e) => err(format!("Shadowbook: {e}")),
+    }
+}
+
+/// `usdClassTransfer` / `spotUser`: USDC between the first perp dex and spot (`toPerp: true` =
+/// spot to perp).
+async fn class_transfer(state: &AppState, account: &str, amount: Decimal, to_perp: bool) -> Reply {
+    let (from, to) = if to_perp {
+        (eng::Pool::Spot, eng::Pool::Perp(String::new()))
+    } else {
+        (eng::Pool::Perp(String::new()), eng::Pool::Spot)
+    };
+    transfer(state, account, from, to, usdc(), amount).await
+}
+
+/// `sendAsset` to the signer's own address: a token between spot (`"spot"`) and perp dexes
+/// (`""` = the first dex), each perp dex taking only its own collateral token
+/// (`meta.collateralToken`; USDC on the first dex, USDH on `flx`). Sending to another address or
+/// from a sub-account moves funds that do not exist on paper.
+async fn send_asset(state: &AppState, account: &str, a: &sb_types::exchange::SendAsset) -> Reply {
+    let to_self = sb_types::HexAddress::parse(&a.destination).is_ok_and(|d| d.as_str() == account);
+    if !to_self || !a.from_sub_account.is_empty() {
+        return paper_mode("sendAsset to another address or from a sub-account");
+    }
+    let Some(amount) = parse_amount(&a.amount) else {
+        return err(eng::policy::ERR_INVALID_AMOUNT);
+    };
+    let name = a.token.split(':').next().unwrap_or_default().to_string();
+    let index = if name == "USDC" {
+        Some(0)
+    } else {
+        let request = serde_json::json!({"type": "spotMeta"});
+        let up = state
+            .market
+            .upstream(&request, Duration::from_secs(300))
+            .await;
+        serde_json::from_slice::<sb_types::info::SpotMeta>(&up.body)
+            .ok()
+            .and_then(|m| m.tokens.iter().find(|t| t.name == name).map(|t| t.index))
+    };
+    let Some(index) = index else {
+        return err(ERR_TOKEN_NOT_COLLATERAL);
+    };
+    let pool = |dex: &str| -> Result<eng::Pool, &'static str> {
+        if dex == "spot" {
+            return Ok(eng::Pool::Spot);
+        }
+        if !state.market.dex_known(Some(dex)) {
+            return Err(ERR_UNKNOWN_DEX);
+        }
+        if state.market.dex_collateral(dex) != Some(index) {
+            return Err(ERR_TOKEN_NOT_COLLATERAL);
+        }
+        Ok(eng::Pool::Perp(dex.to_string()))
+    };
+    let (from, to) = match (pool(&a.source_dex), pool(&a.destination_dex)) {
+        (Ok(f), Ok(t)) => (f, t),
+        (Err(m), _) | (_, Err(m)) => return err(m),
+    };
+    transfer(
+        state,
+        account,
+        from,
+        to,
+        eng::TokenRef { name, index },
+        amount,
+    )
+    .await
 }
 
 fn tif(t: Tif) -> eng::Tif {
@@ -909,7 +1026,11 @@ async fn l1_action(
         L1Action::SubAccountTransfer { .. } => paper_mode("subAccountTransfer"),
         L1Action::SubAccountSpotTransfer { .. } => paper_mode("subAccountSpotTransfer"),
         L1Action::VaultTransfer { .. } => paper_mode("vaultTransfer"),
-        L1Action::SpotUser { .. } => paper_mode("spotUser classTransfer"),
+        L1Action::SpotUser { class_transfer: t } => {
+            // `usdc` is USD x 1e6 (`exchange.md` 11.9).
+            let amount = Decimal::from(t.usdc) / Decimal::from(1_000_000);
+            class_transfer(state, account, amount, t.to_perp).await
+        }
     }
 }
 
@@ -932,6 +1053,7 @@ async fn modify_requests(
                 ModifyOid::Cloid(c) => eng::OrderRef::Cloid(c.to_ascii_lowercase()),
             },
             order: order_request(name.unwrap_or_else(|| unknown_coin(m.order.a)), &m.order),
+            always_place: m.a,
         })
         .collect())
 }

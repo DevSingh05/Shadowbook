@@ -76,7 +76,7 @@ positions: []
 balance: {'total': 9999.933838, 'used': 0.0, 'free': 9999.933838}
 ```
 
-**Replay note.** By default `load_markets` also asks for every HIP-3 dex's markets. A replay answers `/info` from the captured responses in `fixtures/info`, which only cover the `xyz` dex, so the others fail with HTTP 500 and `load_markets` raises `ExchangeNotAvailable`. `REPLAY = True` limits ccxt to core perps and spot. Against a live server leave it `False`.
+**Replay note.** By default `load_markets` also asks for every HIP-3 dex's markets. `fixtures/info` now holds a `metaAndAssetCtxs` capture for every dex `perpDexs` and `allPerpMetas` list (issue #42), so the default call works on a replay server (checked with ccxt 4.5.93: 20 markets, 4 spot and 16 swap, from the trimmed captures). `REPLAY = True` is no longer needed; it only limits ccxt to core perps and spot.
 
 ## 4. Watch it
 

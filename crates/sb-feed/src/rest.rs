@@ -98,6 +98,11 @@ impl RestClient {
         self.info(&InfoRequest::AllPerpMetas).await
     }
 
+    /// `spotMeta`: spot pairs and tokens.
+    pub async fn spot_meta(&self) -> Result<sb_types::info::SpotMeta, FeedError> {
+        self.info(&InfoRequest::SpotMeta).await
+    }
+
     /// `metaAndAssetCtxs` of one perp dex.
     pub async fn meta_and_asset_ctxs(
         &self,

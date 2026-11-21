@@ -298,8 +298,10 @@ fn init_logging(verbose: u8, json: bool) {
         .ok()
         .and_then(|f| EnvFilter::try_new(f).ok())
         .unwrap_or_else(|| EnvFilter::new(level));
+    // Colour only when stderr is a terminal, so a redirected log has no escape codes.
     let builder = tracing_subscriber::fmt()
         .with_env_filter(filter)
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .with_writer(std::io::stderr);
     if json {
         builder.json().init();
@@ -412,26 +414,65 @@ fn build_config(args: &ServeArgs) -> anyhow::Result<ServerConfig> {
 async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     init_logging(args.verbose, args.log_json);
     let cfg = build_config(&args)?;
-    let server = Server::start(cfg.clone()).await?;
-    let addr = server.local_addr();
-    let source = match &cfg.replay {
-        Some(r) => format!("replay of {}", r.recording.display()),
-        None => format!("live data from {}", cfg.upstream_http),
+    if cfg.replay.is_none() {
+        eprintln!(
+            "shadowbook: loading market metadata from {} ...",
+            cfg.upstream_http
+        );
+    }
+    let server = match Server::start(cfg.clone()).await {
+        Ok(s) => s,
+        Err(e) => return Err(explain_start_error(e.into(), &cfg)),
     };
-    eprintln!("shadowbook listening on http://{addr} ({source})");
+    let addr = server.local_addr();
+    let state = server.state();
+    let source = match &cfg.replay {
+        Some(r) => format!("replay of {} (offline)", r.recording.display()),
+        None => format!("live, mirroring {}", cfg.upstream_http),
+    };
+    let signing = match cfg.default_source {
+        DefaultSource::Testnet => "testnet (official Python, Rust and Go SDKs)",
+        DefaultSource::Mainnet => "mainnet (ccxt, nktkas)",
+    };
+    let recording = match state.rt.recording() {
+        Some(r) => std::fs::canonicalize(&r.dir)
+            .unwrap_or_else(|_| r.dir.clone())
+            .display()
+            .to_string(),
+        None => "off (--record <dir> to record)".to_string(),
+    };
+    let base_url = if addr.ip().is_unspecified() {
+        format!("http://127.0.0.1:{}", addr.port())
+    } else {
+        format!("http://{addr}")
+    };
+    eprintln!();
+    eprintln!("  shadowbook {}  paper exchange", env!("CARGO_PKG_VERSION"));
+    eprintln!("  listening    http://{addr}");
+    eprintln!("  market       {source}");
+    eprintln!("  signing      new signers assumed to sign for {signing}");
     eprintln!(
-        "  paper accounts start with {} USDC; admin API at http://{addr}/shadowbook/health",
+        "  balance      {} USDC per new paper account",
         cfg.starting_balance
     );
-    match server.state().rt.recording() {
-        Some(r) => eprintln!("  recording to {}", r.dir.display()),
-        None => eprintln!("  not recording (--record <dir> to record)"),
+    eprintln!("  recording    {recording}");
+    eprintln!("  admin        {base_url}/shadowbook/health");
+    eprintln!();
+    eprintln!("  point your bot at:  BASE_URL = \"{base_url}\"");
+    eprintln!();
+    if state.market.cache().assets().is_empty() {
+        eprintln!(
+            "  warning: market metadata did not load from {}; orders are refused until it does.\n  \
+             Check your network, or run offline with --replay fixtures/ws/BTC.all.jsonl\n",
+            cfg.upstream_http
+        );
     }
     if !addr.ip().is_loopback() && cfg.admin_token.is_none() {
         eprintln!(
             "  note: listening on {addr}; the admin API refuses non-loopback callers (set --admin-token to allow them)"
         );
     }
+    eprintln!("  Ctrl-C to stop.");
 
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .context("installing the SIGTERM handler")?;
@@ -442,6 +483,23 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     eprintln!("shutting down");
     server.shutdown().await?;
     Ok(())
+}
+
+/// Turns the startup errors a new user is likely to hit into one actionable message.
+fn explain_start_error(err: anyhow::Error, cfg: &ServerConfig) -> anyhow::Error {
+    let in_use = err.chain().any(|c| {
+        c.downcast_ref::<std::io::Error>()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::AddrInUse)
+    });
+    if in_use {
+        let next = SocketAddr::new(cfg.listen.ip(), cfg.listen.port().wrapping_add(1));
+        return anyhow::anyhow!(
+            "{} is already in use, probably by another `shadowbook serve`.\n\
+             Stop that one, or listen somewhere else: shadowbook serve --listen {next}",
+            cfg.listen
+        );
+    }
+    err
 }
 
 #[tokio::main]
@@ -534,7 +592,7 @@ fn resolve_session(name: &str, dir: &std::path::Path) -> anyhow::Result<PathBuf>
         return sessions
             .last()
             .map(|s| s.path.clone())
-            .with_context(|| format!("no sessions in {}", dir.display()));
+            .with_context(|| no_sessions(dir));
     }
     let named = dir.join(name);
     anyhow::ensure!(
@@ -543,6 +601,20 @@ fn resolve_session(name: &str, dir: &std::path::Path) -> anyhow::Result<PathBuf>
         dir.display()
     );
     Ok(named)
+}
+
+/// Why there is nothing to open in `dir`, and what to do about it.
+fn no_sessions(dir: &std::path::Path) -> String {
+    let what = if dir.is_dir() {
+        format!("no sessions in {}", dir.display())
+    } else {
+        format!("{} does not exist", dir.display())
+    };
+    format!(
+        "{what}. A live `shadowbook serve` records to data/recordings under the directory it \
+         was started in (pick another with --dir). To look around first, from the Shadowbook \
+         checkout: shadowbook scope fixtures/sessions/demo"
+    )
 }
 
 fn replay(args: &ReplayArgs) -> anyhow::Result<()> {
@@ -589,7 +661,7 @@ fn replay(args: &ReplayArgs) -> anyhow::Result<()> {
 fn sessions(dir: &std::path::Path) -> anyhow::Result<()> {
     let sessions = sb_recorder::list_sessions(dir)?;
     if sessions.is_empty() {
-        println!("no sessions in {}", dir.display());
+        println!("{}", no_sessions(dir));
     }
     for s in sessions {
         let state = match &s.meta {

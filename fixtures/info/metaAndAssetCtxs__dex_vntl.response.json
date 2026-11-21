@@ -1,0 +1,56 @@
+[
+  {
+    "universe": [
+      {
+        "szDecimals": 3,
+        "name": "vntl:SPACEX",
+        "maxLeverage": 3,
+        "marginTableId": 3,
+        "onlyIsolated": true,
+        "isDelisted": true,
+        "marginMode": "strictIsolated",
+        "lastFeeScaleChangeTime": "1970-01-01T00:00:00",
+        "deployerFeeScale": "1.0"
+      },
+      {
+        "szDecimals": 3,
+        "name": "vntl:OPENAI",
+        "maxLeverage": 3,
+        "marginTableId": 3,
+        "onlyIsolated": true,
+        "isDelisted": true,
+        "marginMode": "strictIsolated",
+        "lastFeeScaleChangeTime": "1970-01-01T00:00:00",
+        "deployerFeeScale": "1.0"
+      }
+    ],
+    "marginTables": [],
+    "collateralToken": 360
+  },
+  [
+    {
+      "funding": "0.0",
+      "openInterest": "0.0",
+      "prevDayPx": "2109.5",
+      "dayNtlVlm": "0.0",
+      "premium": null,
+      "oraclePx": "2417.0",
+      "markPx": "2109.5",
+      "midPx": null,
+      "impactPxs": null,
+      "dayBaseVlm": "0.0"
+    },
+    {
+      "funding": "0.0",
+      "openInterest": "0.0",
+      "prevDayPx": "1336.2",
+      "dayNtlVlm": "0.0",
+      "premium": null,
+      "oraclePx": "1341.8",
+      "markPx": "1336.2",
+      "midPx": null,
+      "impactPxs": null,
+      "dayBaseVlm": "0.0"
+    }
+  ]
+]

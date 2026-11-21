@@ -341,6 +341,8 @@ fn trigger_orders_cancel_and_modify() {
         Command::Modify(ModifyRequest {
             target: OrderRef::Oid(b),
             order: trig(Side::Ask, dec!(0.1), dec!(57000), Tpsl::Sl, true),
+            // A trigger replacement needs `always_place` (`exchange.md` 11.5).
+            always_place: true,
         }),
     );
     let c = match o {

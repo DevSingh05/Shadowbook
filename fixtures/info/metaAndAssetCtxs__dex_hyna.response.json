@@ -1,0 +1,52 @@
+[
+  {
+    "universe": [
+      {
+        "szDecimals": 5,
+        "name": "hyna:BTC",
+        "maxLeverage": 40,
+        "marginTableId": 40,
+        "isDelisted": true,
+        "lastFeeScaleChangeTime": "2026-01-20T15:56:29.934742459",
+        "deployerFeeScale": "0.1111"
+      },
+      {
+        "szDecimals": 4,
+        "name": "hyna:ETH",
+        "maxLeverage": 25,
+        "marginTableId": 25,
+        "isDelisted": true,
+        "lastFeeScaleChangeTime": "2026-01-20T15:56:29.934742459",
+        "deployerFeeScale": "0.1111"
+      }
+    ],
+    "marginTables": [],
+    "collateralToken": 235
+  },
+  [
+    {
+      "funding": "0.0",
+      "openInterest": "0.0",
+      "prevDayPx": "76888.0",
+      "dayNtlVlm": "0.0",
+      "premium": null,
+      "oraclePx": "77142.1",
+      "markPx": "76888.0",
+      "midPx": null,
+      "impactPxs": null,
+      "dayBaseVlm": "0.0"
+    },
+    {
+      "funding": "0.0",
+      "openInterest": "0.0",
+      "prevDayPx": "2400.9",
+      "dayNtlVlm": "0.0",
+      "premium": null,
+      "oraclePx": "2396.5",
+      "markPx": "2400.9",
+      "midPx": null,
+      "impactPxs": null,
+      "dayBaseVlm": "0.0"
+    }
+  ]
+]

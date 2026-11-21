@@ -44,6 +44,9 @@ fn btc() -> AssetMeta {
         }],
         only_isolated: false,
         is_delisted: false,
+        spot: None,
+        deployer_fee_scale: None,
+        growth_mode: false,
     }
 }
 

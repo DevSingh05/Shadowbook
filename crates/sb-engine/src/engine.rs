@@ -236,14 +236,79 @@ pub struct Account {
     /// End of the cooldown after a partial liquidation (trading-rules 11.3).
     #[serde(default)]
     pub liq_cooldown_until: Option<TimeMs>,
+    /// HYPE staked, for the staking fee discount (trading-rules 7.1). Set by the admin API.
+    #[serde(default, skip_serializing_if = "Decimal::is_zero")]
+    pub hype_staked: Decimal,
+    /// A referral code is set: 4% off fees for the first $25M of volume (trading-rules 7.1).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub referred: bool,
+    /// Cross balance of each builder (HIP-3) perp dex the account sent collateral to, in that
+    /// dex's collateral token, same convention as `cash`. Each dex is its own clearinghouse
+    /// (`info.md` 5.1): its positions are margined by this balance alone.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dex_cash: BTreeMap<String, Usd>,
+    /// Spot token balances by token name. A token stays listed once held.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub spot: BTreeMap<String, SpotBalance>,
+}
+
+/// One spot token balance (`spotClearinghouseState.balances[]` without `hold`, which is
+/// recomputed from open orders).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpotBalance {
+    /// `spotMeta.tokens[].index`.
+    pub token: u32,
+    /// Total amount, held part included.
+    pub total: Decimal,
+    /// Cost of the amount bought, in the quote token it was bought with (`entryNtl`).
+    pub entry_ntl: Decimal,
 }
 
 impl Account {
-    /// All USDC cash: the cross balance plus every isolated position's `rawUsd`
+    /// All USDC cash of the first dex: the cross balance plus every isolated position's `rawUsd`
     /// (`marginSummary.totalRawUsd`).
     pub fn total_cash(&self) -> Usd {
-        self.cash + self.positions.values().map(|p| p.iso_raw_usd).sum::<Usd>()
+        self.total_cash_in("")
     }
+
+    /// `totalRawUsd` of one perp dex (`""` = the first dex).
+    pub fn total_cash_in(&self, dex: &str) -> Usd {
+        self.cash_of(dex)
+            + self
+                .positions
+                .iter()
+                .filter(|(c, _)| coin_dex(c) == dex)
+                .map(|(_, p)| p.iso_raw_usd)
+                .sum::<Usd>()
+    }
+
+    /// Cross balance of a perp dex (`""` = the first dex).
+    pub fn cash_of(&self, dex: &str) -> Usd {
+        if dex.is_empty() {
+            self.cash
+        } else {
+            self.dex_cash.get(dex).copied().unwrap_or_default()
+        }
+    }
+
+    /// Mutable cross balance of a perp dex (`""` = the first dex).
+    pub fn cash_mut(&mut self, dex: &str) -> &mut Usd {
+        if dex.is_empty() {
+            &mut self.cash
+        } else {
+            self.dex_cash.entry(dex.to_string()).or_default()
+        }
+    }
+
+    /// Spot balance of a token (zero when never held).
+    pub fn spot_total(&self, token: &str) -> Decimal {
+        self.spot.get(token).map_or(Decimal::ZERO, |b| b.total)
+    }
+}
+
+/// The perp dex a coin trades on: `""` for the first dex (and spot), else the builder dex name.
+pub fn coin_dex(coin: &str) -> &str {
+    sb_core::dex_of(coin).unwrap_or("")
 }
 
 /// Account totals recomputed from the latest reference prices.
@@ -314,6 +379,9 @@ pub struct Engine {
     /// Next liquidation id.
     #[serde(default)]
     pub(crate) next_lid: u64,
+    /// Coins at their open-interest cap (trading-rules 4.3), mirrored from mainnet.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) oi_capped: BTreeSet<Coin>,
 }
 
 impl Default for Engine {
@@ -339,6 +407,7 @@ impl Engine {
             next_tid: 1,
             next_seq: 1,
             next_lid: 1,
+            oi_capped: BTreeSet::new(),
             config,
         }
     }
@@ -618,6 +687,10 @@ impl Engine {
                 acct.cash += amount;
                 return CommandOutcome::Default;
             }
+            Command::SetOpenInterestCapped { coins } => {
+                self.set_open_interest_capped(coins, fx);
+                return CommandOutcome::Default;
+            }
             _ => {}
         }
         if !self.accounts.contains_key(account) {
@@ -652,6 +725,9 @@ impl Engine {
                 if orders.is_empty() {
                     return CommandOutcome::Error(policy::ERR_EMPTY_BATCH.into());
                 }
+                if let Some(e) = self.price_band_error(orders.iter()) {
+                    return e;
+                }
                 self.place_batch(account, orders, grouping, builder, hash, fx)
             }
             Command::Cancel { cancels } => {
@@ -681,10 +757,18 @@ impl Engine {
                     .collect();
                 CommandOutcome::Cancel(out)
             }
-            Command::Modify(m) => CommandOutcome::Modify(vec![self.modify(account, m, hash, fx)]),
+            Command::Modify(m) => {
+                if let Some(e) = self.price_band_error(std::iter::once(&m.order)) {
+                    return e;
+                }
+                CommandOutcome::Modify(vec![self.modify(account, m, hash, fx)])
+            }
             Command::BatchModify { modifies } => {
                 if modifies.is_empty() {
                     return CommandOutcome::Error(policy::ERR_EMPTY_BATCH.into());
+                }
+                if let Some(e) = self.price_band_error(modifies.iter().map(|m| &m.order)) {
+                    return e;
                 }
                 CommandOutcome::Modify(
                     modifies
@@ -730,7 +814,35 @@ impl Engine {
                 self.agents.insert(agent, account.clone());
                 CommandOutcome::Default
             }
-            Command::CreateAccount { .. } | Command::Fund { .. } => CommandOutcome::Default,
+            Command::Transfer {
+                from,
+                to,
+                token,
+                amount,
+            } => match self.transfer(account, &from, &to, &token, amount) {
+                Ok(()) => CommandOutcome::Default,
+                Err(e) => CommandOutcome::Error(e.into()),
+            },
+            Command::SetFeeDiscounts {
+                hype_staked,
+                referred,
+            } => {
+                if hype_staked.is_some_and(|h| !valid_amount(h)) {
+                    return CommandOutcome::Error(policy::ERR_INVALID_AMOUNT.into());
+                }
+                if let Some(a) = self.accounts.get_mut(account) {
+                    if let Some(h) = hype_staked {
+                        a.hype_staked = h;
+                    }
+                    if let Some(r) = referred {
+                        a.referred = r;
+                    }
+                }
+                CommandOutcome::Default
+            }
+            Command::CreateAccount { .. }
+            | Command::Fund { .. }
+            | Command::SetOpenInterestCapped { .. } => CommandOutcome::Default,
         }
     }
 
@@ -885,15 +997,39 @@ impl Engine {
             if px <= zero || px > policy::MAX_MAGNITUDE {
                 return Err(RejectReason::InvalidPrice);
             }
-            if !rules::is_valid_price(px, meta.sz_decimals) {
+            let max_decimals = if meta.is_spot() {
+                rules::MAX_DECIMALS_SPOT
+            } else {
+                rules::MAX_DECIMALS_PERP
+            };
+            if !rules::is_valid_price_in(px, meta.sz_decimals, max_decimals) {
                 return Err(RejectReason::Tick);
             }
         }
         let mark = self.reference_px(&req.coin);
+        if let Some(pair) = &meta.spot {
+            // Spot: at least 10 of the quote token at the limit price (section 3).
+            if req.sz * req.limit_px < policy::MIN_SPOT_ORDER_NTL {
+                return Err(RejectReason::MinTradeSpotNtl(pair.quote.name.clone()));
+            }
+            if builder.is_some_and(|b| b.fee > policy::MAX_BUILDER_FEE_SPOT) {
+                return Err(RejectReason::BuilderFee);
+            }
+            return Ok(());
+        }
         if !policy::min_notional_exempt(req.reduce_only)
             && req.sz * policy::min_notional_px(req.limit_px, mark) < policy::MIN_ORDER_NTL
         {
             return Err(RejectReason::MinTradeNtl);
+        }
+        // Maximum order value (trading-rules 4.2).
+        let market_cap = match req.kind {
+            OrderKind::Limit { tif } => policy::is_market_for_cap(tif == Tif::Ioc, false),
+            OrderKind::Trigger { is_market, .. } => policy::is_market_for_cap(false, is_market),
+        };
+        let cap = policy::max_order_value(meta.max_leverage, market_cap);
+        if req.sz * policy::order_value_px(req.limit_px) > cap {
+            return Err(RejectReason::MaxOrderValue { cap });
         }
         if builder.is_some_and(|b| b.fee > policy::MAX_BUILDER_FEE_PERP) {
             return Err(RejectReason::BuilderFee);
@@ -933,6 +1069,9 @@ impl Engine {
             if open >= cap || (open >= policy::OPEN_ORDER_BASE_CAP && req.reduce_only) {
                 return Err(RejectReason::TooManyOpenOrders);
             }
+        }
+        if let Some(pair) = self.assets.get(&req.coin).and_then(|m| m.spot.as_ref()) {
+            return self.check_spot(acct, req, tif, waiting, pair);
         }
         let szi = acct.positions.get(&req.coin).map_or(zero, |p| p.szi);
         if req.reduce_only && !waiting {
@@ -981,6 +1120,20 @@ impl Engine {
         }
         let delta = req.side.sign() * req.sz;
         let increase = rules::position_increase(szi, delta);
+        // Open-interest cap (trading-rules 4.3): no growing or flipping a position, and no
+        // closing order priced through the oracle.
+        if self.oi_capped.contains(&req.coin) {
+            if increase > zero {
+                let flip = !szi.is_zero() && (szi > zero) != ((szi + delta) > zero);
+                return Err(RejectReason::OiCapIncrease { flip });
+            }
+            let oracle = self.markets.get(&req.coin).and_then(|m| m.oracle_px);
+            if !matches!(req.kind, OrderKind::Trigger { .. })
+                && policy::too_aggressive_vs_oracle(req.side, req.limit_px, oracle)
+            {
+                return Err(RejectReason::OiCapAggressive);
+            }
+        }
         if increase > zero {
             let Some(meta) = self.assets.get(&req.coin) else {
                 return Err(RejectReason::UnknownAsset);
@@ -991,9 +1144,51 @@ impl Engine {
             if rules::tier_for(meta, (szi + delta).abs() * px).max_leverage < leverage {
                 return Err(RejectReason::PerpMaxPosition);
             }
-            if increase * px / Decimal::from(leverage) > self.totals(acct).cross_free() {
+            if increase * px / Decimal::from(leverage)
+                > self.totals_in(acct, coin_dex(&req.coin)).cross_free()
+            {
                 return Err(RejectReason::PerpMargin);
             }
+        }
+        Ok(())
+    }
+
+    /// The account checks of a spot order: no reduce-only, post-only must not cross, and the
+    /// balance less what open orders hold must cover it (the quote token for a buy at its limit
+    /// price, the base token for a sell).
+    fn check_spot(
+        &self,
+        acct: &Account,
+        req: &OrderRequest,
+        tif: Tif,
+        waiting: bool,
+        pair: &sb_core::SpotPairMeta,
+    ) -> Result<(), RejectReason> {
+        if req.reduce_only && policy::SPOT_REDUCE_ONLY_REJECTED {
+            return Err(RejectReason::ReduceOnly);
+        }
+        let market = self.markets.get(&req.coin);
+        if tif == Tif::Alo && !matches!(req.kind, OrderKind::Trigger { .. }) {
+            let bid = market.and_then(|m| m.best(Side::Bid));
+            let ask = market.and_then(|m| m.best(Side::Ask));
+            let crosses = match req.side {
+                Side::Bid => ask.is_some_and(|a| req.limit_px >= a),
+                Side::Ask => bid.is_some_and(|b| req.limit_px <= b),
+            };
+            if crosses {
+                return Err(RejectReason::BadAloPx { bid, ask });
+            }
+        }
+        if waiting || (matches!(req.kind, OrderKind::Trigger { .. }) && !policy::SPOT_TRIGGER_HOLDS)
+        {
+            return Ok(());
+        }
+        let (token, need) = match req.side {
+            Side::Bid => (&pair.quote.name, req.sz * req.limit_px),
+            Side::Ask => (&pair.base.name, req.sz),
+        };
+        if acct.spot_total(token) - self.spot_hold(acct, token, None) < need {
+            return Err(RejectReason::InsufficientSpotBalance);
         }
         Ok(())
     }
@@ -1289,7 +1484,12 @@ impl Engine {
         hash: &str,
         fx: &mut Vec<Effect>,
     ) -> PlaceStatus {
-        let oid = match &m.target {
+        let ModifyRequest {
+            target,
+            order: mut new_order,
+            always_place,
+        } = m;
+        let oid = match &target {
             OrderRef::Oid(o) => Some(*o),
             OrderRef::Cloid(c) => self
                 .accounts
@@ -1309,12 +1509,31 @@ impl Engine {
                 (o.oid, o.builder.clone(), link)
             });
         let Some((oid, builder, link)) = old else {
+            // `always_place` (`exchange.md` 11.5): the replacement goes in although the cancel
+            // found nothing, as a plain new order.
+            if always_place {
+                return self.place(account, new_order, None, hash, Link::default(), fx);
+            }
             return PlaceStatus::Error {
                 message: policy::ERR_MODIFY_MISSING.into(),
                 oid: None,
             };
         };
-        if let Err(reason) = self.check_static(&m.order, builder.as_ref(), link.position_tpsl) {
+        if !always_place && policy::MODIFY_PASSIVE_WITHOUT_ALWAYS_PLACE {
+            match new_order.kind {
+                OrderKind::Trigger { .. } | OrderKind::Limit { tif: Tif::Ioc } => {
+                    return PlaceStatus::Error {
+                        message: RejectReason::ModifyNeedsAlwaysPlace.message(),
+                        oid: None,
+                    };
+                }
+                OrderKind::Limit { tif: Tif::Gtc } => {
+                    new_order.kind = OrderKind::Limit { tif: Tif::Alo };
+                }
+                OrderKind::Limit { .. } => {}
+            }
+        }
+        if let Err(reason) = self.check_static(&new_order, builder.as_ref(), link.position_tpsl) {
             return PlaceStatus::Error {
                 message: reason.message(),
                 oid: None,
@@ -1326,7 +1545,7 @@ impl Engine {
         }
         self.finish(oid, OrderStatus::Canceled, fx);
         let (parent, children) = (link.parent, link.children.clone());
-        let status = self.place(account, m.order, builder, hash, link, fx);
+        let status = self.place(account, new_order, builder, hash, link, fx);
         match &status {
             PlaceStatus::Resting { oid: new, .. } | PlaceStatus::Filled { oid: new, .. } => {
                 if let Some(p) = parent.and_then(|p| self.orders.get_mut(&p)) {
@@ -1378,7 +1597,7 @@ impl Engine {
         if leverage < old_leverage
             && let Some(acct) = self.accounts.get(account)
         {
-            let t = self.totals(acct);
+            let t = self.totals_in(acct, coin_dex(coin));
             let cross_short = (t.cross_margin_used > Decimal::ZERO || t.reserved > Decimal::ZERO)
                 && t.cross_value < t.cross_margin_used + t.reserved;
             let isolated_short = !is_cross
@@ -1424,7 +1643,7 @@ impl Engine {
             return Ok(());
         }
         if amount > Decimal::ZERO {
-            if amount > self.totals(acct).cross_transferable() {
+            if amount > self.totals_in(acct, coin_dex(coin)).cross_transferable() {
                 return Err(policy::ERR_ISOLATED_MARGIN);
             }
         } else {
@@ -1443,7 +1662,48 @@ impl Engine {
             && let Some(p) = a.positions.get_mut(coin)
         {
             p.iso_raw_usd += amount;
-            a.cash -= amount;
+            *a.cash_mut(coin_dex(coin)) -= amount;
+        }
+        Ok(())
+    }
+
+    /// Move `amount` of `token` between two of the account's balances. What may leave a perp dex
+    /// is its transfer requirement (trading-rules 10.1, as for `withdrawable`); what may leave
+    /// spot is the balance less what open orders hold.
+    fn transfer(
+        &mut self,
+        account: &Address,
+        from: &Pool,
+        to: &Pool,
+        token: &TokenRef,
+        amount: Decimal,
+    ) -> Result<(), &'static str> {
+        if amount <= Decimal::ZERO || amount > policy::MAX_MAGNITUDE || from == to {
+            return Err(policy::ERR_INVALID_AMOUNT);
+        }
+        let acct = self
+            .accounts
+            .get(account)
+            .ok_or(policy::ERR_INSUFFICIENT_TRANSFER)?;
+        let available = match from {
+            Pool::Perp(dex) => self.totals_in(acct, dex).cross_transferable(),
+            Pool::Spot => acct.spot_total(&token.name) - self.spot_hold(acct, &token.name, None),
+        };
+        if amount > available {
+            return Err(policy::ERR_INSUFFICIENT_TRANSFER);
+        }
+        let Some(acct) = self.accounts.get_mut(account) else {
+            return Err(policy::ERR_INSUFFICIENT_TRANSFER);
+        };
+        for (pool, delta) in [(from, -amount), (to, amount)] {
+            match pool {
+                Pool::Perp(dex) => *acct.cash_mut(dex) += delta,
+                Pool::Spot => {
+                    let b = acct.spot.entry(token.name.clone()).or_default();
+                    b.token = token.index;
+                    b.total += delta;
+                }
+            }
         }
         Ok(())
     }
@@ -1571,7 +1831,20 @@ impl Engine {
             stale = Some(OrderStatus::Canceled);
         }
         let increase = rules::position_increase(szi, side.sign() * sz);
-        if stale.is_none()
+        if stale.is_none() && self.is_spot(&coin) {
+            // A spot trigger holds nothing while it waits: the balance must cover it now.
+            let pair = self.assets.get(&coin).and_then(|m| m.spot.clone());
+            if let (Some(pair), Some(acct)) = (pair, self.accounts.get(&account)) {
+                let px = if is_market { mark } else { order.limit_px };
+                let (token, need) = match side {
+                    Side::Bid => (pair.quote.name, sz * px),
+                    Side::Ask => (pair.base.name, sz),
+                };
+                if acct.spot_total(&token) - self.spot_hold(acct, &token, Some(oid)) < need {
+                    stale = Some(OrderStatus::Canceled);
+                }
+            }
+        } else if stale.is_none()
             && increase > Decimal::ZERO
             && let Some(acct) = self.accounts.get(&account)
         {
@@ -1582,7 +1855,7 @@ impl Engine {
             };
             let px = if is_market { mark } else { order.limit_px };
             let need = increase * px / Decimal::from(self.leverage_in(acct, &coin));
-            if need > self.totals(acct).cross_free() + own {
+            if need > self.totals_in(acct, coin_dex(&coin)).cross_free() + own {
                 stale = Some(OrderStatus::MarginCanceled);
             }
         }
@@ -1738,8 +2011,19 @@ impl Engine {
         let (account, coin, side) = (order.account.clone(), order.coin.clone(), order.side);
         let (cloid, builder) = (order.cloid.clone(), order.builder.clone());
         let liquidation = order.liquidation.clone();
+        if self.is_spot(&coin) {
+            return self.fill_spot(oid, px, sz, crossed, time, hash, queue, fx);
+        }
+        let hip3 = self
+            .assets
+            .get(&coin)
+            .map(|m| (m.deployer_fee_scale, m.growth_mode));
         let isolated = self.is_isolated(&account, &coin);
         let leverage = Decimal::from(self.leverage_of(&account, &coin));
+        let rates = self
+            .accounts
+            .get(&account)
+            .map(|a| self.fee_rates(a, time / MS_PER_DAY));
         let Some(order) = self.orders.get_mut(&oid) else {
             return;
         };
@@ -1749,10 +2033,15 @@ impl Engine {
             return;
         };
         let ntl = px * sz;
-        let rate = if crossed {
-            self.config.taker_fee_rate
-        } else {
-            self.config.maker_fee_rate
+        let rate = match (&rates, crossed) {
+            (Some(r), true) => r.taker,
+            (Some(r), false) => r.maker,
+            (None, true) => self.config.taker_fee_rate,
+            (None, false) => self.config.maker_fee_rate,
+        };
+        let rate = match hip3 {
+            Some((scale, growth)) => policy::market_fee_rate(rate, scale, growth),
+            None => rate,
         };
         // Backstop and ADL fills are transfers at the mark, not trades: no fee.
         let backstop = liquidation
@@ -1766,6 +2055,8 @@ impl Engine {
         let builder_fee = builder
             .map(|b| rules::builder_fee(ntl, b.fee))
             .filter(|f| !f.is_zero());
+        // What the fill moves in or out of the cross balance of the coin's dex.
+        let mut cash_delta = zero;
         let pos = acct.positions.entry(coin.clone()).or_default();
         let start_position = pos.szi;
         let change = rules::apply_fill(pos.szi, pos.entry_ntl, side, px, sz);
@@ -1785,21 +2076,21 @@ impl Engine {
                     zero
                 };
                 pos.iso_raw_usd -= side.sign() * px * closed + release;
-                acct.cash += release;
+                cash_delta += release;
             }
             if opened > zero {
                 let margin = (px * opened / leverage).round_dp(policy::ISOLATED_DP);
                 pos.iso_raw_usd += margin - side.sign() * px * opened;
-                acct.cash -= margin;
+                cash_delta -= margin;
             }
             let charges = fee + builder_fee.unwrap_or_default();
             if policy::ISOLATED_FEE_FROM_CROSS {
-                acct.cash -= charges;
+                cash_delta -= charges;
             } else {
                 pos.iso_raw_usd -= charges;
             }
         } else {
-            acct.cash -= side.sign() * ntl + fee + builder_fee.unwrap_or_default();
+            cash_delta -= side.sign() * ntl + fee + builder_fee.unwrap_or_default();
         }
         pos.szi = change.szi;
         pos.entry_ntl = change.entry_ntl;
@@ -1807,6 +2098,7 @@ impl Engine {
         if change.reopened || change.szi.is_zero() {
             pos.funding_since_open = zero;
         }
+        *acct.cash_mut(coin_dex(&coin)) += cash_delta;
         acct.cum_vlm += ntl;
         let day = acct.daily_vlm.entry(time / MS_PER_DAY).or_default();
         if crossed {
@@ -1849,6 +2141,127 @@ impl Engine {
         fx.push(Effect::Fill { account, fill });
         if done {
             self.finish(oid, OrderStatus::Filled, fx);
+        }
+    }
+
+    /// Execute `sz` of a spot order at `px` (trading-rules 7.4): the buyer pays the quote and
+    /// receives the base less the fee, the seller the reverse; the fee is charged in the token
+    /// received, and a builder fee only on the quote side (sells). `startPosition` is the base
+    /// balance before the fill and `dir` is `Buy` / `Sell`.
+    #[allow(clippy::too_many_arguments)]
+    fn fill_spot(
+        &mut self,
+        oid: Oid,
+        px: Px,
+        sz: Sz,
+        crossed: bool,
+        time: TimeMs,
+        hash: &str,
+        queue: Option<QueueFillInfo>,
+        fx: &mut Vec<Effect>,
+    ) {
+        let zero = Decimal::ZERO;
+        let Some(order) = self.orders.get_mut(&oid) else {
+            return;
+        };
+        let (account, coin, side) = (order.account.clone(), order.coin.clone(), order.side);
+        let (cloid, builder) = (order.cloid.clone(), order.builder.clone());
+        order.sz = (order.sz - sz).max(zero);
+        let done = order.sz.is_zero();
+        let Some(pair) = self.assets.get(&coin).and_then(|m| m.spot.clone()) else {
+            return;
+        };
+        let rate = self.spot_fee_rate(&account, crossed, time);
+        let Some(acct) = self.accounts.get_mut(&account) else {
+            return;
+        };
+        let ntl = px * sz;
+        let start_position = acct.spot_total(&pair.base.name);
+        let mut closed_pnl = zero;
+        let (fee, fee_token, builder_fee) = match side {
+            Side::Bid => {
+                let fee = policy::round_spot_fee(sz * rate, pair.base.wei_decimals);
+                let quote = acct.spot.entry(pair.quote.name.clone()).or_default();
+                quote.token = pair.quote.index;
+                quote.total -= ntl;
+                let base = acct.spot.entry(pair.base.name.clone()).or_default();
+                base.token = pair.base.index;
+                base.total += sz - fee;
+                base.entry_ntl += ntl;
+                (fee, pair.base.name.clone(), None)
+            }
+            Side::Ask => {
+                let fee = policy::round_spot_fee(ntl * rate, pair.quote.wei_decimals);
+                let builder_fee = builder
+                    .map(|b| {
+                        policy::round_spot_fee(
+                            ntl * Decimal::from(b.fee) / dec!(100000),
+                            pair.quote.wei_decimals,
+                        )
+                    })
+                    .filter(|f| !f.is_zero());
+                let base = acct.spot.entry(pair.base.name.clone()).or_default();
+                base.token = pair.base.index;
+                let sold_entry = if base.total > zero {
+                    (base.entry_ntl * sz.min(base.total) / base.total)
+                        .round_dp_with_strategy(policy::SPOT_FEE_DECIMALS, RoundingStrategy::ToZero)
+                } else {
+                    zero
+                };
+                base.entry_ntl -= sold_entry;
+                base.total -= sz;
+                if base.total.is_zero() {
+                    base.entry_ntl = zero;
+                }
+                closed_pnl = ntl - sold_entry;
+                let quote = acct.spot.entry(pair.quote.name.clone()).or_default();
+                quote.token = pair.quote.index;
+                quote.total += ntl - fee - builder_fee.unwrap_or_default();
+                (fee, pair.quote.name.clone(), builder_fee)
+            }
+        };
+        acct.cum_vlm += ntl;
+        let day = acct.daily_vlm.entry(time / MS_PER_DAY).or_default();
+        if crossed {
+            day.0 += ntl;
+        } else {
+            day.1 += ntl;
+        }
+        let tid = self.next_tid;
+        self.next_tid += 1;
+        let fill = Fill {
+            coin,
+            px,
+            sz,
+            side,
+            time,
+            start_position,
+            dir: if side.is_buy() { "Buy" } else { "Sell" }.to_string(),
+            closed_pnl,
+            hash: hash.to_string(),
+            oid,
+            crossed,
+            fee,
+            tid,
+            cloid,
+            builder_fee,
+            fee_token,
+            queue,
+            liquidation: None,
+        };
+        acct.fills.push(fill.clone());
+        fx.push(Effect::Fill { account, fill });
+        if done {
+            self.finish(oid, OrderStatus::Filled, fx);
+        }
+    }
+
+    /// The spot fee rate of an account (trading-rules 7.1 base tier: `spotCross` / `spotAdd`).
+    pub(crate) fn spot_fee_rate(&self, _account: &str, crossed: bool, _time: TimeMs) -> Decimal {
+        if crossed {
+            policy::SPOT_TAKER_FEE_RATE
+        } else {
+            policy::SPOT_MAKER_FEE_RATE
         }
     }
 
@@ -1954,9 +2367,10 @@ impl Engine {
             // Margin is checked again for the resting side when it matches (section 10.1).
             let increase = rules::position_increase(szi, side.sign() * fill_sz);
             if increase > Decimal::ZERO
+                && !self.is_spot(coin)
                 && let Some(acct) = self.accounts.get(&account)
             {
-                let t = self.totals(acct);
+                let t = self.totals_in(acct, coin_dex(coin));
                 let need = increase * limit_px / Decimal::from(self.leverage_of(&account, coin));
                 if need > t.cross_value - t.cross_margin_used {
                     self.finish(oid, OrderStatus::MarginCanceled, fx);
@@ -2046,7 +2460,7 @@ impl Engine {
             if isolated {
                 pos.iso_raw_usd += usdc;
             } else {
-                acct.cash += usdc;
+                *acct.cash_mut(coin_dex(coin)) += usdc;
             }
             acct.funding.push(payment.clone());
             fx.push(Effect::Funding {
@@ -2141,10 +2555,12 @@ impl Engine {
         policy::resting_order_reserve(increase, o.limit_px, self.leverage_in(acct, &o.coin))
     }
 
-    pub(crate) fn totals(&self, acct: &Account) -> Totals {
+    /// Totals of one perp dex's clearinghouse (`""` = the first dex): its balance, its
+    /// positions and the margin its open orders reserve.
+    pub(crate) fn totals_in(&self, acct: &Account, dex: &str) -> Totals {
         let zero = Decimal::ZERO;
         let mut t = Totals {
-            cross_value: acct.cash,
+            cross_value: acct.cash_of(dex),
             cross_ntl: zero,
             cross_margin_used: zero,
             cross_maintenance: zero,
@@ -2152,7 +2568,7 @@ impl Engine {
             iso_equity: zero,
             iso_ntl: zero,
         };
-        for (coin, pos) in acct.positions.iter() {
+        for (coin, pos) in acct.positions.iter().filter(|(c, _)| coin_dex(c) == dex) {
             if pos.szi.is_zero() {
                 // A flat isolated position holds no margin; keep any residue visible.
                 t.iso_equity += pos.iso_raw_usd;
@@ -2170,10 +2586,43 @@ impl Engine {
                 t.cross_maintenance += self.maintenance_of(coin, value);
             }
         }
-        for o in acct.open_orders.iter().filter_map(|o| self.orders.get(o)) {
+        for o in acct
+            .open_orders
+            .iter()
+            .filter_map(|o| self.orders.get(o))
+            .filter(|o| coin_dex(&o.coin) == dex && !self.is_spot(&o.coin))
+        {
             t.reserved += self.order_reserve(acct, o);
         }
         t
+    }
+
+    /// True when `coin` is a spot pair.
+    pub fn is_spot(&self, coin: &str) -> bool {
+        self.assets.get(coin).is_some_and(AssetMeta::is_spot)
+    }
+
+    /// What open orders hold of a spot token (`spotClearinghouseState.hold`,
+    /// [`policy::SPOT_TRIGGER_HOLDS`]), optionally leaving one order out.
+    pub(crate) fn spot_hold(&self, acct: &Account, token: &str, except: Option<Oid>) -> Decimal {
+        let mut hold = Decimal::ZERO;
+        for o in acct.open_orders.iter().filter_map(|o| self.orders.get(o)) {
+            if Some(o.oid) == except
+                || o.waiting
+                || (o.is_untriggered() && !policy::SPOT_TRIGGER_HOLDS)
+            {
+                continue;
+            }
+            let Some(pair) = self.assets.get(&o.coin).and_then(|m| m.spot.as_ref()) else {
+                continue;
+            };
+            match o.side {
+                Side::Ask if pair.base.name == token => hold += o.sz,
+                Side::Bid if pair.quote.name == token => hold += o.sz * o.limit_px,
+                _ => {}
+            }
+        }
+        hold
     }
 
     // ---------------------------------------------------------------------------------------
@@ -2276,12 +2725,22 @@ impl Engine {
     /// `clearinghouseState` with every identity of trading-rules section 12 recomputed from the
     /// latest mark prices. An unknown address gets the all-zero state.
     pub fn clearinghouse_state(&self, address: &str) -> ClearinghouseState {
+        self.clearinghouse_state_in(address, "")
+    }
+
+    /// `clearinghouseState` of one perp dex (`""` = the first dex, else a builder dex): that
+    /// dex's balance and positions only (`info.md` 5.1).
+    pub fn clearinghouse_state_in(&self, address: &str, dex: &str) -> ClearinghouseState {
         let zero = Decimal::ZERO;
         let empty = Account::default();
         let acct = self.accounts.get(address).unwrap_or(&empty);
-        let t = self.totals(acct);
+        let t = self.totals_in(acct, dex);
         let mut asset_positions = Vec::new();
-        for (coin, pos) in acct.positions.iter().filter(|(_, p)| !p.szi.is_zero()) {
+        for (coin, pos) in acct
+            .positions
+            .iter()
+            .filter(|(c, p)| !p.szi.is_zero() && coin_dex(c) == dex)
+        {
             let mark = self.mark_or_entry(coin, pos);
             let leverage = self.leverage_in(acct, coin);
             let isolated = self.isolated_in(acct, coin);
@@ -2326,13 +2785,13 @@ impl Engine {
         let margin_summary = MarginSummary {
             account_value: t.account_value(),
             total_ntl_pos: t.cross_ntl + t.iso_ntl,
-            total_raw_usd: acct.total_cash(),
+            total_raw_usd: acct.total_cash_in(dex),
             total_margin_used: t.cross_margin_used + t.iso_equity,
         };
         let cross_margin_summary = MarginSummary {
             account_value: t.cross_value,
             total_ntl_pos: t.cross_ntl,
-            total_raw_usd: acct.cash,
+            total_raw_usd: acct.cash_of(dex),
             total_margin_used: t.cross_margin_used,
         };
         ClearinghouseState {
@@ -2343,6 +2802,21 @@ impl Engine {
             asset_positions,
             time: self.now,
         }
+    }
+
+    /// Spot balances (`spotClearinghouseState.balances`), by token index: `(name, balance,
+    /// hold)`. Every token the account ever held is listed.
+    pub fn spot_balances(&self, address: &str) -> Vec<(String, SpotBalance, Decimal)> {
+        let Some(acct) = self.accounts.get(address) else {
+            return Vec::new();
+        };
+        let mut out: Vec<(String, SpotBalance, Decimal)> = acct
+            .spot
+            .iter()
+            .map(|(name, b)| (name.clone(), b.clone(), self.spot_hold(acct, name, None)))
+            .collect();
+        out.sort_by_key(|(_, b, _)| b.token);
+        out
     }
 
     /// The children of a `normalTpsl` parent, in placement order, as they are now.
@@ -2475,11 +2949,21 @@ impl Engine {
                     .collect()
             })
             .unwrap_or_default();
+        let today = self.now / MS_PER_DAY;
+        let rates = self
+            .accounts
+            .get(address)
+            .map(|a| self.fee_rates(a, today))
+            .unwrap_or_else(|| self.fee_rates(&Account::default(), today));
         FeeView {
             cross: self.config.taker_fee_rate,
             add: self.config.maker_fee_rate,
-            user_cross_rate: self.config.taker_fee_rate,
-            user_add_rate: self.config.maker_fee_rate,
+            user_cross_rate: rates.user_cross,
+            user_add_rate: rates.user_add,
+            tier: rates.tier,
+            staking_discount: rates.staking,
+            staking_bps_of_max_supply: rates.staking_bps,
+            referral_discount: rates.referral,
             daily_user_vlm,
         }
     }

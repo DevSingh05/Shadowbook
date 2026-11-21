@@ -161,3 +161,41 @@ fn funding_settlement_row_is_picked_by_hour() {
     assert!(has_funding("BTC") && has_funding("xyz:XYZ100"));
     assert!(!has_funding("@107") && !has_funding("PURR/USDC"));
 }
+
+#[test]
+fn builder_dex_assets_carry_their_fee_scale_and_growth_mode() {
+    let xyz: Meta = fixture("meta__dex_xyz.response.json");
+    let assets = assets_from_meta(&xyz, 1);
+    // xyz:XYZ100: `"deployerFeeScale": "1.0"`, `"growthMode": "enabled"`; xyz:GOLD has no
+    // growth mode (trading-rules 7.4).
+    assert_eq!(assets[0].deployer_fee_scale, Some(Decimal::ONE));
+    assert!(assets[0].growth_mode);
+    assert_eq!(assets[1].coin, "xyz:GOLD");
+    assert!(!assets[1].growth_mode);
+    assert_eq!(assets[0].dex(), Some("xyz"));
+    let main: Meta = fixture("meta.response.json");
+    let btc = &assets_from_meta(&main, 0)[0];
+    assert_eq!(
+        (btc.deployer_fee_scale, btc.growth_mode, btc.dex()),
+        (None, false, None)
+    );
+}
+
+#[test]
+fn spot_pairs_map_to_assets_by_pair_index() {
+    let spot: sb_types::info::SpotMeta = fixture("spotMeta.response.json");
+    let assets = sb_feed::meta::assets_from_spot_meta(&spot);
+    let get = |coin: &str| assets.iter().find(|a| a.coin == coin).expect(coin);
+    // PURR/USDC is pair 0; every other pair is `@index` (info.md 3.1). HYPE is token 150, pair
+    // `@107`, asset 10107; sizes use the base token's szDecimals.
+    let purr = get("PURR/USDC");
+    assert_eq!((purr.asset_id, purr.sz_decimals), (10_000, 0));
+    let hype = get("@107");
+    assert_eq!((hype.asset_id, hype.sz_decimals), (10_107, 2));
+    let pair = hype.spot.as_ref().expect("spot");
+    assert_eq!((pair.base.name.as_str(), pair.base.index), ("HYPE", 150));
+    assert_eq!((pair.quote.name.as_str(), pair.quote.index), ("USDC", 0));
+    assert_eq!(pair.quote.wei_decimals, 8);
+    assert!(hype.is_spot() && hype.dex().is_none());
+    assert_eq!(assets.len(), spot.universe.len());
+}
