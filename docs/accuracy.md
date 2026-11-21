@@ -191,6 +191,17 @@ What it means:
 - **In-block ordering, checked separately.** Hyperliquid runs a block's cancels before its GTC and IOC orders (order book docs). Replaying each block's cancels before its trades (`SB_CANCEL_FIRST=1 sb-calibrate evaluate`) moves 259 of the 1,345 early BTC fills into the bounds, but changes the point error by under 0.01 points, so it stays an evaluation option, not an engine change.
 - **Churn setting.** On this session the best BTC cell is `churn_share` 0.6 (8.40% vs 8.75%) and the best SOL cell is 0 (1.84%). Given the bias above, the shipped values are left alone.
 
+### A fee-less target: makers ranked 6-10
+
+`sb-calibrate record --skip-top 5` followed BTC's 6th to 10th busiest makers for 70 minutes (`evaluate` now prints each wallet's queue-jump share). They are slower (median order life 2.8 s, against 0.4 s for the top five) and mostly play by time priority: two wallets at 0 % queue jumps, the others at 4 %, 7 % and 13 %. With the shipped settings and nothing tuned:
+
+| BTC, makers 6-10 | n | real fill rate | predicted | error rate | in [lo, hi] |
+|---|---|---|---|---|---|
+| All orders | 19,740 | 3.2 % | 3.4 % | 1.39 % | 99.1 % |
+| At or inside the touch | 3,655 | 5.4 % | 6.5 % | 6.18 % | 95.8 % |
+
+This is the closest the data gets to Shadowbook's users, and the fill rate is right to within 0.2 points (slightly optimistic at the touch). A second run with `--skip-top 15` drew wallets that do jump (5-36 %; one was a top-five wallet earlier in the day, since rankings drift), and its results inherit the same early bias as the top five.
+
 ## Limitations
 
 - **Short and narrow.** One 31-minute window per coin on one Saturday morning (UTC), and 5 wallets per coin. All of them are high-frequency market makers with sub-second order lifetimes. The per-coin best values could move with a different session or different wallets. No confidence intervals were computed. Differences under about 0.3 points of error rate should be treated as noise.

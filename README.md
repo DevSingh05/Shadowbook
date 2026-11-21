@@ -231,23 +231,24 @@ The demo above: the bot asks a model, buys 0.3 BTC as taker, rests a stop below 
 
 Taker fills are not estimated: a market order walks the mirrored book as it stands when the order lands. What is estimated is **when a resting limit order fills**, because the public feed shows only the total size at each price, not the orders in it. Shadowbook keeps a queue position for each paper order and moves it with trades and level changes. Fills that come from this model are marked `QUEUE~` in `scope`.
 
-To measure it, `sb-calibrate` followed the real orders of 5 market-making wallets per coin, placed a paper twin beside each one, and compared ([docs/accuracy.md](docs/accuracy.md)):
+To measure it, `sb-calibrate` follows the real orders of market-making wallets, places a paper twin beside each one, and compares the two ([docs/accuracy.md](docs/accuracy.md)). Latest run (2026-11-21, BTC, nothing tuned on it):
 
-| | BTC | ETH |
+| | Slower makers (ranked 6-10) | Fastest makers (top 5) |
 |---|---|---|
-| Orders scored | 6975 | 10379 |
-| Fill or no fill predicted correctly | 90.0 % | 94.6 % |
-| Base rate (always predict "no fill") | 81.9 % correct | 95.7 % correct |
-| Time to first fill, when both fill: median / p90 absolute error | 0 s / 7.3 s | 1.7 s / 14.3 s |
-| Real fill inside the model's optimistic-to-pessimistic bounds | 93.7 % | 96.4 % |
+| Orders scored | 19,740 | 35,098 |
+| Median order life | 2.8 s | 0.4 s |
+| Real fill rate / Shadowbook's | 3.2 % / 3.4 % | 10.0 % / 3.5 % |
+| Fill or no fill wrong | 1.4 % | 8.8 % |
+| Real fill inside the model's optimistic-to-pessimistic bounds | 99.1 % | 95.0 % |
+| Fills that time priority can't explain (priority fee) | 0-13 % per wallet | 17-45 % per wallet |
 
 Read it honestly:
 
-- **The model is pessimistic at the touch.** On BTC it predicts about half the real fill rate for orders at the best price. Queues there churn (cancel and re-quote) faster than the public data shows.
-- **On ETH it is no better than always saying "no fill".** It predicts the right number of fills, often for the wrong orders.
-- **Narrow sample.** One 31-minute window per coin, high-frequency makers with sub-second order lifetimes. Bots that rest orders for minutes, the target users, are not in it yet. Differences under about 0.3 points are noise.
+- **For bots like the target users, the fill rate is right.** Against slower makers, the closest thing in the data to a bot resting orders for seconds or minutes, the model's fill rate is within 0.2 points of reality. At the best price it is slightly optimistic (6.5 % vs 5.4 %).
+- **The fastest makers beat it, and a paper order should lose to them.** They pay Hyperliquid's priority fee, which lets an order placed in the last 400 ms jump the queue at its price. A paper order pays no fee, so it waits behind them, as it would on mainnet. Shadowbook accepts the priority-fee field but does not model it.
+- **Narrow sample.** About an hour or two per run, a handful of wallets, BTC, ETH and SOL only. Differences under about 0.3 points are noise.
 
-The per-coin settings this produced (BTC `cancel_share` 0.8, ETH 0.0) ship as the defaults.
+The per-coin settings from the first run (BTC `cancel_share` 0.8, ETH 0.0) ship as the defaults; later runs did not justify moving them.
 
 ## Roadmap
 
