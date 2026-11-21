@@ -1,0 +1,145 @@
+# Queue model accuracy
+
+Status: first measurement, 2026-11-21. Issue #28. Two 31-minute recordings, one coin each. Read the limitations section before quoting any number.
+
+## Summary
+
+- The estimator gets right whether a real maker order fills during its life on **90.0 % of BTC orders** and **94.6 % of ETH orders** (best `cancel_share` per coin).
+- **`cancel_share` barely matters.** Over the whole sweep from 0 to 1, the error rate moves by 0.1 percentage points on BTC and 0.2 on ETH. The best value is 0.8 on BTC and 0.0 on ETH, but neither is clearly better than its neighbours.
+- **The main error is pessimism at the touch, and no `cancel_share` can fix it.** On BTC, 586 of the 1263 orders that really filled (46 %) filled *before* the optimistic bound (`ahead_lo`, which assumes every cancel was ahead of us) allowed. The queue at the touch turns over faster than the visible net size change shows: levels are cancelled and re-quoted inside the same 0.5 s window, so the level size stays put while its contents change. This is failure mode 2 of `market-data-measurements.md` 8.5, now measured.
+- On ETH the estimator is **worse than always predicting "no fill"** (error 5.4 % against a 4.3 % base rate). It predicts the right *number* of fills (4.3 % predicted, 4.3 % real), but often for the wrong orders.
+- When paper and real both fill, the time to first fill error has a median of 0 s on BTC (1.2 s at the touch) and 1.7 s on ETH, with p90 of 7-14 s.
+
+Recommended values: **BTC `cancel_share = 0.8`, ETH `cancel_share = 0.0`**. Because the metric is so flat, keeping the default 0.5 for both costs at most 0.06 points of error rate. The finding that matters more is the structural bias above, which needs a model change rather than a different scalar (see "What this suggests").
+
+## Method
+
+Code: `crates/sb-calibrate` (binary `sb-calibrate`).
+
+### Recording (`sb-calibrate record`)
+
+All of it comes from Hyperliquid's public websocket. Nothing is signed or sent for any wallet.
+
+1. Subscribe to `l2` (snapshot plus diffs), `l2Book`, `bbo`, `trades` and `activeAssetCtx` for one coin.
+2. For the first 60 s, count the **passive side** of every trade. `trades.users` is `[buyer, seller]` and the taker is the buyer when `side == "B"`, so the maker is the other address. Self-trades are skipped.
+3. Subscribe to `orderUpdates` and `userFills` for the 5 most frequent makers. Hyperliquid documents a limit of 10 unique users per IP across user subscriptions (`websocket.md` section 7). Two recorders ran at once, so each got 5.
+4. Write every frame with its local receive time in the `fixtures/ws/*.all.jsonl` format. User frames are cut down to the recorded coin, and `userFills` snapshots (fills from before the recording) are dropped. One `sbCalibrate` line lists the followed wallets.
+
+### Evaluation (`sb-calibrate evaluate`)
+
+- **The estimator is Shadowbook's own code.** Each order gets its own `sb_engine::QueueState`, fed the same way `Engine::sample_book`, `Engine::sample_bbo`, `Engine::on_trade` and the `Gap` handler feed it. The book is kept by `sb_engine::Market`, and market events come from the recording via `sb_feed::replay`, the same path `shadowbook serve --replay` uses. Nothing was re-implemented and sb-engine was not changed.
+- **Orders.** An order counts when its first `orderUpdates` row has `status: "open"` and `sz == origSz`. Excluded: orders with any `crossed: true` fill (they took liquidity), orders modified to another price, and orders placed before the first book. Rejected orders (`badAloPxRejected` and the like) never rest, so they are never counted. The real lifetime ends at the first non-`open` status, at the fill that completes the size, or at the end of the recording.
+- **Paper twin.** At the real order's `timestamp` T0, a paper order of the same side, price and size is placed. It gets `ahead` from the book state before block T0 (rule 1). Trades of block T0 and later then apply rule 2. Paper orders are independent of one another (`paper_used = 0`), and fills are not rounded to lots.
+- **Self-correction.** The real order sits in the public book at exactly the twin's queue position, but a paper order never does. So the real order's remaining size is subtracted from every sample of its price while it rests. Without this, the clamp (rule 4) could never take the estimate below the order's own size, and the model would look more pessimistic than it is.
+- **Compared:**
+  - *Filled or not*, inside the real lifetime. With 0/1 predictions the Brier score is the error rate.
+  - *Filled size* inside the lifetime, divided by the original size (absolute error and signed bias).
+  - *Time to first fill*, for orders that really filled. The paper twin is allowed up to 60 s after the real first fill, so a late paper fill still gives an error. "TTF never" counts real fills the twin did not match even late.
+  - *Bounds coverage*: the real first fill falls between the first moment the optimistic bound (`ahead_lo`) and the pessimistic bound (`ahead_hi`) would have filled, where "never" counts as +infinity. An unfilled real order is covered when the pessimistic bound did not fill either. "Before lo" means the real order filled earlier than even the optimistic bound allows. "After hi" means it filled later than the pessimistic bound, or never filled although that bound did.
+- **Sweep.** `cancel_share` from 0.0 to 1.0 in steps of 0.1. The best value has the lowest error rate, with ties broken by median |TTF error| and then size error.
+- **Subsets.** Orders are split by the price at placement: *at or inside the touch*, or *behind* it.
+
+### Selection bias and how it was handled
+
+Wallets found through `trades` are wallets that get filled. To limit the bias:
+
+- **Wallets were picked once, from the first 60 s.** Every order they placed after that is scored, whether or not it filled. Selection depends on the wallet, not on how any scored order turned out.
+- **Cancelled-unfilled orders are kept.** They are 82 % of BTC orders and 96 % of ETH orders, and they are what produces the false-fill counts.
+
+What remains: the sample is 5 high-frequency market makers per coin. They quote at or near the touch, cancel within about a second (median lifetime 0.7 s) and get maker rebates. Slow bots resting orders for minutes, the target users of Shadowbook, are not in it.
+
+## Data
+
+| | BTC | ETH |
+|---|---|---|
+| Recorded (UTC) | 2026-11-21 08:10:50 to 08:41:49 | same |
+| Duration | 31.0 min | 31.0 min |
+| Websocket reconnects / feed gaps | 0 / 0 | 0 / 0 |
+| Trades | 12850 | 4338 |
+| `l2` book states / `bbo` updates | 3437 / 18987 | 3437 / 17785 |
+| Makers followed (distinct makers seen in warm-up) | 5 (62) | 5 (43) |
+| Order updates / fill rows (coin only) | 82904 / 2088 | 46148 / 847 |
+| Orders opened / excluded crossed / scored | 7019 / 44 / 6975 | 10449 / 70 / 10379 |
+| Still open at end (censored) | 18 | 9 |
+| Median / p90 order lifetime | 0.70 s / 3.68 s | 0.72 s / 3.49 s |
+| Real orders filled | 1263 (18.1 %) | 449 (4.3 %) |
+| Median / p90 real time to first fill | 0.53 s / 2.85 s | 0.60 s / 2.77 s |
+
+The recordings are in `.research/calibrate/` (`BTC.calib.jsonl` 32 MB, `ETH.calib.jsonl` 20 MB), which git ignores. They are not committed.
+
+## Results
+
+Column key:
+
+- Error = Brier with 0/1 predictions.
+- Base = error of always predicting "no fill", which equals the real fill rate.
+- Size err = mean |paper − real filled size| / order size.
+- TTF = time to first fill: paper − real, in seconds. A positive signed value means paper is late.
+- Cov = share of orders inside [lo, hi].
+
+### All orders
+
+| Coin | cancel_share | Error | Base | Pred / real fill rate | False / missed fills | Size err (bias) | TTF med abs / p90 abs / med signed | Cov (before lo / after hi) |
+|---|---|---|---|---|---|---|---|---|
+| BTC | 0.0 | 0.1005 | 0.181 | 0.123 / 0.181 | 149 / 552 | 0.0493 (−0.030) | 0.00 / 7.92 / 0.00 | 0.892 (586 / 166) |
+| BTC | 0.5 (default) | 0.1004 | 0.181 | 0.125 / 0.181 | 156 / 544 | 0.0490 (−0.029) | 0.00 / 7.57 / 0.00 | 0.892 (586 / 166) |
+| BTC | **0.8 (best)** | **0.0999** | 0.181 | 0.127 / 0.181 | 160 / 537 | 0.0490 (−0.028) | 0.00 / 7.25 / 0.00 | 0.892 (586 / 166) |
+| BTC | 1.0 | 0.1006 | 0.181 | 0.129 / 0.181 | 168 / 534 | 0.0488 (−0.026) | 0.00 / 7.01 / 0.00 | 0.892 (586 / 166) |
+| ETH | **0.0 (best)** | **0.0539** | 0.043 | 0.043 / 0.043 | 277 / 282 | 0.0188 (−0.007) | 1.70 / 14.29 / 1.41 | 0.946 (272 / 287) |
+| ETH | 0.5 (default) | 0.0545 | 0.043 | 0.045 / 0.043 | 292 / 274 | 0.0190 (−0.005) | 1.54 / 12.92 / 1.29 | 0.946 (272 / 287) |
+| ETH | 0.8 | 0.0553 | 0.043 | 0.048 / 0.043 | 312 / 262 | 0.0195 (−0.004) | 1.29 / 10.99 / 1.08 | 0.946 (272 / 287) |
+| ETH | 1.0 | 0.0560 | 0.043 | 0.051 / 0.043 | 331 / 250 | 0.0199 (−0.003) | 1.14 / 10.99 / 0.79 | 0.946 (272 / 287) |
+
+### At or inside the touch at placement (BTC 4173 orders, ETH 6765)
+
+| Coin | cancel_share | Error | Base | Pred / real fill rate | False / missed fills | TTF med abs / p90 abs / med signed | Cov (before lo / after hi) |
+|---|---|---|---|---|---|---|---|
+| BTC | 0.0 | 0.1577 | 0.196 | 0.098 / 0.196 | 125 / 533 | 1.27 / 13.17 / 1.23 | 0.832 (560 / 139) |
+| BTC | 0.8 | 0.1565 | 0.196 | 0.104 / 0.196 | 135 / 518 | 1.21 / 12.81 / 1.20 | 0.832 (560 / 139) |
+| BTC | 1.0 | 0.1570 | 0.196 | 0.106 / 0.196 | 140 / 515 | 1.19 / 12.28 / 1.13 | 0.832 (560 / 139) |
+| ETH | 0.0 | 0.0804 | 0.064 | 0.063 / 0.064 | 268 / 276 | 1.77 / 14.29 / 1.56 | 0.920 (266 / 278) |
+| ETH | 1.0 | 0.0837 | 0.064 | 0.076 / 0.064 | 322 / 244 | 1.16 / 11.02 / 0.87 | 0.920 (266 / 278) |
+
+### Behind the touch at placement (BTC 2802 orders, ETH 3614)
+
+Error is 1.5-1.7 % on BTC and 0.4 % on ETH at every `cancel_share`, and bounds coverage is 98-99.6 %. When these orders fill, it is almost always through a sweep that prints at or through the price in one block. Rule 2's `V_through` is exact for those, so paper and real fill in the same block (median TTF error 0 s).
+
+The full 11-row tables for each subset are printed by `evaluate` (see "Reproduce").
+
+## Reading the results
+
+1. **`cancel_share` is not the main accuracy setting for these makers.** It only acts on net shrinkage of a level between samples. At the touch on BTC and ETH, the level usually *grows* or stays put while its contents churn, so rule 3 rarely fires. The clamp (rule 4) and trades do almost all the work, and neither depends on `cancel_share`.
+2. **The estimator is pessimistic at the touch.** On BTC it predicts half the real fill rate (10 % against 20 %) and misses 515-533 real fills. Example from the recording: an ask joins a level showing 25.7 BTC. 0.2 s later a 0.0015 BTC buy fills it, while the level still shows 43-54 BTC. Under price-time priority, everything that was ahead must have been cancelled and replaced behind within a few hundred ms, with no visible net change.
+3. **On ETH the model is roughly unbiased in count but noisy in which orders fill.** About 280 false fills and 280 missed fills in 10379 orders. Higher `cancel_share` trades missed fills for false fills one for one, which is why the error rate barely moves.
+4. **Timing**, when both fill, is good at the median (0-1.8 s) and loose in the tail (p90 7-14 s). Higher `cancel_share` tightens the tail on both coins (ETH p90 14.3 s → 11.0 s).
+
+## What this suggests (not implemented, sb-engine untouched)
+
+- Use the order count `n` carried by `bbo` and `l2` snapshots to detect churn: `n` changing while `sz` does not means orders were cancelled and re-added. Attributing that hidden turnover to the queue ahead, for example by decaying `ahead` toward 0 at the observed churn rate, would target the 46 % "before lo" fills on BTC directly. A scalar in [0, 1] cannot.
+- Keep a scalar `cancel_share` for now. The data does not separate values inside 0.5-1.0 on BTC or 0.0-0.5 on ETH.
+- Re-measure with makers that rest for minutes, which is closer to Shadowbook's users (see limitations).
+
+## Limitations
+
+- **Short and narrow.** One 31-minute window per coin on one Saturday morning (UTC), and 5 wallets per coin. All of them are high-frequency market makers with sub-second order lifetimes. The per-coin best values could move with a different session or different wallets. No confidence intervals were computed. Differences under about 0.3 points of error rate should be treated as noise.
+- **Wallet mix not broken down.** `orderUpdates` frames do not name the wallet, so results are not split per maker. One wallet may dominate the order count.
+- **Fills are not rounded to lots** and paper orders do not compete with one another. The engine does both. The effect on these metrics is small, but it is not zero.
+- **Intra-block order is unknown.** The twin is placed before the trades of its own block (failure mode 7), so a real order placed and hit in the same block can be credited or missed wrongly.
+- **Selection.** The wallets were chosen because they get filled. Their unfilled orders are kept, but the sample still says nothing about bots that rest orders far from the touch for minutes.
+- **The bounds-coverage test is a timing test.** The real queue position is never observed. Coverage means the real first fill fell between the moments the two bounds would have filled. It is not a check of the size ahead.
+- **Censoring.** 18 BTC and 9 ETH orders were still open at the end and are scored up to the last event. Paper fills after a real cancel are ignored for fill/no-fill, which is the right comparison, but it hides what a paper order would have done had it stayed.
+
+## Reproduce
+
+```sh
+cargo build --release -p sb-calibrate
+# both at once is fine: 5 + 5 user subscriptions stay inside the 10-user-per-IP limit
+target/release/sb-calibrate record --coin BTC --out .research/calibrate/BTC.calib.jsonl --duration-secs 1860 --max-users 5 &
+target/release/sb-calibrate record --coin ETH --out .research/calibrate/ETH.calib.jsonl --duration-secs 1860 --max-users 5 &
+wait
+target/release/sb-calibrate evaluate .research/calibrate/BTC.calib.jsonl .research/calibrate/ETH.calib.jsonl \
+  --json .research/calibrate/results.json
+cargo test -p sb-calibrate   # unit tests of the evaluation math and the replay driver
+```
+
+`evaluate` takes about a second for both files. It prints the load statistics and three 11-row tables per coin (all, touch, behind), and `--json` writes every number.

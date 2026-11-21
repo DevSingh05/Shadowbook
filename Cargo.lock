@@ -1684,6 +1684,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "sb-calibrate"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "futures-util",
+ "rust_decimal",
+ "rust_decimal_macros",
+ "sb-core",
+ "sb-engine",
+ "sb-feed",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+]
+
+[[package]]
 name = "sb-core"
 version = "0.1.0"
 dependencies = [

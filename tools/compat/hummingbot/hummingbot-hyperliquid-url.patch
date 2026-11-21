@@ -1,0 +1,25 @@
+diff --git a/hummingbot/connector/derivative/hyperliquid_perpetual/hyperliquid_perpetual_constants.py b/hummingbot/connector/derivative/hyperliquid_perpetual/hyperliquid_perpetual_constants.py
+index 2d6d85481..6c17bfdcc 100644
+--- a/hummingbot/connector/derivative/hyperliquid_perpetual/hyperliquid_perpetual_constants.py
++++ b/hummingbot/connector/derivative/hyperliquid_perpetual/hyperliquid_perpetual_constants.py
+@@ -1,3 +1,5 @@
++import os
++
+ from hummingbot.core.api_throttler.data_types import LinkedLimitWeightPair, RateLimit
+ from hummingbot.core.data_type.in_flight_order import OrderState
+ 
+@@ -27,11 +29,12 @@ MARKET_ORDER_SLIPPAGE = 0.05
+ DOMAIN = EXCHANGE_NAME
+ TESTNET_DOMAIN = "hyperliquid_perpetual_testnet"
+ 
+-PERPETUAL_BASE_URL = "https://api.hyperliquid.xyz"
++# Override to point the mainnet domain at a Hyperliquid-compatible API such as Shadowbook
++PERPETUAL_BASE_URL = os.environ.get("HYPERLIQUID_PERPETUAL_BASE_URL", "https://api.hyperliquid.xyz").rstrip("/")
+ 
+ TESTNET_BASE_URL = "https://api.hyperliquid-testnet.xyz"
+ 
+-PERPETUAL_WS_URL = "wss://api.hyperliquid.xyz/ws"
++PERPETUAL_WS_URL = os.environ.get("HYPERLIQUID_PERPETUAL_WS_URL", "wss://api.hyperliquid.xyz/ws")
+ 
+ TESTNET_WS_URL = "wss://api.hyperliquid-testnet.xyz/ws"
+ 

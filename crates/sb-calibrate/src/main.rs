@@ -1,0 +1,92 @@
+//! `sb-calibrate`: measures how well Shadowbook's queue estimator
+//! (`docs/spec/market-data-measurements.md` section 8) predicts real makers' fills.
+//!
+//! - `record` reads Hyperliquid's public websocket only: book, bbo and trades for one coin, plus
+//!   the public `orderUpdates` and `userFills` of a few maker wallets found in `trades.users`.
+//!   Nothing is signed and nothing is sent on anyone's behalf.
+//! - `evaluate` replays a recording, runs the estimator on every maker order as if it were a paper
+//!   order placed at the same time and price, and compares with what really happened.
+
+mod evaluate;
+mod metrics;
+mod record;
+
+use std::path::PathBuf;
+
+use clap::{Parser, Subcommand};
+
+#[derive(Parser)]
+#[command(
+    name = "sb-calibrate",
+    about = "Calibrate the queue model against real makers"
+)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Record market data and maker wallets' orders and fills to a JSONL file.
+    Record {
+        /// Coin to record, e.g. BTC.
+        #[arg(long)]
+        coin: String,
+        /// Output JSONL file.
+        #[arg(long)]
+        out: PathBuf,
+        /// Total recording time in seconds.
+        #[arg(long, default_value_t = 1800)]
+        duration_secs: u64,
+        /// Seconds of trades used to pick maker wallets before subscribing to them.
+        #[arg(long, default_value_t = 60)]
+        warmup_secs: u64,
+        /// Maker wallets to follow. Hyperliquid allows 10 unique users across user
+        /// subscriptions per IP, shared by every recorder running on the machine.
+        #[arg(long, default_value_t = 5)]
+        max_users: usize,
+        /// Websocket URL (public, read-only).
+        #[arg(long, default_value = "wss://api.hyperliquid.xyz/ws")]
+        ws_url: String,
+    },
+    /// Replay one or more recordings and score the estimator over a cancel_share sweep.
+    Evaluate {
+        /// Recording files (one coin each).
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Seconds after a real fill a late paper fill still counts for time-to-fill error.
+        #[arg(long, default_value_t = 60)]
+        late_secs: u64,
+        /// Write the full results as JSON here.
+        #[arg(long)]
+        json: Option<PathBuf>,
+    },
+}
+
+fn main() -> anyhow::Result<()> {
+    match Cli::parse().cmd {
+        Cmd::Record {
+            coin,
+            out,
+            duration_secs,
+            warmup_secs,
+            max_users,
+            ws_url,
+        } => {
+            let rt = tokio::runtime::Runtime::new()?;
+            rt.block_on(record::run(record::RecordConfig {
+                coin,
+                out,
+                duration_secs,
+                warmup_secs,
+                max_users: max_users.min(10),
+                ws_url,
+            }))
+        }
+        Cmd::Evaluate {
+            files,
+            late_secs,
+            json,
+        } => evaluate::run(&files, late_secs * 1000, json.as_deref()),
+    }
+}

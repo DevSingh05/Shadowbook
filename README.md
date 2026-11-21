@@ -16,6 +16,7 @@ A paper exchange that answers like Hyperliquid, so your bot can lose imaginary m
 ![status](https://img.shields.io/badge/status-early%20development-orange)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 ![rust](https://img.shields.io/badge/built%20with-Rust-b7410e)
+![CI](https://github.com/DevSingh05/Shadowbook/actions/workflows/ci.yml/badge.svg)
 
 </div>
 
