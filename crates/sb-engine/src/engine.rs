@@ -707,6 +707,12 @@ impl Engine {
                     Err(e) => CommandOutcome::Error(e.into()),
                 }
             }
+            Command::TopUpIsolatedOnlyMargin { coin, leverage } => {
+                match self.top_up_isolated_margin(account, &coin, leverage) {
+                    Ok(()) => CommandOutcome::Default,
+                    Err(e) => CommandOutcome::Error(e.into()),
+                }
+            }
             Command::ScheduleCancel { time } => {
                 if time.is_some_and(|t| {
                     t < self
@@ -1442,6 +1448,37 @@ impl Engine {
         Ok(())
     }
 
+    /// `topUpIsolatedOnlyMargin`: add what brings the isolated position's margin (its equity at
+    /// the mark) up to `notional / leverage`; nothing when it is already there
+    /// ([`policy::top_up_amount`]).
+    fn top_up_isolated_margin(
+        &mut self,
+        account: &Address,
+        coin: &str,
+        leverage: Decimal,
+    ) -> Result<(), &'static str> {
+        let meta = self.assets.get(coin).ok_or(policy::ERR_UNKNOWN_ASSET)?;
+        if leverage < Decimal::ONE || leverage > Decimal::from(meta.max_leverage) {
+            return Err(policy::ERR_INVALID_LEVERAGE);
+        }
+        let acct = self
+            .accounts
+            .get(account)
+            .ok_or(policy::ERR_NO_ISOLATED_POSITION)?;
+        let pos = acct
+            .positions
+            .get(coin)
+            .filter(|p| !p.szi.is_zero() && self.isolated_in(acct, coin))
+            .ok_or(policy::ERR_NO_ISOLATED_POSITION)?;
+        let mark = self.reference_px(coin).unwrap_or_else(|| pos.entry_px());
+        let equity = pos.iso_raw_usd + pos.szi * mark;
+        let amount = policy::top_up_amount(pos.szi.abs() * mark, equity, leverage);
+        if amount.is_zero() {
+            return Ok(());
+        }
+        self.update_isolated_margin(account, coin, amount)
+    }
+
     // ---------------------------------------------------------------------------------------
     // Trigger orders and TP/SL groupings
     // ---------------------------------------------------------------------------------------
@@ -1717,9 +1754,10 @@ impl Engine {
         } else {
             self.config.maker_fee_rate
         };
+        // Backstop and ADL fills are transfers at the mark, not trades: no fee.
         let backstop = liquidation
             .as_ref()
-            .is_some_and(|l| l.method == LiquidationMethod::Backstop);
+            .is_some_and(|l| l.method != LiquidationMethod::Market);
         let fee = if backstop {
             zero
         } else {
@@ -1779,6 +1817,7 @@ impl Engine {
         let tid = self.next_tid;
         self.next_tid += 1;
         let dir = match &liquidation {
+            Some(l) if l.method == LiquidationMethod::Adl => policy::ADL_DIR.to_string(),
             Some(l) => policy::liquidation_dir(l.isolated, start_position > zero),
             None => change.dir,
         };
@@ -1801,7 +1840,7 @@ impl Engine {
             fee_token: "USDC".into(),
             queue,
             liquidation: liquidation.map(|l| FillLiquidation {
-                liquidated_user: account.clone(),
+                liquidated_user: l.liquidated_user.unwrap_or_else(|| account.clone()),
                 mark_px: l.mark_px,
                 method: l.method,
             }),
@@ -1814,7 +1853,12 @@ impl Engine {
     }
 
     /// Cancel resting reduce-only orders that no longer reduce the position (trading-rules 2.4).
-    fn sweep_reduce_only(&mut self, account: &Address, coin: &str, fx: &mut Vec<Effect>) {
+    pub(crate) fn sweep_reduce_only(
+        &mut self,
+        account: &Address,
+        coin: &str,
+        fx: &mut Vec<Effect>,
+    ) {
         let Some(acct) = self.accounts.get(account) else {
             return;
         };

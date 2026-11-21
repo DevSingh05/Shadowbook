@@ -11,7 +11,7 @@ use crate::format::{
     Annotation, AnnotationRec, AnnotationRequest, FORMAT_VERSION, HeaderRec, Input, LinkRec,
     StepOut,
 };
-use crate::{Error, SessionMeta, io_err, segment_name};
+use crate::{Error, SessionMeta, io_err, segment_name, segment_name_gz};
 
 /// Where and how often a session is written.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,17 +24,26 @@ pub struct RecorderConfig {
     pub checkpoint_every_ms: u64,
     /// ... or after this many steps, whichever comes first.
     pub checkpoint_every_steps: u64,
+    /// Gzip each segment once it is closed (`000000.jsonl.gz`), on a background thread. The
+    /// segment being written stays plain, so a live session can be tailed.
+    pub compress_closed: bool,
+    /// An idle clock tick (see [`Recorder::clock`]) is still written once this much exchange
+    /// time has passed since the last written step, so a reader of a live session sees time
+    /// move.
+    pub clock_heartbeat_ms: u64,
 }
 
 impl RecorderConfig {
     /// Defaults for `dir`: 256 MiB segments, a checkpoint every minute of exchange time or
-    /// every 20000 steps.
+    /// every 20000 steps, closed segments left plain, an idle clock heartbeat every second.
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
             segment_bytes: 256 * 1024 * 1024,
             checkpoint_every_ms: 60_000,
             checkpoint_every_steps: 20_000,
+            compress_closed: false,
+            clock_heartbeat_ms: 1_000,
         }
     }
 }
@@ -44,7 +53,13 @@ const MAX_PENDING_LINKS: usize = 10_000;
 
 struct PendingLink {
     id: String,
+    /// The address the note named.
+    user: String,
+    /// The account it resolves to; the address itself while the engine does not know it.
     account: String,
+    /// False while the address was unknown: it is resolved again when an order comes, since
+    /// an agent approved after the note acts for its master.
+    resolved: bool,
     cloid: Option<String>,
     /// The newest request id recorded before the note. A note without a cloid explains the
     /// next order request, so a request already in flight (submitted before the note, landing
@@ -73,6 +88,10 @@ pub struct Recorder {
     pending: Vec<PendingLink>,
     /// The newest request id among the recorded `submit` and `execute` inputs.
     last_request: Option<u64>,
+    /// An idle clock tick held back (see [`Recorder::clock`]), with the engine time after it.
+    pending_clock: Option<(Input, u64)>,
+    /// Background compressions of closed segments.
+    compressing: Vec<std::thread::JoinHandle<Result<(), Error>>>,
 }
 
 impl Recorder {
@@ -112,6 +131,8 @@ impl Recorder {
             annotations: 0,
             pending: Vec::new(),
             last_request: None,
+            pending_clock: None,
+            compressing: Vec::new(),
         };
         r.write_header()?;
         r.checkpoint(engine)?;
@@ -140,6 +161,32 @@ impl Recorder {
         Ok(fx)
     }
 
+    /// Records a clock tick that was just applied to `engine` (an [`Input::Event`] of
+    /// [`sb_core::MarketEvent::Clock`]). A tick that caused nothing only moved time forward, so
+    /// it is held back instead of written: the newest held tick is written before the next
+    /// record of any kind, when [`RecorderConfig::clock_heartbeat_ms`] of exchange time has
+    /// passed since the last written step, and at [`Recorder::finish`]. Replaying that one tick
+    /// gives the state the skipped ones did (the determinism check compares every checkpoint),
+    /// and a server idling on the synthetic clock writes one line a second instead of twenty.
+    pub fn clock(
+        &mut self,
+        input: &Input,
+        effects: &[Effect],
+        engine: &Engine,
+    ) -> Result<(), Error> {
+        let now = engine.now();
+        if effects.is_empty() && now.saturating_sub(self.last_time_ms) < self.cfg.clock_heartbeat_ms
+        {
+            self.pending_clock = Some((input.clone(), now));
+            return Ok(());
+        }
+        if effects.is_empty() {
+            // A heartbeat: this tick stands for the held one too.
+            self.pending_clock = None;
+        }
+        self.step(input, effects, engine)
+    }
+
     /// Records one step that was just applied to `engine` and returned `effects`, then links
     /// waiting annotations to the orders it placed and writes a checkpoint or starts a new
     /// segment when due.
@@ -149,6 +196,7 @@ impl Recorder {
         effects: &[Effect],
         engine: &Engine,
     ) -> Result<(), Error> {
+        self.write_pending_clock()?;
         self.seq += 1;
         if let Input::Submit(s) | Input::Execute(s) = input {
             self.last_request = Some(
@@ -165,7 +213,7 @@ impl Recorder {
             input,
             effects,
         })?;
-        self.link(effects, time_ms)?;
+        self.link(effects, time_ms, engine)?;
         self.steps_since_checkpoint += 1;
         if self.segment_written >= self.cfg.segment_bytes {
             self.rotate(engine)?;
@@ -177,14 +225,38 @@ impl Recorder {
         Ok(())
     }
 
-    /// Stores an annotation. Its time defaults to the engine's; its account is the one the user
-    /// resolves to. It is linked to the order carrying its `cloid` (at once when that order is
-    /// already placed) or, without one, to the next order request its account sends.
+    /// Writes the held-back idle clock tick, if any, as a step of its own.
+    fn write_pending_clock(&mut self) -> Result<(), Error> {
+        let Some((input, time_ms)) = self.pending_clock.take() else {
+            return Ok(());
+        };
+        self.seq += 1;
+        self.last_time_ms = time_ms;
+        self.steps_since_checkpoint += 1;
+        self.line(&StepOut {
+            k: "step",
+            seq: self.seq,
+            time_ms,
+            input: &input,
+            effects: &[],
+        })
+    }
+
+    /// Stores an annotation. Its time defaults to the engine's and is kept within the session
+    /// (from its starting time to now; the asked time is kept in `requested_time_ms` when it
+    /// was outside); its account is the one the user resolves to. It is linked to the order
+    /// carrying its `cloid` (at once when that order is already placed) or, without one, to
+    /// the next order request its account sends. Call [`Recorder::flush`] before telling the
+    /// bot it is stored.
     pub fn annotate(
         &mut self,
         request: AnnotationRequest,
         engine: &Engine,
     ) -> Result<Annotation, Error> {
+        self.write_pending_clock()?;
+        let now = engine.now();
+        let asked = request.time.unwrap_or(now);
+        let time_ms = asked.clamp(self.first_time_ms.min(now), now);
         let user = request.user.to_ascii_lowercase();
         let account = engine.resolve_signer(&user).map(str::to_string);
         // A note about an order that is already placed links to it at once.
@@ -210,7 +282,8 @@ impl Recorder {
             id: format!("a{}", self.next_annotation),
             account: account.clone(),
             user: user.clone(),
-            time_ms: request.time.unwrap_or_else(|| engine.now()),
+            time_ms,
+            requested_time_ms: (time_ms != asked).then_some(asked),
             kind: request.kind,
             text: request.text,
             data: request.data,
@@ -237,6 +310,7 @@ impl Recorder {
                     oid,
                     cloid,
                     time_ms: engine.now(),
+                    account: None,
                 },
             })?;
             return Ok(Annotation {
@@ -249,8 +323,11 @@ impl Recorder {
         }
         self.pending.push(PendingLink {
             id: annotation.id.clone(),
-            // An address the engine does not know yet opens its account on its first order.
-            account: account.unwrap_or(user),
+            resolved: account.is_some(),
+            // An address the engine does not know yet opens its account on its first order, or
+            // becomes an agent of a master (resolved again when an order comes).
+            account: account.unwrap_or_else(|| user.clone()),
+            user,
             cloid: annotation.cloid.clone(),
             after_request: self.last_request,
         });
@@ -262,8 +339,18 @@ impl Recorder {
         self.out.flush().map_err(io_err(&self.dir))
     }
 
-    /// Writes the final state and a `session.json` summary, and syncs everything to disk.
+    /// Writes the final state and a `session.json` summary, and syncs everything to disk. Waits
+    /// for closed segments still being compressed (a failed compression leaves the plain
+    /// segment in place and is only logged).
     pub fn finish(mut self, engine: &Engine) -> Result<SessionMeta, Error> {
+        self.write_pending_clock()?;
+        for job in std::mem::take(&mut self.compressing) {
+            match job.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => tracing::warn!(error = %e, "compressing a closed segment failed"),
+                Err(_) => tracing::warn!("compressing a closed segment panicked"),
+            }
+        }
         let engine_json = serde_json::to_string(engine)?;
         self.raw_line(&format!(
             r#"{{"k":"end","seq":{},"time_ms":{},"engine":{engine_json}}}"#,
@@ -286,11 +373,41 @@ impl Recorder {
         Ok(meta)
     }
 
-    fn link(&mut self, effects: &[Effect], time_ms: u64) -> Result<(), Error> {
+    fn link(&mut self, effects: &[Effect], time_ms: u64, engine: &Engine) -> Result<(), Error> {
         if self.pending.is_empty() {
             return Ok(());
         }
-        let mut links: Vec<(String, u64, Option<String>)> = Vec::new();
+        let orders = effects.iter().any(|e| {
+            matches!(
+                e,
+                Effect::OrderUpdate { .. }
+                    | Effect::CommandResult {
+                        outcome: CommandOutcome::Order(_),
+                        ..
+                    }
+            )
+        });
+        if !orders {
+            return Ok(());
+        }
+        // Addresses unknown when their note was taken may be agents by now.
+        let mut resolved_now: Vec<String> = Vec::new();
+        for p in self.pending.iter_mut().filter(|p| !p.resolved) {
+            if let Some(acct) = engine.resolve_signer(&p.user)
+                && acct != p.user
+            {
+                p.account = acct.to_string();
+                p.resolved = true;
+                resolved_now.push(p.id.clone());
+            }
+        }
+        let mut links: Vec<(String, u64, Option<String>, Option<String>)> = Vec::new();
+        let late = |id: &str, account: &str| {
+            resolved_now
+                .iter()
+                .any(|x| x == id)
+                .then(|| account.to_string())
+        };
         for effect in effects {
             match effect {
                 // An order that carries the cloid a note waits for.
@@ -301,7 +418,12 @@ impl Recorder {
                     self.pending.retain(|p| {
                         let hit = p.account == order.account && p.cloid.as_deref() == Some(&c);
                         if hit {
-                            links.push((p.id.clone(), order.oid, Some(c.clone())));
+                            links.push((
+                                p.id.clone(),
+                                order.oid,
+                                Some(c.clone()),
+                                late(&p.id, &p.account),
+                            ));
                         }
                         !hit
                     });
@@ -324,7 +446,7 @@ impl Recorder {
                             && p.cloid.is_none()
                             && p.after_request.is_none_or(|r| *request_id > r);
                         if hit {
-                            links.push((p.id.clone(), oid, cloid.clone()));
+                            links.push((p.id.clone(), oid, cloid.clone(), late(&p.id, &p.account)));
                         }
                         !hit
                     });
@@ -332,7 +454,7 @@ impl Recorder {
                 _ => {}
             }
         }
-        for (annotation, oid, cloid) in links {
+        for (annotation, oid, cloid, account) in links {
             self.line(&Tagged {
                 k: "link",
                 rec: &LinkRec {
@@ -341,6 +463,7 @@ impl Recorder {
                     oid,
                     cloid,
                     time_ms,
+                    account,
                 },
             })?;
         }
@@ -374,6 +497,12 @@ impl Recorder {
 
     fn rotate(&mut self, engine: &Engine) -> Result<(), Error> {
         self.sync()?;
+        if self.cfg.compress_closed {
+            let (dir, n) = (self.dir.clone(), self.segment);
+            self.compressing.retain(|j| !j.is_finished());
+            self.compressing
+                .push(std::thread::spawn(move || compress_segment(&dir, n)));
+        }
         self.segment += 1;
         self.out = open_segment(&self.dir, self.segment)?;
         self.segment_written = 0;
@@ -407,6 +536,30 @@ struct Tagged<'a, T: Serialize> {
     k: &'static str,
     #[serde(flatten)]
     rec: &'a T,
+}
+
+/// Gzips closed segment `n`: writes `n.jsonl.gz.tmp`, syncs it, renames it into place, then
+/// removes the plain file. A reader that finds both takes the plain one.
+fn compress_segment(dir: &Path, n: u32) -> Result<(), Error> {
+    let plain = dir.join(segment_name(n));
+    let gz = dir.join(segment_name_gz(n));
+    let tmp = dir.join(format!("{}.tmp", segment_name_gz(n)));
+    let mut input = File::open(&plain).map_err(io_err(&plain))?;
+    let out = File::create(&tmp).map_err(io_err(&tmp))?;
+    let mut enc = flate2::write::GzEncoder::new(
+        BufWriter::with_capacity(1 << 16, out),
+        flate2::Compression::default(),
+    );
+    std::io::copy(&mut input, &mut enc).map_err(io_err(&tmp))?;
+    let out = enc
+        .finish()
+        .map_err(io_err(&tmp))?
+        .into_inner()
+        .map_err(|e| io_err(&tmp)(e.into_error()))?;
+    out.sync_all().map_err(io_err(&tmp))?;
+    std::fs::rename(&tmp, &gz).map_err(io_err(&gz))?;
+    std::fs::remove_file(&plain).map_err(io_err(&plain))?;
+    Ok(())
 }
 
 fn open_segment(dir: &Path, segment: u32) -> Result<BufWriter<File>, Error> {

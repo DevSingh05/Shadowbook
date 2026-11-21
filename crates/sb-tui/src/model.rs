@@ -1,6 +1,8 @@
 //! What the scope knows about a whole session, computed once when it opens: the equity curve of
-//! every account, every fill and liquidation, and how busy each moment was. The state at the
-//! cursor itself comes from [`Session::state_at`].
+//! every account, every fill and liquidation, and how busy each moment was. A session that is
+//! still being recorded is followed with [`Model::refresh`], which reads and walks only what
+//! was added. The state at the cursor itself comes from [`Session::state_at`] and
+//! [`Session::advance`].
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -8,7 +10,7 @@ use std::path::Path;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use sb_engine::{Effect, Fill, QueueSource};
-use sb_recorder::{Annotation, Error, Input, Session};
+use sb_recorder::{Annotation, Error, Input, Session, StateAt};
 
 /// How a fill got its liquidity. Only `Taker` and `Liquidation` fills are certain: a resting
 /// order's place in the queue is estimated from the mirrored book (`Queue`), or inferred from
@@ -119,6 +121,15 @@ pub struct Model {
     pub liquidations: Vec<LiquidationMark>,
     /// The time of every step, in order.
     pub step_times: Vec<u64>,
+    /// Equity right after each `ResetAccount`, per account, in time order: what PnL is measured
+    /// from after it.
+    pub resets: BTreeMap<String, Vec<(u64, f64)>>,
+    /// The engine after the last step walked, positioned to walk on after a refresh.
+    walked: StateAt,
+    first_step_ms: Option<u64>,
+    next_sample: u64,
+    interval: u64,
+    coin_events: BTreeMap<String, u64>,
 }
 
 /// Equity samples per session, at most (plus one at every fill).
@@ -132,23 +143,60 @@ impl Model {
 
     /// Replays `session` once to collect what the timeline shows.
     pub fn build(session: Session) -> Result<Self, Error> {
-        let mut engine = session.engine_after_step(0)?;
-        let mut start_ms = None;
-        let mut next_sample = 0u64;
-        let mut interval = 1u64;
-        let mut equity: BTreeMap<String, Vec<(u64, f64)>> = BTreeMap::new();
-        let mut fills: Vec<FillRow> = Vec::new();
-        let mut liquidations = Vec::new();
-        let mut step_times = Vec::with_capacity(session.steps() as usize);
-        let mut coin_events: BTreeMap<String, u64> = BTreeMap::new();
+        let walked = session.start_state()?;
+        let mut m = Model {
+            start_ms: 0,
+            end_ms: 0,
+            accounts: Vec::new(),
+            coins: Vec::new(),
+            equity: BTreeMap::new(),
+            fills: Vec::new(),
+            liquidations: Vec::new(),
+            step_times: Vec::with_capacity(session.steps() as usize),
+            resets: BTreeMap::new(),
+            walked,
+            first_step_ms: None,
+            next_sample: 0,
+            interval: 1,
+            coin_events: BTreeMap::new(),
+            session,
+        };
+        m.walk()?;
+        Ok(m)
+    }
 
-        for step in session.steps_iter() {
-            let step = step?;
-            step.input.apply(&mut engine);
-            if start_ms.is_none() && step.time_ms > 0 {
-                start_ms = Some(step.time_ms);
-                let span = session.last_time_ms().saturating_sub(step.time_ms);
-                interval = (span / SAMPLES).max(1);
+    /// Reads what the recorder added since the session was opened or last refreshed and walks
+    /// only that. Returns true when the session grew.
+    pub fn refresh(&mut self) -> Result<bool, Error> {
+        if !self.session.refresh()? {
+            return Ok(false);
+        }
+        self.walk()?;
+        Ok(true)
+    }
+
+    /// Walks the steps not walked yet.
+    fn walk(&mut self) -> Result<(), Error> {
+        let Model {
+            session,
+            walked,
+            equity,
+            fills,
+            liquidations,
+            step_times,
+            resets,
+            first_step_ms,
+            next_sample,
+            interval,
+            coin_events,
+            ..
+        } = self;
+        let last_time_ms = session.last_time_ms();
+        session.advance_with(walked, u64::MAX, |step, engine| {
+            if first_step_ms.is_none() && step.time_ms > 0 {
+                *first_step_ms = Some(step.time_ms);
+                let span = last_time_ms.saturating_sub(step.time_ms);
+                *interval = (span / SAMPLES).max(1);
             }
             if let Input::Event(ev) = &step.input
                 && let Some(coin) = ev.coin()
@@ -163,7 +211,7 @@ impl Model {
                 match effect {
                     Effect::Fill { account, fill } => {
                         notable = true;
-                        push_fill(&mut fills, account, fill);
+                        push_fill(fills, account, fill);
                     }
                     Effect::Liquidation { account, .. } => {
                         notable = true;
@@ -177,36 +225,36 @@ impl Model {
                 }
             }
             step_times.push(step.time_ms);
-            if step.time_ms >= next_sample || notable {
-                sample(&engine, step.time_ms, &mut equity);
-                next_sample = step.time_ms.saturating_add(interval);
+            if step.time_ms >= *next_sample || notable {
+                sample(engine, step.time_ms, equity);
+                *next_sample = step.time_ms.saturating_add(*interval);
             }
-        }
-        let end_ms = step_times.last().copied().unwrap_or(session.last_time_ms());
-        sample(&engine, end_ms, &mut equity);
-        let start_ms = start_ms.unwrap_or(end_ms);
+            if let Input::ResetAccount { address, .. } = &step.input {
+                let address = address.to_ascii_lowercase();
+                if engine.has_account(&address) {
+                    resets
+                        .entry(address.clone())
+                        .or_default()
+                        .push((step.time_ms, equity_of(engine, &address)));
+                }
+            }
+        })?;
+        let end_ms = step_times.last().copied().unwrap_or(last_time_ms);
+        sample(&walked.engine, end_ms, equity);
+        self.end_ms = end_ms;
+        self.start_ms = self.first_step_ms.unwrap_or(end_ms);
 
         let mut fill_count: BTreeMap<&str, usize> = BTreeMap::new();
-        for f in &fills {
+        for f in &self.fills {
             *fill_count.entry(f.account.as_str()).or_default() += 1;
         }
-        let mut accounts: Vec<String> = equity.keys().cloned().collect();
+        let mut accounts: Vec<String> = self.equity.keys().cloned().collect();
         accounts.sort_by_key(|a| std::cmp::Reverse(fill_count.get(a.as_str()).copied()));
-        let mut coins: Vec<(String, u64)> = coin_events.into_iter().collect();
-        coins.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
-        let coins = coins.into_iter().map(|(c, _)| c).collect();
-
-        Ok(Model {
-            session,
-            start_ms,
-            end_ms,
-            accounts,
-            coins,
-            equity,
-            fills,
-            liquidations,
-            step_times,
-        })
+        self.accounts = accounts;
+        let mut coins: Vec<(&String, &u64)> = self.coin_events.iter().collect();
+        coins.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
+        self.coins = coins.into_iter().map(|(c, _)| c.clone()).collect();
+        Ok(())
     }
 
     /// Length of the session in milliseconds (at least 1).
@@ -226,16 +274,34 @@ impl Model {
         s.get(i.checked_sub(1)?).map(|(_, v)| *v)
     }
 
-    /// The first recorded equity of `account`: what PnL is measured from.
+    /// The first recorded equity of `account`.
     pub fn starting_equity(&self, account: &str) -> Option<f64> {
         self.equity_of(account).first().map(|(_, v)| *v)
     }
 
-    /// The highest equity of `account` up to `time_ms`.
+    /// The last `ResetAccount` of `account` at or before `time_ms`: its time and the equity
+    /// right after it.
+    pub fn last_reset(&self, account: &str, time_ms: u64) -> Option<(u64, f64)> {
+        let r = self.resets.get(account)?;
+        let i = r.partition_point(|(t, _)| *t <= time_ms);
+        r.get(i.checked_sub(1)?).copied()
+    }
+
+    /// What PnL at `time_ms` is measured from: the equity after the account's last reset at or
+    /// before it, else its first recorded equity. A reset is a new start, not a gain or loss.
+    pub fn baseline_equity(&self, account: &str, time_ms: u64) -> Option<f64> {
+        self.last_reset(account, time_ms)
+            .map(|(_, v)| v)
+            .or_else(|| self.starting_equity(account))
+    }
+
+    /// The highest equity of `account` up to `time_ms`, since its last reset before it.
     pub fn peak_equity(&self, account: &str, time_ms: u64) -> Option<f64> {
+        let since = self.last_reset(account, time_ms).map_or(0, |(t, _)| t);
         self.equity_of(account)
             .iter()
             .take_while(|(t, _)| *t <= time_ms)
+            .filter(|(t, _)| *t >= since)
             .map(|(_, v)| *v)
             .reduce(f64::max)
     }
@@ -303,17 +369,21 @@ impl Model {
     }
 }
 
+fn equity_of(engine: &sb_engine::Engine, address: &str) -> f64 {
+    engine
+        .clearinghouse_state(address)
+        .margin_summary
+        .account_value
+        .to_f64()
+        .unwrap_or(0.0)
+}
+
 fn sample(engine: &sb_engine::Engine, time_ms: u64, out: &mut BTreeMap<String, Vec<(u64, f64)>>) {
     if time_ms == 0 {
         return;
     }
     for address in engine.account_addresses() {
-        let value = engine
-            .clearinghouse_state(address)
-            .margin_summary
-            .account_value
-            .to_f64()
-            .unwrap_or(0.0);
+        let value = equity_of(engine, address);
         let series = out.entry(address.to_string()).or_default();
         match series.last_mut() {
             Some(last) if last.0 == time_ms => last.1 = value,

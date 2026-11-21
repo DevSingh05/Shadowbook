@@ -11,6 +11,10 @@
 //!   larger than the partial threshold and the account is not in its 30 s cooldown; what the book
 //!   cannot absorb inside the slippage bound goes to the backstop.
 //!
+//! A backstop of a scope whose equity is negative first auto-deleverages: each position is closed
+//! at the mark against the paper accounts holding the opposite side, best ADL rank first (see
+//! `policy`, "Auto-deleveraging"), and the vault takes only what they cannot cover.
+//!
 //! Fills carry the `liquidation` object, and one [`Effect::Liquidation`] reports each pass.
 
 use rust_decimal::{Decimal, RoundingStrategy};
@@ -215,17 +219,13 @@ impl Engine {
         };
         let sz_decimals = self.assets.get(coin).map_or(0, |m| m.sz_decimals);
         let limit_px = policy::bounded_market_px(side, mark, policy::LIQ_SLIPPAGE, sz_decimals);
-        let order = self.system_order(
-            addr,
-            coin,
-            side,
-            limit_px,
-            sz,
-            LiquidationMethod::Market,
-            mark,
-            scope,
-            fx,
-        );
+        let liquidation = OrderLiquidation {
+            method: LiquidationMethod::Market,
+            mark_px: mark,
+            isolated: matches!(scope, Scope::Isolated(_)),
+            liquidated_user: None,
+        };
+        let order = self.system_order(addr, coin, side, limit_px, sz, liquidation, fx);
         let oid = order.oid;
         let hash = format!("0x{:064x}", self.take_seq());
         self.match_order(order, false, &hash, fx);
@@ -234,28 +234,59 @@ impl Engine {
     }
 
     /// The backstop takes the scope's positions at the mark with no fee, and the remaining
-    /// margin with them (trading-rules 11.3 step 3). Returns `(notional closed, adjustment)`.
+    /// margin with them (trading-rules 11.3 step 3). When the scope's equity is negative, each
+    /// position is first closed against opposite-side paper accounts by ADL (step 4, see
+    /// `policy` "Auto-deleveraging"); the liquidator vault takes the rest. Returns
+    /// `(notional closed, adjustment)`.
     fn backstop(&mut self, addr: &Address, scope: &Scope, fx: &mut Vec<Effect>) -> (Usd, Usd) {
         let zero = Decimal::ZERO;
         let cash_start = self.accounts.get(addr).map_or(zero, |a| a.cash);
+        let adl = self
+            .scope_figures(addr, scope)
+            .is_some_and(|(equity, _, _)| policy::adl_applies(equity));
+        let isolated = matches!(scope, Scope::Isolated(_));
         let mut closed = zero;
         for (coin, szi, ntl) in self.scope_positions(addr, scope) {
             let mark = self.reference_px(&coin).unwrap_or(ntl / szi.abs());
-            let side = if szi > zero { Side::Ask } else { Side::Bid };
-            let order = self.system_order(
-                addr,
-                &coin,
-                side,
-                mark,
-                szi.abs(),
-                LiquidationMethod::Backstop,
-                mark,
-                scope,
-                fx,
-            );
+            let long = szi > zero;
+            let side = if long { Side::Ask } else { Side::Bid };
+            let liquidation = OrderLiquidation {
+                method: LiquidationMethod::Backstop,
+                mark_px: mark,
+                isolated,
+                liquidated_user: None,
+            };
+            let order = self.system_order(addr, &coin, side, mark, szi.abs(), liquidation, fx);
             let hash = format!("0x{:064x}", self.take_seq());
             let now = self.now;
-            self.fill(order.oid, mark, szi.abs(), true, now, &hash, None, fx);
+            let mut left = szi.abs();
+            if adl {
+                for (cp, cp_sz) in self.adl_counterparties(addr, &coin, long, mark) {
+                    if left.is_zero() {
+                        break;
+                    }
+                    let q = left.min(cp_sz);
+                    let cp_isolated = self
+                        .accounts
+                        .get(&cp)
+                        .is_some_and(|a| self.isolated_in(a, &coin));
+                    let cp_liq = OrderLiquidation {
+                        method: LiquidationMethod::Adl,
+                        mark_px: mark,
+                        isolated: cp_isolated,
+                        liquidated_user: Some(addr.clone()),
+                    };
+                    let cp_order =
+                        self.system_order(&cp, &coin, side.opposite(), mark, q, cp_liq, fx);
+                    self.fill(order.oid, mark, q, true, now, &hash, None, fx);
+                    self.fill(cp_order.oid, mark, q, false, now, &hash, None, fx);
+                    self.sweep_reduce_only(&cp, &coin, fx);
+                    left -= q;
+                }
+            }
+            if left > zero {
+                self.fill(order.oid, mark, left, true, now, &hash, None, fx);
+            }
             closed += szi.abs() * mark;
         }
         let Some(acct) = self.accounts.get_mut(addr) else {
@@ -288,7 +319,8 @@ impl Engine {
         adjustment
     }
 
-    /// Record an open order placed by the engine to liquidate `addr`.
+    /// Record an open order placed by the engine to liquidate `addr` (or, for ADL, to close the
+    /// position of a counterparty of the liquidated account).
     #[allow(clippy::too_many_arguments)]
     fn system_order(
         &mut self,
@@ -297,9 +329,7 @@ impl Engine {
         side: Side,
         limit_px: Px,
         sz: Sz,
-        method: LiquidationMethod,
-        mark: Px,
-        scope: &Scope,
+        liquidation: OrderLiquidation,
         fx: &mut Vec<Effect>,
     ) -> Order {
         let oid = self.next_oid;
@@ -325,11 +355,7 @@ impl Engine {
             parent: None,
             children: Vec::new(),
             waiting: false,
-            liquidation: Some(OrderLiquidation {
-                method,
-                mark_px: mark,
-                isolated: matches!(scope, Scope::Isolated(_)),
-            }),
+            liquidation: Some(liquidation),
         };
         self.orders.insert(oid, order.clone());
         if let Some(acct) = self.accounts.get_mut(addr) {
@@ -340,5 +366,38 @@ impl Engine {
             order: order.clone(),
         });
         order
+    }
+
+    /// Paper accounts holding the opposite side of `coin` to a position of sign `liq_long`, best
+    /// ADL rank first, ties by address: `(address, |szi|)` ([`policy::adl_rank`]).
+    fn adl_counterparties(
+        &self,
+        liquidated: &str,
+        coin: &str,
+        liq_long: bool,
+        mark: Px,
+    ) -> Vec<(Address, Sz)> {
+        let mut ranked: Vec<(Decimal, Address, Sz)> = self
+            .accounts
+            .iter()
+            .filter(|(addr, _)| addr.as_str() != liquidated)
+            .filter_map(|(addr, acct)| {
+                let pos = acct.positions.get(coin)?;
+                if pos.szi.is_zero() || (pos.szi > Decimal::ZERO) == liq_long {
+                    return None;
+                }
+                let value = if self.isolated_in(acct, coin) {
+                    self.iso_figures(acct, coin)?.0
+                } else {
+                    self.totals(acct).cross_value
+                };
+                let ntl = pos.szi.abs() * mark;
+                let rank =
+                    policy::adl_rank(pos.szi > Decimal::ZERO, mark, pos.entry_px(), ntl, value)?;
+                Some((rank, addr.clone(), pos.szi.abs()))
+            })
+            .collect();
+        ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        ranked.into_iter().map(|(_, a, s)| (a, s)).collect()
     }
 }

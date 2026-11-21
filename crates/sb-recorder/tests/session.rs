@@ -10,6 +10,7 @@ use sb_engine::{
 };
 use sb_recorder::{
     AnnotationKind, AnnotationRequest, Entry, Input, Recorder, RecorderConfig, Session,
+    list_sessions, segment_name, segment_name_gz, segment_path,
 };
 use serde_json::json;
 
@@ -159,13 +160,22 @@ impl Script {
 /// Records a session with every kind of input, checkpoints every 5 s of exchange time and
 /// segments of 64 KiB. Returns the session directory and the samples.
 fn record(name: &str) -> (PathBuf, Vec<(u64, u64, String)>, Engine) {
+    record_with(name, |_| {})
+}
+
+/// [`record`] with a changed recorder configuration.
+fn record_with(
+    name: &str,
+    tweak: impl FnOnce(&mut RecorderConfig),
+) -> (PathBuf, Vec<(u64, u64, String)>, Engine) {
     let dir = scratch(name);
-    let cfg = RecorderConfig {
+    let mut cfg = RecorderConfig {
         segment_bytes: 64 * 1024,
         checkpoint_every_ms: 5_000,
         checkpoint_every_steps: 1_000_000,
         ..RecorderConfig::new(&dir)
     };
+    tweak(&mut cfg);
     let engine = Engine::new(EngineConfig::default());
     let rec = Recorder::create(cfg, &engine, T0).unwrap();
     let mut s = Script {
@@ -383,10 +393,10 @@ fn annotations_round_trip_and_link_to_orders() {
 
 fn last_segment(dir: &Path) -> PathBuf {
     let mut n = 0;
-    while dir.join(sb_recorder::segment_name(n + 1)).is_file() {
+    while dir.join(segment_name(n + 1)).is_file() {
         n += 1;
     }
-    dir.join(sb_recorder::segment_name(n))
+    dir.join(segment_name(n))
 }
 
 #[test]
@@ -421,7 +431,7 @@ fn a_truncated_last_record_is_ignored_with_a_warning() {
     assert!(session.replay().unwrap().ok());
 
     // Damage that is not at the end is an error, not a warning.
-    let first = dir.join(sb_recorder::segment_name(0));
+    let first = dir.join(segment_name(0));
     let mut bytes = std::fs::read(&first).unwrap();
     let mid = bytes.len() / 2;
     let line_start = bytes[..mid].iter().rposition(|b| *b == b'\n').unwrap() + 1;
@@ -434,7 +444,7 @@ fn a_truncated_last_record_is_ignored_with_a_warning() {
 fn a_tampered_recording_reports_the_first_divergence() {
     // A changed input: the state after it differs, and the next checkpoint says where.
     let (dir, _, _) = record("diverge-state");
-    let path = dir.join(sb_recorder::segment_name(0));
+    let path = dir.join(segment_name(0));
     let text = std::fs::read_to_string(&path).unwrap();
     let tampered = text.replacen("\"balance\":\"10000\"", "\"balance\":\"10001\"", 1);
     assert_ne!(tampered, text);
@@ -449,7 +459,7 @@ fn a_tampered_recording_reports_the_first_divergence() {
 
     // Changed recorded effects: the replay names the exact step.
     let (dir, _, _) = record("diverge-effects");
-    let path = dir.join(sb_recorder::segment_name(0));
+    let path = dir.join(segment_name(0));
     let text = std::fs::read_to_string(&path).unwrap();
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let (i, seq) = lines
@@ -582,4 +592,323 @@ fn a_cloid_note_after_its_order_links_to_it() {
     let session = Session::open(session).unwrap();
     assert_eq!(session.annotations()[0].linked_oids, vec![oid]);
     assert!(session.replay().unwrap().ok());
+}
+
+fn session_dir(parent: &Path) -> PathBuf {
+    std::fs::read_dir(parent)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.is_dir())
+        .unwrap()
+}
+
+fn json_of(engine: &Engine) -> String {
+    serde_json::to_string(engine).unwrap()
+}
+
+#[test]
+fn closed_segments_are_gzipped_and_read_back() {
+    let (dir, samples, final_engine) = record_with("gzip", |c| c.compress_closed = true);
+    let mut n = 0;
+    while segment_path(&dir, n + 1).is_some() {
+        n += 1;
+    }
+    assert!(n >= 1, "64 KiB segments: the session must have rotated");
+    for i in 0..n {
+        assert!(
+            dir.join(segment_name_gz(i)).is_file(),
+            "segment {i} gzipped"
+        );
+        assert!(
+            !dir.join(segment_name(i)).exists(),
+            "segment {i} not kept plain"
+        );
+    }
+    assert!(
+        dir.join(segment_name(n)).is_file(),
+        "the last segment stays plain"
+    );
+    let session = Session::open(&dir).unwrap();
+    let report = session.replay().unwrap();
+    assert!(report.ok(), "{report:?}");
+    assert!(report.final_state_matched);
+    assert!(report.checkpoints_checked >= 5, "{report:?}");
+    for (seq, t, expected) in &samples {
+        assert_eq!(
+            &json_of(&session.engine_at(*t).unwrap()),
+            expected,
+            "at {t}"
+        );
+        assert_eq!(
+            &json_of(&session.engine_after_step(*seq).unwrap()),
+            expected,
+            "after {seq}"
+        );
+    }
+    assert_eq!(
+        json_of(&session.engine_at(u64::MAX).unwrap()),
+        json_of(&final_engine)
+    );
+    let listed = list_sessions(dir.parent().unwrap()).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].segments, n + 1);
+    assert_eq!(session.annotations().len(), 2);
+}
+
+#[test]
+fn moving_a_state_forward_matches_rebuilding_it() {
+    let (dir, _, _) = record("advance");
+    let session = Session::open(&dir).unwrap();
+    let (first, last) = (session.first_time_ms(), session.last_time_ms());
+    let span = last - first;
+    let mut times: Vec<u64> = (0..=60).map(|i| first + span * i / 60).collect();
+    // Back a little (between steps, and past some), back to before everything, forward again.
+    times.extend([
+        last - 3_000,
+        last - 2_990,
+        first,
+        first + 1,
+        last + 10,
+        u64::MAX,
+    ]);
+    let mut state = session.state_at(0).unwrap();
+    for t in times {
+        session.advance(&mut state, t).unwrap();
+        let fresh = session.state_at(t).unwrap();
+        assert_eq!(state.time_ms, t);
+        assert_eq!(json_of(&state.engine), json_of(&fresh.engine), "at {t}");
+        assert_eq!(state.annotations, fresh.annotations, "at {t}");
+    }
+    // A clone moves on by itself.
+    let mut copy = session.state_at(first + span / 2).unwrap().clone();
+    session.advance(&mut copy, last).unwrap();
+    assert_eq!(
+        json_of(&copy.engine),
+        json_of(&session.state_at(last).unwrap().engine)
+    );
+}
+
+#[test]
+fn a_session_being_written_is_followed_with_refresh() {
+    let dir = scratch("tail");
+    let cfg = RecorderConfig {
+        segment_bytes: 32 * 1024,
+        checkpoint_every_ms: 5_000,
+        compress_closed: true,
+        ..RecorderConfig::new(&dir)
+    };
+    let engine = Engine::new(EngineConfig::default());
+    let rec = Recorder::create(cfg, &engine, T0).unwrap();
+    let mut s = Script {
+        engine,
+        rec,
+        req: 0,
+        samples: Vec::new(),
+    };
+    s.ev(MarketEvent::Meta {
+        time_ms: T0,
+        assets: vec![btc()],
+    });
+    s.execute(A, Command::CreateAccount { balance: None });
+    let mut t = T0 + 100;
+    let mut run = |s: &mut Script, from: u64, to: u64| {
+        for i in from..to {
+            s.ev(book(t, Decimal::from(i % 3)));
+            if i % 5 == 2 {
+                s.ev(trade(t + 10, dec!(59100), dec!(0.05)));
+            }
+            if i % 50 == 10 {
+                s.submit(A, order(Side::Bid, dec!(59120), dec!(0.01), Tif::Ioc, None));
+            }
+            t += 250;
+        }
+        s.rec.flush().unwrap();
+    };
+    run(&mut s, 0, 80);
+    let mut session = Session::open(session_dir(&dir)).unwrap();
+    assert_eq!(session.steps(), s.rec.steps());
+    let mut state = session.state_at(u64::MAX).unwrap();
+    assert_eq!(json_of(&state.engine), json_of(&s.engine));
+    let mut early = session.state_at(T0 + 5_000).unwrap();
+
+    run(&mut s, 80, 400);
+    assert!(session.refresh().unwrap(), "the session grew");
+    assert!(!session.refresh().unwrap(), "nothing new");
+    assert_eq!(session.steps(), s.rec.steps());
+    assert!(session.warnings().is_empty(), "{:?}", session.warnings());
+    session.advance(&mut state, u64::MAX).unwrap();
+    assert_eq!(json_of(&state.engine), json_of(&s.engine));
+    session.advance(&mut early, t - 1_000).unwrap();
+    assert_eq!(
+        json_of(&early.engine),
+        json_of(&session.state_at(t - 1_000).unwrap().engine)
+    );
+
+    s.rec.finish(&s.engine).unwrap();
+    session.refresh().unwrap();
+    assert!(session.is_closed());
+    let report = session.replay().unwrap();
+    assert!(report.ok() && report.final_state_matched, "{report:?}");
+}
+
+#[test]
+fn idle_clock_ticks_are_coalesced_and_replay_the_same() {
+    let dir = scratch("idle");
+    let cfg = RecorderConfig {
+        checkpoint_every_ms: 5_000,
+        ..RecorderConfig::new(&dir)
+    };
+    let engine = Engine::new(EngineConfig::default());
+    let rec = Recorder::create(cfg, &engine, T0).unwrap();
+    let mut s = Script {
+        engine,
+        rec,
+        req: 0,
+        samples: Vec::new(),
+    };
+    s.ev(MarketEvent::Meta {
+        time_ms: T0,
+        assets: vec![btc()],
+    });
+    s.ev(book(T0 + 100, dec!(0)));
+    s.execute(A, Command::CreateAccount { balance: None });
+    // Twenty seconds of the synthetic clock at 50 ms, with one order landing halfway.
+    let mut released = false;
+    for i in 1..=400u64 {
+        if i == 200 {
+            s.submit(A, order(Side::Bid, dec!(59000), dec!(0.01), Tif::Gtc, None));
+        }
+        let input = Input::Event(MarketEvent::Clock {
+            time_ms: T0 + 100 + i * 50,
+        });
+        let (_, fx) = input.apply(&mut s.engine);
+        released |= !fx.is_empty();
+        s.rec.clock(&input, &fx, &s.engine).unwrap();
+    }
+    assert!(released, "a tick released the order");
+    let written = s.rec.steps();
+    // Setup (3), about one heartbeat a second (20), the order and the ticks around it.
+    assert!((20..40).contains(&written), "{written} steps written");
+    let meta = s.rec.finish(&s.engine).unwrap();
+    assert_eq!(meta.last_time_ms, T0 + 100 + 400 * 50);
+
+    let session = Session::open(session_dir(&dir)).unwrap();
+    assert_eq!(
+        session.steps(),
+        written + 1,
+        "the held tick is written at the end"
+    );
+    assert_eq!(session.last_time_ms(), T0 + 100 + 400 * 50);
+    let report = session.replay().unwrap();
+    assert!(report.ok(), "{report:?}");
+    assert!(report.final_state_matched);
+    assert!(report.checkpoints_checked >= 3, "{report:?}");
+    assert_eq!(
+        json_of(&session.engine_at(u64::MAX).unwrap()),
+        json_of(&s.engine)
+    );
+}
+
+#[test]
+fn notes_outside_the_session_are_clamped_and_agents_link_to_their_master() {
+    const AGENT: &str = "0x00000000000000000000000000000000000000ee";
+    let dir = scratch("clamp");
+    let mut engine = Engine::new(EngineConfig::default());
+    engine.apply_event(&MarketEvent::Meta {
+        time_ms: T0,
+        assets: vec![btc()],
+    });
+    let rec = Recorder::create(RecorderConfig::new(&dir), &engine, T0).unwrap();
+    let mut s = Script {
+        engine,
+        rec,
+        req: 0,
+        samples: Vec::new(),
+    };
+    s.ev(book(T0 + 100, dec!(0)));
+    s.execute(A, Command::CreateAccount { balance: None });
+    let note = |s: &mut Script, user: &str, time: Option<u64>| {
+        let req = AnnotationRequest {
+            user: user.to_string(),
+            time,
+            kind: AnnotationKind::Decision,
+            text: "why".into(),
+            data: json!(null),
+            tags: vec![],
+            cloid: None,
+            decision_id: None,
+        };
+        s.rec.annotate(req, &s.engine).unwrap()
+    };
+    // Before the session started, and in the future: kept inside, the asked time kept aside.
+    let early = note(&mut s, A, Some(T0 - 60_000));
+    assert_eq!(
+        (early.time_ms, early.requested_time_ms),
+        (T0, Some(T0 - 60_000))
+    );
+    let late = note(&mut s, A, Some(T0 + 3_600_000));
+    assert_eq!(
+        (late.time_ms, late.requested_time_ms),
+        (T0 + 100, Some(T0 + 3_600_000))
+    );
+    let inside = note(&mut s, A, Some(T0 + 50));
+    assert_eq!((inside.time_ms, inside.requested_time_ms), (T0 + 50, None));
+
+    // An agent's note taken before the agent was approved links to its master's next order.
+    let by_agent = note(&mut s, AGENT, None);
+    assert_eq!(by_agent.account, None);
+    s.execute(
+        A,
+        Command::RegisterAgent {
+            agent: AGENT.into(),
+        },
+    );
+    s.submit(A, order(Side::Bid, dec!(59000), dec!(0.01), Tif::Gtc, None));
+    let fx = s.ev(book(T0 + 400, dec!(0)));
+    let oid = resting_oid(&fx).expect("the order rests");
+    s.rec.finish(&s.engine).unwrap();
+
+    let session = Session::open(session_dir(&dir)).unwrap();
+    let a = session
+        .annotations()
+        .iter()
+        .find(|a| a.id == by_agent.id)
+        .unwrap();
+    assert_eq!(a.account.as_deref(), Some(A));
+    assert_eq!(a.linked_oids, vec![oid]);
+    let e = session
+        .annotations()
+        .iter()
+        .find(|a| a.id == early.id)
+        .unwrap();
+    assert_eq!(e.requested_time_ms, Some(T0 - 60_000));
+    assert!(session.replay().unwrap().ok());
+}
+
+#[test]
+fn sessions_are_listed_by_start_time_not_by_name() {
+    let dir = scratch("latest");
+    let engine = Engine::new(EngineConfig::default());
+    let mut names = Vec::new();
+    // Eleven sessions started in the same second: `-10` is the newest, though it sorts by name
+    // before `-2`.
+    for _ in 0..11 {
+        let r = Recorder::create(RecorderConfig::new(&dir), &engine, T0 + 500).unwrap();
+        names.push(r.session_id().to_string());
+        r.finish(&engine).unwrap();
+    }
+    // An older one under a name that sorts last.
+    let r = Recorder::create(RecorderConfig::new(&dir), &engine, T0 - 120_000).unwrap();
+    let old = r.dir().to_path_buf();
+    r.finish(&engine).unwrap();
+    std::fs::rename(&old, dir.join("zzz-renamed")).unwrap();
+
+    let listed: Vec<String> = list_sessions(&dir)
+        .unwrap()
+        .into_iter()
+        .map(|l| l.session)
+        .collect();
+    assert_eq!(listed.first().map(String::as_str), Some("zzz-renamed"));
+    assert_eq!(listed[1..], names[..]);
+    assert!(listed.last().unwrap().ends_with("-11"));
 }

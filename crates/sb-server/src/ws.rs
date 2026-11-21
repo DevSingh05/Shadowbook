@@ -762,6 +762,12 @@ impl Conn {
                     if !fills.is_empty() {
                         frames.push(frame(&ServerMessage::User(UserEvent::Fills(fills))));
                     }
+                    let cancels = non_user_cancels(batch, user.as_str());
+                    if !cancels.is_empty() {
+                        frames.push(frame(&ServerMessage::User(UserEvent::NonUserCancel(
+                            cancels,
+                        ))));
+                    }
                     for e in &batch.effects {
                         match e {
                             Effect::Funding { account, payment } if account == user.as_str() => {
@@ -972,6 +978,23 @@ impl Conn {
             _ => None,
         }
     }
+}
+
+/// The `nonUserCancel` entries of a batch for `user`: orders the system canceled
+/// (`policy::non_user_cancel`), in effect order (websocket.md 5.15).
+fn non_user_cancels(batch: &EffectBatch, user: &str) -> Vec<sb_types::ws::NonUserCancel> {
+    batch
+        .effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::OrderUpdate { order }
+                if order.account == user && sb_engine::policy::non_user_cancel(order.status) =>
+            {
+                Some(format::non_user_cancel(order))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 fn fills_of(batch: &EffectBatch, user: &str) -> Vec<sb_types::common::Fill> {

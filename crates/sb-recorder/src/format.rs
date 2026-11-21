@@ -9,10 +9,13 @@
 //! | `checkpoint` | `seq`, `time_ms`, `engine` | The whole engine after step `seq` (second line of every segment, then periodically) |
 //! | `step` | `seq`, `time_ms`, `input`, `effects` | One engine input in applied order, and everything it caused |
 //! | `annotation` | `seq`, `annotation` | A note a bot attached; `seq` is the last step before it |
-//! | `link` | `seq`, `annotation`, `oid`, `cloid`, `time_ms` | An annotation tied to the order it explains |
+//! | `link` | `seq`, `annotation`, `oid`, `cloid`, `time_ms`, `account`? | An annotation tied to the order it explains; `account` when the note's address was not known when it was taken (an agent approved later) |
 //! | `end` | `seq`, `time_ms`, `engine` | The final engine state, written on a clean shutdown |
 //!
 //! `seq` counts steps from 1; checkpoint `0` is the state the session started from.
+//!
+//! Segments are written as plain `.jsonl`; a closed segment may be stored gzipped as
+//! `.jsonl.gz` with the same lines.
 
 use rust_decimal::Decimal;
 use sb_core::MarketEvent;
@@ -190,8 +193,12 @@ pub struct Annotation {
     pub user: String,
     /// The account it resolved to (the master of an agent), when it is known to the engine.
     pub account: Option<String>,
-    /// Exchange time the note refers to.
+    /// Exchange time the note refers to, within the session: from its starting time to the
+    /// engine's time when the note was taken.
     pub time_ms: u64,
+    /// The time the bot asked for, when it was outside the session and `time_ms` was clamped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_time_ms: Option<u64>,
     /// What kind of note.
     pub kind: AnnotationKind,
     /// Free text.
@@ -268,6 +275,10 @@ pub(crate) struct LinkRec {
     pub oid: u64,
     pub cloid: Option<String>,
     pub time_ms: u64,
+    /// The account the note's address resolved to when it was linked, if it was unknown when
+    /// the note was taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 /// A step read back from a recording.

@@ -82,9 +82,6 @@ pub const ERR_STRICT_ISOLATED: &str = "Margin cannot be removed from a strict is
 /// A cancel with `f: true` that names a trigger order (`exchange.md` 11.2 states the rule, not the
 /// string). Wording is Shadowbook's own.
 pub const ERR_FAST_CANCEL_TRIGGER: &str = "Orders with f: true cannot cancel trigger orders.";
-/// `topUpIsolatedOnlyMargin`: value types unverified (`exchange.md` 11.8), not implemented.
-pub const ERR_TOP_UP_UNSUPPORTED: &str =
-    "topUpIsolatedOnlyMargin is not supported by Shadowbook; use updateIsolatedMargin.";
 /// `scheduleCancel` time too close (section 5 gives the rule, not the string).
 pub const ERR_SCHEDULE_TOO_SOON: &str =
     "Scheduled cancel time must be at least 5 seconds in the future.";
@@ -275,9 +272,119 @@ pub fn strict_isolated(only_isolated: bool) -> bool {
     only_isolated
 }
 
-/// Negative balance left after a liquidation closed everything is written off (stands in for
-/// ADL, out of scope), and an isolated liquidation never takes from the cross balance.
+/// Negative balance left after a **book** liquidation closed everything is written off, and an
+/// isolated liquidation never takes from the cross balance. (ADL runs only in the backstop, see
+/// [`adl_applies`]; a book liquidation has already closed against the book.)
 pub const WRITE_OFF_NEGATIVE_AFTER_LIQUIDATION: bool = true;
+
+// ---------------------------------------------------------------------------------------------
+// Auto-deleveraging (section 11.3 step 4)
+// ---------------------------------------------------------------------------------------------
+//
+// The spec gives the trigger ("an account or isolated position goes negative"), the ranking and
+// the price ("the previous mark price"). Shadowbook's reading, for a backstop liquidation:
+//
+// - ADL runs when the backstopped scope's equity at the mark is negative ([`adl_applies`]); a
+//   backstop with equity still >= 0 goes to the liquidator vault alone.
+// - Each of the scope's positions is closed against the **paper accounts** holding the opposite
+//   side of that coin, best rank first ([`adl_rank`]), each up to its whole position; what they
+//   cannot cover goes to the liquidator vault (which is not a paper account).
+// - Both legs fill at the mark that triggered the backstop (the latest mark before the closes: the
+//   spec's "previous mark price"), with no fee, so a counterparty's realised PnL equals the
+//   unrealised PnL it had at that mark and its account value does not move.
+// - The liquidated account's deficit is written off as in a plain backstop.
+
+/// Whether a backstop liquidation auto-deleverages paper counterparties: only when the scope's
+/// equity (cross account value, or isolated margin with PnL) is negative.
+pub fn adl_applies(equity: Usd) -> bool {
+    equity < Decimal::ZERO
+}
+
+/// ADL ranking key of a counterparty position, higher first (ties by address): the documented
+/// `(mark / entry) × (notional / account_value)` for a long, and `(entry / mark) × (...)` for a
+/// short, so that for both sides the more profitable and more levered position goes first (the
+/// docs state the key for one side only). `account_value` is the counterparty's cross account
+/// value, or its isolated equity for an isolated position; `None` when it is not positive (such an
+/// account is itself due for liquidation and is skipped).
+pub fn adl_rank(
+    long: bool,
+    mark: Px,
+    entry: Px,
+    notional: Usd,
+    account_value: Usd,
+) -> Option<Decimal> {
+    if account_value <= Decimal::ZERO || mark <= Decimal::ZERO || entry <= Decimal::ZERO {
+        return None;
+    }
+    let pnl = if long { mark / entry } else { entry / mark };
+    Some(pnl * notional / account_value)
+}
+
+/// `method` of an ADL counterparty's fill. Not in the spec: Shadowbook's own spelling.
+pub const ADL_METHOD: &str = "adl";
+/// `dir` of an ADL counterparty's fill. Recalled, UNVERIFIED (no fixture has an ADL fill).
+pub const ADL_DIR: &str = "Auto-Deleveraging";
+
+// ---------------------------------------------------------------------------------------------
+// topUpIsolatedOnlyMargin (`exchange.md` 11.8: "targets a leverage instead of a USD amount")
+// ---------------------------------------------------------------------------------------------
+
+/// USDC `topUpIsolatedOnlyMargin` adds to an isolated position: what brings its equity at the mark
+/// up to `notional / leverage`, rounded up to 6 decimals; zero when it is already there (a top-up
+/// never removes margin). Shadowbook's reading: it applies to any isolated position (not only
+/// `onlyIsolated` assets), the leverage must be in `1..=maxLeverage` and may be fractional (the
+/// value type is UNVERIFIED; a number or a numeric string is accepted on the wire), and an amount
+/// above what the cross account can transfer is refused whole with [`ERR_ISOLATED_MARGIN`].
+pub fn top_up_amount(notional: Usd, equity: Usd, leverage: Decimal) -> Usd {
+    let need =
+        (notional / leverage - equity).round_dp_with_strategy(6, RoundingStrategy::AwayFromZero);
+    need.max(Decimal::ZERO)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Websocket `nonUserCancel` (websocket.md 5.15)
+// ---------------------------------------------------------------------------------------------
+
+/// Whether an order update goes out as a `userEvents` `nonUserCancel` `{coin, oid}`: every
+/// status that names a system cancel (`marginCanceled`, `selfTradeCanceled`,
+/// `reduceOnlyCanceled`, `scheduledCancel`, `liquidatedCanceled`, `openInterestCapCanceled`,
+/// `delistedCanceled`, `siblingFilledCanceled`). Plain `canceled` is excluded, so the
+/// [`POSITION_TPSL_FLAT_STATUS`] cancel and a partial IOC's remainder are not reported. Which
+/// statuses mainnet includes is UNVERIFIED (the one live frame does not say why MINA was
+/// canceled); `scheduledCancel` is counted because the cancel happens without a request.
+pub fn non_user_cancel(status: OrderStatus) -> bool {
+    matches!(
+        status,
+        OrderStatus::MarginCanceled
+            | OrderStatus::SelfTradeCanceled
+            | OrderStatus::ReduceOnlyCanceled
+            | OrderStatus::ScheduledCancel
+            | OrderStatus::LiquidatedCanceled
+            | OrderStatus::OpenInterestCapCanceled
+            | OrderStatus::DelistedCanceled
+            | OrderStatus::SiblingFilledCanceled
+    )
+}
+
+// ---------------------------------------------------------------------------------------------
+// Order-view display of trigger orders (fixture `info/historicalOrders.response.json`)
+// ---------------------------------------------------------------------------------------------
+//
+// Untriggered `limitPx`. The three untriggered market-trigger rows of the fixture all show
+// `limitPx = triggerPx × (1 ± 0.08)` at 5 significant figures: TRB `Stop Market` buy above 136.77
+// -> 147.71, TRB `Take Profit Market` buy below 121.6 -> 131.33, BIGTIME `Stop Market` sell below
+// 0.235 -> 0.2162. 8% is the web frontend's default slippage, so the rows are equally explained by
+// the frontend sending that `p` and the server echoing it; they cannot show a server-side
+// recompute. Shadowbook keeps the request's `p` until the order triggers (then
+// [`trigger_market_px`] applies), which reproduces every row for a client that sends what the
+// frontend sends. Settle with a testnet capture that sends a market trigger with an unusual `p`.
+
+/// A `normalTpsl` child nested under its parent in `frontendOpenOrders` / `historicalOrders`
+/// shows the **parent's** oid while it waits for the parent to fill: the fixture's BIGTIME row
+/// nests a `Stop Market` child whose `oid` equals the parent's (3922959955). Once placed, the
+/// child is its own row with its own oid (the oid the order response gave it, which is also what
+/// `cancel` and `orderStatus` take throughout).
+pub const WAITING_CHILD_SHOWS_PARENT_OID: bool = true;
 
 /// Decimals kept when isolated margin is split or moved.
 pub const ISOLATED_DP: u32 = 12;

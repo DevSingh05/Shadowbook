@@ -161,6 +161,14 @@ pub enum Command {
         /// Signed amount in USDC.
         amount: Usd,
     },
+    /// Add isolated margin to the open isolated position in `coin` until its margin is
+    /// `notional / leverage` at the mark (`topUpIsolatedOnlyMargin`; never removes margin).
+    TopUpIsolatedOnlyMargin {
+        /// Coin name.
+        coin: Coin,
+        /// Target leverage, `1..=maxLeverage`; not necessarily an integer.
+        leverage: Decimal,
+    },
     /// Cancel all open orders at `time`, or remove the schedule with `None`.
     ScheduleCancel {
         /// When to cancel everything.
@@ -379,6 +387,8 @@ pub enum LiquidationMethod {
     Market,
     /// Taken over by the liquidator at the mark price.
     Backstop,
+    /// An opposite-side position closed by auto-deleveraging (trading-rules 11.3 step 4).
+    Adl,
 }
 
 impl LiquidationMethod {
@@ -387,6 +397,7 @@ impl LiquidationMethod {
         match self {
             Self::Market => "market",
             Self::Backstop => policy::BACKSTOP_METHOD,
+            Self::Adl => policy::ADL_METHOD,
         }
     }
 }
@@ -400,6 +411,9 @@ pub struct OrderLiquidation {
     pub mark_px: Px,
     /// True when an isolated position was liquidated.
     pub isolated: bool,
+    /// The liquidated account when it is not the order's owner (an ADL counterparty's order).
+    #[serde(default)]
+    pub liquidated_user: Option<Address>,
 }
 
 /// An order and its current state. Also the row type of every order view: `sz` is the remaining

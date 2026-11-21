@@ -579,6 +579,76 @@ fn respond(outcome: Result<eng::CommandOutcome, RuntimeError>) -> Reply {
 }
 
 /// The coin name of each asset id, `None` for ids the engine has no metadata for.
+/// `f: true` on `cancel` / `cancelByCloid` is refused for trigger orders (`exchange.md` 11.2,
+/// 11.3), per cancel: `true` marks a cancel naming an open trigger order of the account.
+async fn fast_refusals(
+    state: &AppState,
+    account: &str,
+    fast: bool,
+    refs: Vec<eng::OrderRef>,
+) -> Result<Vec<bool>, String> {
+    if !fast {
+        return Ok(vec![false; refs.len()]);
+    }
+    let user = account.to_string();
+    state
+        .rt
+        .view(move |e| {
+            refs.iter()
+                .map(|r| {
+                    e.order_status(&user, r)
+                        .is_some_and(|o| o.trigger.is_some() && o.status.is_open())
+                })
+                .collect()
+        })
+        .await
+        .map_err(|e| format!("Shadowbook: {e}"))
+}
+
+/// Submit the cancels not refused for `f: true` and answer one status per cancel, in request
+/// order, with the refusal string in the refused slots.
+async fn cancel_batch<T: Clone>(
+    state: &AppState,
+    account: &str,
+    cancels: Vec<T>,
+    refused: Vec<bool>,
+    make: impl FnOnce(Vec<T>) -> eng::Command,
+    tx_hash: Option<String>,
+    timeout: Duration,
+) -> Reply {
+    let refusal = || ActionStatus::Error(eng::policy::ERR_FAST_CANCEL_TRIGGER.into());
+    let kept: Vec<T> = cancels
+        .iter()
+        .zip(&refused)
+        .filter(|(_, r)| !**r)
+        .map(|(c, _)| c.clone())
+        .collect();
+    if kept.is_empty() && !cancels.is_empty() {
+        return Reply::json(&ExchangeResponse::cancel(
+            refused.iter().map(|_| refusal()).collect(),
+        ));
+    }
+    match state.rt.submit(account, make(kept), tx_hash, timeout).await {
+        Ok(eng::CommandOutcome::Cancel(done)) => {
+            let mut done = done.into_iter();
+            let st = refused
+                .iter()
+                .map(|r| {
+                    if *r {
+                        refusal()
+                    } else {
+                        done.next().map(cancel_status).unwrap_or_else(|| {
+                            ActionStatus::Error("Shadowbook: missing cancel status".into())
+                        })
+                    }
+                })
+                .collect();
+            Reply::json(&ExchangeResponse::cancel(st))
+        }
+        other => respond(other),
+    }
+}
+
 async fn coins_of(state: &AppState, ids: Vec<u32>) -> Result<Vec<Option<String>>, RuntimeError> {
     state
         .rt
@@ -691,63 +761,13 @@ async fn l1_action(
                 .zip(names)
                 .map(|(c, n)| (n.unwrap_or_else(|| unknown_coin(c.a)), c.o))
                 .collect();
-            // `f: true` is refused for trigger orders (`exchange.md` 11.2), per cancel.
-            let fast_refused: Vec<bool> = if a.f {
-                let (user, oids) = (
-                    account.to_string(),
-                    cancels.iter().map(|c| c.1).collect::<Vec<_>>(),
-                );
-                match state
-                    .rt
-                    .view(move |e| {
-                        oids.iter()
-                            .map(|o| {
-                                e.order_status(&user, &eng::OrderRef::Oid(*o))
-                                    .is_some_and(|o| o.trigger.is_some() && o.status.is_open())
-                            })
-                            .collect()
-                    })
-                    .await
-                {
-                    Ok(v) => v,
-                    Err(e) => return err(format!("Shadowbook: {e}")),
-                }
-            } else {
-                vec![false; cancels.len()]
+            let refs = cancels.iter().map(|c| eng::OrderRef::Oid(c.1)).collect();
+            let refused = match fast_refusals(state, account, a.f, refs).await {
+                Ok(v) => v,
+                Err(m) => return err(m),
             };
-            let kept: Vec<(String, u64)> = cancels
-                .iter()
-                .zip(&fast_refused)
-                .filter(|(_, refused)| !**refused)
-                .map(|(c, _)| c.clone())
-                .collect();
-            if kept.is_empty() {
-                let st = fast_refused
-                    .iter()
-                    .map(|_| ActionStatus::Error(eng::policy::ERR_FAST_CANCEL_TRIGGER.into()))
-                    .collect();
-                return Reply::json(&ExchangeResponse::cancel(st));
-            }
-            let command = eng::Command::Cancel { cancels: kept };
-            match state.rt.submit(account, command, tx_hash, timeout).await {
-                Ok(eng::CommandOutcome::Cancel(done)) => {
-                    let mut done = done.into_iter();
-                    let st = fast_refused
-                        .iter()
-                        .map(|refused| {
-                            if *refused {
-                                ActionStatus::Error(eng::policy::ERR_FAST_CANCEL_TRIGGER.into())
-                            } else {
-                                done.next().map(cancel_status).unwrap_or_else(|| {
-                                    ActionStatus::Error("Shadowbook: missing cancel status".into())
-                                })
-                            }
-                        })
-                        .collect();
-                    Reply::json(&ExchangeResponse::cancel(st))
-                }
-                other => respond(other),
-            }
+            let make = |cancels| eng::Command::Cancel { cancels };
+            cancel_batch(state, account, cancels, refused, make, tx_hash, timeout).await
         }
         L1Action::CancelByCloid(a) => {
             let ids: Vec<u32> = a.cancels.iter().map(|c| c.asset).collect();
@@ -765,9 +785,17 @@ async fn l1_action(
                         c.cloid.to_ascii_lowercase(),
                     )
                 })
+                .collect::<Vec<(String, String)>>();
+            let refs = cancels
+                .iter()
+                .map(|c| eng::OrderRef::Cloid(c.1.clone()))
                 .collect();
-            let command = eng::Command::CancelByCloid { cancels };
-            respond(state.rt.submit(account, command, tx_hash, timeout).await)
+            let refused = match fast_refusals(state, account, a.f, refs).await {
+                Ok(v) => v,
+                Err(m) => return err(m),
+            };
+            let make = |cancels| eng::Command::CancelByCloid { cancels };
+            cancel_batch(state, account, cancels, refused, make, tx_hash, timeout).await
         }
         L1Action::Modify(m) => {
             let modifies = match modify_requests(state, std::slice::from_ref(&m)).await {
@@ -852,7 +880,26 @@ async fn l1_action(
             let command = eng::Command::UpdateIsolatedMargin { coin, amount };
             respond(state.rt.submit(account, command, tx_hash, timeout).await)
         }
-        L1Action::TopUpIsolatedOnlyMargin { .. } => err(eng::policy::ERR_TOP_UP_UNSUPPORTED),
+        L1Action::TopUpIsolatedOnlyMargin { asset, leverage } => {
+            // The value type is unverified (`exchange.md` 11.8): a number or a numeric string.
+            let leverage = match &leverage {
+                Value::Number(n) => n.to_string().parse::<Decimal>().ok(),
+                Value::String(t) => t.parse::<Decimal>().ok(),
+                _ => None,
+            };
+            let Some(leverage) = leverage else {
+                return err(eng::policy::ERR_INVALID_LEVERAGE);
+            };
+            let coin = match coins_of(state, vec![asset]).await {
+                Ok(mut n) => n.pop().flatten(),
+                Err(e) => return err(format!("Shadowbook: {e}")),
+            };
+            let Some(coin) = coin else {
+                return err(eng::policy::ERR_UNKNOWN_ASSET);
+            };
+            let command = eng::Command::TopUpIsolatedOnlyMargin { coin, leverage };
+            respond(state.rt.submit(account, command, tx_hash, timeout).await)
+        }
         L1Action::TwapOrder { .. } | L1Action::TwapCancel { .. } => unsupported("TWAP"),
         L1Action::TrailingStop { .. } => unsupported("Trailing stop"),
         L1Action::ReserveRequestWeight { .. } => unsupported("reserveRequestWeight"),

@@ -971,6 +971,242 @@ fn an_isolated_position_is_liquidated_while_the_cross_account_survives() {
 }
 
 // =============================================================================================
+// Auto-deleveraging (trading-rules 11.3 step 4)
+// =============================================================================================
+
+const C: &str = "0x00000000000000000000000000000000000000cc";
+
+/// A long 0.1 BTC (section 11.4); B (10000 USDC) short 0.03 and C (20000 USDC) short 0.05, both
+/// sold at 59118. B also rests a reduce-only buy that ADL leaves with nothing to reduce.
+fn adl_setup(h: &mut H) -> Oid {
+    long_0_1(h);
+    h.open(B, dec!(10000));
+    h.open(C, dec!(20000));
+    h.place(B, ioc(BTC, Side::Ask, dec!(59118), dec!(0.03)));
+    h.place(C, ioc(BTC, Side::Ask, dec!(59118), dec!(0.05)));
+    let mut ro = limit(BTC, Side::Bid, dec!(50000), dec!(0.03), Tif::Gtc);
+    ro.reduce_only = true;
+    h.resting(B, ro)
+}
+
+#[test]
+fn a_negative_backstop_auto_deleverages_the_best_ranked_opposite_positions_at_the_mark() {
+    let mut h = H::new();
+    let ro = adl_setup(&mut h);
+    // Opening fees: B 1773.54 x 0.00045 = 0.798093, C 2955.9 x 0.00045 = 1.330155.
+    assert_eq!(h.e.account(B).unwrap().cash, dec!(11772.741907));
+    assert_eq!(h.e.account(C).unwrap().cash, dec!(22954.569845));
+    let fx = mark(&mut h, BTC, 3000, dec!(48000));
+
+    // A's equity at 48000 is -114.560355: the backstop, with ADL.
+    let ev = liqs(&fx).remove(0);
+    assert_eq!(ev.method, LiquidationMethod::Backstop);
+    assert_eq!(ev.liquidated_account_value, dec!(-114.560355));
+    assert_eq!(ev.balance_adjustment, dec!(114.560355));
+    assert_eq!(ev.closed_ntl, dec!(4800));
+
+    // Ranks at 48000: B (59118/48000) x 1440 / 10332.741907 = 0.17164,
+    // C (59118/48000) x 2400 / 20554.569845 = 0.14381. B goes first, then C, then the vault.
+    assert_eq!(
+        policy::adl_rank(
+            false,
+            dec!(48000),
+            dec!(59118),
+            dec!(1440),
+            dec!(10332.741907)
+        )
+        .unwrap()
+        .round_dp(5),
+        dec!(0.17164)
+    );
+    assert_eq!(
+        policy::adl_rank(
+            false,
+            dec!(48000),
+            dec!(59118),
+            dec!(2400),
+            dec!(20554.569845)
+        )
+        .unwrap()
+        .round_dp(5),
+        dec!(0.14381)
+    );
+    let fills: Vec<(String, Fill)> = fx
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Fill { account, fill } => Some((account.clone(), fill.clone())),
+            _ => None,
+        })
+        .collect();
+    let seen: Vec<(&str, Decimal, Decimal)> = fills
+        .iter()
+        .map(|(a, f)| (a.as_str(), f.sz, f.px))
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            (A, dec!(0.03), dec!(48000)),
+            (B, dec!(0.03), dec!(48000)),
+            (A, dec!(0.05), dec!(48000)),
+            (C, dec!(0.05), dec!(48000)),
+            (A, dec!(0.02), dec!(48000)),
+        ]
+    );
+    let b = &fills[1].1;
+    assert_eq!(b.dir, "Auto-Deleveraging");
+    assert_eq!(b.side, Side::Bid);
+    assert_eq!(b.start_position, dec!(-0.03));
+    assert_eq!(b.closed_pnl, dec!(333.54));
+    assert_eq!(b.fee, dec!(0));
+    assert!(!b.crossed);
+    let l = b.liquidation.clone().unwrap();
+    assert_eq!(
+        (l.liquidated_user.as_str(), l.mark_px, l.method),
+        (A, dec!(48000), LiquidationMethod::Adl)
+    );
+    assert_eq!(l.method.as_str(), "adl");
+    assert_eq!(fills[3].1.closed_pnl, dec!(555.9));
+    for (_, f) in fills.iter().filter(|(a, _)| a == A) {
+        assert_eq!(f.dir, "Liquidated Cross Long");
+        assert_eq!(f.fee, dec!(0));
+        assert_eq!(
+            f.liquidation.as_ref().unwrap().method,
+            LiquidationMethod::Backstop
+        );
+    }
+    assert_eq!(fills[0].1.closed_pnl, dec!(-333.57));
+
+    // Counterparties are flat at their mark value: realised PnL = the unrealised PnL they had.
+    assert_eq!(szi(&h, B, BTC), dec!(0));
+    assert_eq!(szi(&h, C, BTC), dec!(0));
+    assert_eq!(h.e.account(B).unwrap().cash, dec!(10332.741907));
+    assert_eq!(h.e.account(C).unwrap().cash, dec!(20554.569845));
+    assert_eq!(
+        h.e.clearinghouse_state(B).margin_summary.account_value,
+        dec!(10332.741907)
+    );
+    // B's reduce-only buy has nothing to reduce: a system cancel, reported as nonUserCancel.
+    assert_eq!(h.status(B, ro), OrderStatus::ReduceOnlyCanceled);
+    assert!(policy::non_user_cancel(OrderStatus::ReduceOnlyCanceled));
+    // ADL orders are recorded like liquidation orders.
+    let b_hist = h.e.historical_orders(B, 10);
+    assert!(
+        b_hist
+            .iter()
+            .any(|o| o.status == OrderStatus::Filled && o.liquidation.is_some())
+    );
+    assert_eq!(
+        h.e.clearinghouse_state(A).margin_summary.account_value,
+        dec!(0)
+    );
+}
+
+#[test]
+fn a_backstop_with_equity_left_goes_to_the_vault_alone() {
+    let mut h = H::new();
+    adl_setup(&mut h);
+    // Equity at 49200: 997.339645 - 991.9 = 5.439645 >= 0, below 2/3 of maintenance 61.5.
+    let fx = mark(&mut h, BTC, 3000, dec!(49200));
+    let ev = liqs(&fx).remove(0);
+    assert_eq!(ev.method, LiquidationMethod::Backstop);
+    assert_eq!(ev.liquidated_account_value, dec!(5.439645));
+    assert_eq!(ev.balance_adjustment, dec!(-5.439645));
+    let fills = fills_of(&fx);
+    assert_eq!(fills.len(), 1);
+    assert_eq!((fills[0].sz, fills[0].px), (dec!(0.1), dec!(49200)));
+    assert_eq!(szi(&h, B, BTC), dec!(-0.03));
+    assert_eq!(szi(&h, C, BTC), dec!(-0.05));
+}
+
+#[test]
+fn an_isolated_bankrupt_position_deleverages_without_touching_the_cross_balance() {
+    let mut h = H::new();
+    h.open(A, dec!(1000));
+    lev(&mut h, A, BTC, 20, false);
+    h.place(A, ioc(BTC, Side::Bid, dec!(59119), dec!(0.1)));
+    h.open(B, dec!(10000));
+    h.place(B, ioc(BTC, Side::Ask, dec!(59118), dec!(0.2)));
+    let cross_before = h.e.account(A).unwrap().cash;
+    // Isolated equity at 56000: 295.595 - 311.9 = -16.305: ADL against B's larger short.
+    let fx = mark(&mut h, BTC, 3000, dec!(56000));
+    let ev = liqs(&fx).remove(0);
+    assert_eq!(ev.isolated_coin.as_deref(), Some(BTC));
+    assert_eq!(ev.liquidated_account_value, dec!(-16.305));
+    let fills = fills_of(&fx);
+    assert_eq!(fills.len(), 2);
+    assert_eq!(fills[0].dir, "Liquidated Isolated Long");
+    assert_eq!(fills[1].dir, "Auto-Deleveraging");
+    assert_eq!((fills[1].sz, fills[1].px), (dec!(0.1), dec!(56000)));
+    assert_eq!(fills[1].closed_pnl, dec!(311.8));
+    assert_eq!(szi(&h, B, BTC), dec!(-0.1));
+    assert_eq!(szi(&h, A, BTC), dec!(0));
+    // The isolated margin is gone; the cross balance is as it was.
+    assert_eq!(h.e.account(A).unwrap().cash, cross_before);
+    assert_eq!(ev.balance_adjustment, dec!(16.305));
+}
+
+// =============================================================================================
+// topUpIsolatedOnlyMargin
+// =============================================================================================
+
+fn top_up(h: &mut H, account: &str, coin: &str, leverage: Decimal) -> CommandOutcome {
+    h.cmd(
+        account,
+        Command::TopUpIsolatedOnlyMargin {
+            coin: coin.into(),
+            leverage,
+        },
+    )
+    .0
+}
+
+#[test]
+fn top_up_isolated_margin_targets_a_leverage_at_the_mark() {
+    let mut h = H::new();
+    h.open(A, dec!(1000));
+    assert_eq!(
+        top_up(&mut h, A, BTC, dec!(10)),
+        CommandOutcome::Error(policy::ERR_NO_ISOLATED_POSITION.into())
+    );
+    lev(&mut h, A, BTC, 20, false);
+    h.place(A, ioc(BTC, Side::Bid, dec!(59119), dec!(0.1)));
+    let used = |h: &H| h.e.clearinghouse_state(A).asset_positions[0].margin_used;
+    assert_eq!(used(&h), dec!(295.595));
+    for bad in [dec!(0.5), dec!(41)] {
+        assert_eq!(
+            top_up(&mut h, A, BTC, bad),
+            CommandOutcome::Error(policy::ERR_INVALID_LEVERAGE.into())
+        );
+    }
+    // 10x at mark 59119: 591.19 needed, 295.595 added from the cross balance.
+    assert_eq!(top_up(&mut h, A, BTC, dec!(10)), CommandOutcome::Default);
+    assert_eq!(used(&h), dec!(591.19));
+    let s = h.e.clearinghouse_state(A);
+    assert_eq!(s.cross_margin_summary.account_value, dec!(406.149645));
+    assert_eq!(s.margin_summary.account_value, dec!(997.339645));
+    // Already at or below the target leverage: nothing moves (a top-up never removes).
+    assert_eq!(top_up(&mut h, A, BTC, dec!(20)), CommandOutcome::Default);
+    assert_eq!(used(&h), dec!(591.19));
+    // Mark 58000: equity 591.19 - 111.9 = 479.29; 10x needs 580, so 100.71 more.
+    mark(&mut h, BTC, 2000, dec!(58000));
+    assert_eq!(top_up(&mut h, A, BTC, dec!(10)), CommandOutcome::Default);
+    assert_eq!(used(&h), dec!(580));
+    // Fractional: 5800 / 7.5 = 773.3333..., the amount rounded up to 193.333334.
+    assert_eq!(top_up(&mut h, A, BTC, dec!(7.5)), CommandOutcome::Default);
+    assert_eq!(used(&h), dec!(773.333334));
+    // 1x needs 5026.666666 more than the cross account can give: refused whole.
+    assert_eq!(
+        top_up(&mut h, A, BTC, dec!(1)),
+        CommandOutcome::Error(policy::ERR_ISOLATED_MARGIN.into())
+    );
+    assert_eq!(used(&h), dec!(773.333334));
+    assert_eq!(
+        policy::top_up_amount(dec!(5800), dec!(773.333334), dec!(7.5)),
+        dec!(0)
+    );
+}
+
+// =============================================================================================
 // Determinism and snapshots
 // =============================================================================================
 

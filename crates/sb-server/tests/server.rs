@@ -6,6 +6,7 @@ mod common;
 use std::time::Duration;
 
 use common::*;
+use sb_engine as eng;
 use sb_server::ServerConfig;
 use sb_signing::Source;
 use serde_json::{Value, json};
@@ -1466,6 +1467,7 @@ async fn trigger_orders_brackets_isolated_margin_and_liquidation() {
     assert_eq!(st.len(), 3);
     assert!(st.iter().all(|s| s["resting"]["oid"].is_u64()), "{r}");
     let parent = st[0]["resting"]["oid"].as_u64().unwrap();
+    let kid = st[2]["resting"]["oid"].as_u64().unwrap();
 
     let open = t
         .info(json!({"type": "frontendOpenOrders", "user": user}))
@@ -1492,6 +1494,9 @@ async fn trigger_orders_brackets_isolated_margin_and_liquidation() {
     assert_eq!(kids.len(), 2);
     assert_eq!(kids[0]["orderType"], "Take Profit Market");
     assert_eq!(kids[1]["triggerCondition"], "Price below 44000");
+    // Waiting children show the parent's oid, like the fixture's BIGTIME row.
+    assert!(kids.iter().all(|k| k["oid"] == parent), "{p}");
+    assert_ne!(kid, parent);
     // Every row and child against the captured historicalOrders rows, which hold mainnet's
     // trigger and bracket shapes (the frontendOpenOrders capture has plain limits only).
     let history = fixture("historicalOrders.response.json");
@@ -1517,7 +1522,6 @@ async fn trigger_orders_brackets_isolated_margin_and_liquidation() {
         .await;
     assert_eq!(open.as_array().unwrap().len(), 1, "{open}");
     assert_eq!(open[0]["oid"], tp);
-    let kid = kids[1]["oid"].as_u64().unwrap();
     let status = t
         .info(json!({"type": "orderStatus", "user": user, "oid": kid}))
         .await;
@@ -1527,6 +1531,33 @@ async fn trigger_orders_brackets_isolated_margin_and_liquidation() {
         .exchange(&w.l1(json!({"type": "cancel", "cancels": [{"a": 0, "o": tp}], "f": true})))
         .await;
     assert!(statuses(&r)[0]["error"].is_string(), "{r}");
+    // Nor by cloid; the plain order beside it is canceled.
+    let cloid_sl = "0x000000000000000000000000000000aa";
+    let cloid_lim = "0x000000000000000000000000000000bb";
+    let mut sl2 = trigger(0, false, "46000", "0.001", "sl");
+    sl2["c"] = json!(cloid_sl);
+    let mut lim = limit(0, true, "40000", "0.001", "Gtc");
+    lim["c"] = json!(cloid_lim);
+    let r = t.exchange(&w.l1(order_action(vec![sl2, lim]))).await;
+    assert!(statuses(&r).iter().all(|s| s["resting"].is_object()), "{r}");
+    let r = t
+        .exchange(&w.l1(json!({"type": "cancelByCloid", "cancels": [
+            {"asset": 0, "cloid": cloid_sl}, {"asset": 0, "cloid": cloid_lim}], "f": true})))
+        .await;
+    assert_eq!(
+        statuses(&r),
+        &vec![
+            json!({"error": eng::policy::ERR_FAST_CANCEL_TRIGGER}),
+            json!("success")
+        ],
+        "{r}"
+    );
+    let r = t
+        .exchange(
+            &w.l1(json!({"type": "cancelByCloid", "cancels": [{"asset": 0, "cloid": cloid_sl}]})),
+        )
+        .await;
+    assert_eq!(statuses(&r), &vec![json!("success")], "{r}");
 
     // Isolated margin on a second account.
     let v = Wallet::new(22, Source::Testnet);
@@ -1564,6 +1595,48 @@ async fn trigger_orders_brackets_isolated_margin_and_liquidation() {
     assert_eq!(cs["crossMarginSummary"]["totalMarginUsed"], "0.0");
     let liq: f64 = pos["liquidationPx"].as_str().unwrap().parse().unwrap();
     assert!(liq > 45000.0, "{liq}");
+    // topUpIsolatedOnlyMargin: a bad leverage, then a top-up to 5x of the notional at the mark.
+    let r = t
+        .exchange(&v.l1(json!({"type": "topUpIsolatedOnlyMargin", "asset": 0, "leverage": "x"})))
+        .await;
+    assert_eq!(
+        r,
+        json!({"status": "err", "response": eng::policy::ERR_INVALID_LEVERAGE})
+    );
+    let r = t
+        .exchange(&v.l1(json!({"type": "topUpIsolatedOnlyMargin", "asset": 0, "leverage": 5})))
+        .await;
+    assert_eq!(r, json!({"status": "ok", "response": {"type": "default"}}));
+    let cs = t
+        .info(json!({"type": "clearinghouseState", "user": v.address}))
+        .await;
+    let pos = &cs["assetPositions"][0]["position"];
+    let used: f64 = pos["marginUsed"].as_str().unwrap().parse().unwrap();
+    let ntl: f64 = pos["positionValue"].as_str().unwrap().parse().unwrap();
+    assert!((used - ntl / 5.0).abs() < 1e-5, "{used} vs {ntl}");
+    // A target already met adds nothing.
+    let r = t
+        .exchange(&v.l1(json!({"type": "topUpIsolatedOnlyMargin", "asset": 0, "leverage": "10"})))
+        .await;
+    assert_eq!(r, json!({"status": "ok", "response": {"type": "default"}}));
+    let again = t
+        .info(json!({"type": "clearinghouseState", "user": v.address}))
+        .await;
+    assert_eq!(
+        again["assetPositions"][0]["position"]["marginUsed"],
+        pos["marginUsed"]
+    );
+    // The liquidation below cancels this resting order: a `nonUserCancel` on `userEvents`.
+    let mut ws = t.ws().await;
+    ws.send(
+        json!({"method": "subscribe", "subscription": {"type": "userEvents", "user": v.address}}),
+    )
+    .await;
+    ws.next_on("subscriptionResponse").await;
+    let r = t
+        .exchange(&v.l1(order_action(vec![limit(0, true, "30000", "0.001", "Gtc")])))
+        .await;
+    let doomed = statuses(&r)[0]["resting"]["oid"].as_u64().expect("resting");
 
     // The mark falls through the stop and the isolated liquidation price.
     let (status, body) = t
@@ -1594,6 +1667,17 @@ async fn trigger_orders_brackets_isolated_margin_and_liquidation() {
     assert_eq!(f["liquidation"]["method"], "backstop");
     assert_eq!(f["px"], "44999.0");
     assert_eq!(f["fee"], "0.0");
+    let ev = ws.next_on("user").await;
+    let ev = if ev["data"]["fills"].is_array() {
+        ws.next_on("user").await
+    } else {
+        ev
+    };
+    assert_eq!(
+        ev["data"],
+        json!({"nonUserCancel": [{"coin": "BTC", "oid": doomed}]}),
+        "{ev}"
+    );
     let cs = t
         .info(json!({"type": "clearinghouseState", "user": v.address}))
         .await;

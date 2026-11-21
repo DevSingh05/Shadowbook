@@ -420,3 +420,174 @@ fn the_cursor_label_on_the_axis_is_not_glued_to_a_cut_tick_label() {
         }
     }
 }
+
+fn engine_json(e: &sb_engine::Engine) -> String {
+    serde_json::to_string(e).unwrap()
+}
+
+/// Playback moves the state at the cursor forward step by step; it must always be the state a
+/// fresh rebuild gives, also after jumping back.
+#[test]
+fn playback_steps_the_state_forward_and_matches_a_rebuild() {
+    let mut app = demo();
+    app.speed = 6; // 20x
+    app.handle_key(key(KeyCode::Char(' ')));
+    let mut checked = 0;
+    for i in 0..400 {
+        app.tick(Duration::from_millis(33));
+        if i % 37 == 0 {
+            let cursor = app.cursor_ms;
+            let ours = engine_json(&app.state().expect("state").engine);
+            let fresh = app.model.session.state_at(cursor).unwrap();
+            assert_eq!(ours, engine_json(&fresh.engine), "at {cursor}");
+            checked += 1;
+        }
+        if i == 200 {
+            at(&mut app, 10);
+        }
+    }
+    assert!(checked >= 10);
+    let cursor = app.cursor_ms;
+    let state = app.state().expect("state");
+    assert_eq!(state.time_ms, cursor);
+}
+
+#[test]
+fn tab_stays_on_the_chart_when_only_the_chart_shows() {
+    let mut app = demo();
+    render(&mut app, 79, 23);
+    assert!(app.compact);
+    app.handle_key(key(KeyCode::Tab));
+    assert_eq!(app.focus, Panel::Equity);
+    app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+    assert_eq!(app.focus, Panel::Equity);
+    render(&mut app, 120, 36);
+    assert!(!app.compact);
+    app.handle_key(key(KeyCode::Tab));
+    assert_eq!(app.focus, Panel::Positions);
+}
+
+/// `scope --live`: the session is read as it grows, only the new part each time, and ends up
+/// exactly where reading it whole would.
+#[test]
+fn a_growing_session_is_followed_incrementally() {
+    let src = repo().join("fixtures/sessions/demo");
+    let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "sb-tui-live-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let dir = tmp.join("demo");
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = std::fs::read(src.join(sb_recorder::segment_name(0))).unwrap();
+    // The first third, cut in the middle of a line, as a recorder mid-write leaves it.
+    let cut = text.len() / 3;
+    let seg = dir.join(sb_recorder::segment_name(0));
+    std::fs::write(&seg, &text[..cut]).unwrap();
+
+    let mut app = App::new(Model::open(&dir).unwrap(), Theme::carbon());
+    app.live = true;
+    app.follow = true;
+    app.cursor_ms = app.model.end_ms;
+    let early_steps = app.model.step_times.len();
+    let early_end = app.model.end_ms;
+    assert!(early_steps > 0);
+    app.state().expect("state at the live end");
+    assert!(!app.refresh(), "nothing new yet");
+
+    for upto in [text.len() * 2 / 3, text.len()] {
+        std::fs::write(&seg, &text[..upto]).unwrap();
+        assert!(app.refresh(), "the session grew");
+        let cursor = app.cursor_ms;
+        let ours = engine_json(&app.state().expect("state").engine);
+        assert_eq!(cursor, app.model.end_ms, "following the newest moment");
+        assert_eq!(
+            ours,
+            engine_json(&app.model.session.state_at(cursor).unwrap().engine)
+        );
+    }
+    assert!(app.model.end_ms > early_end);
+    let whole = Model::open(&src).unwrap();
+    let m = &app.model;
+    assert_eq!(m.step_times, whole.step_times);
+    assert_eq!(m.fills, whole.fills);
+    assert_eq!(m.accounts, whole.accounts);
+    assert_eq!(m.coins, whole.coins);
+    assert_eq!(m.end_ms, whole.end_ms);
+    assert!(
+        m.session.warnings().is_empty(),
+        "{:?}",
+        m.session.warnings()
+    );
+    for a in &whole.accounts {
+        assert_eq!(
+            m.equity_at(a, whole.end_ms),
+            whole.equity_at(a, whole.end_ms),
+            "{a}"
+        );
+    }
+}
+
+/// PnL after an account reset is measured from the reset, not from the first balance.
+#[test]
+fn pnl_is_measured_from_the_last_reset() {
+    use rust_decimal::Decimal;
+    use sb_core::MarketEvent;
+    use sb_engine::{Command, Engine, EngineConfig, Submission};
+    use sb_recorder::{Input, Recorder, RecorderConfig};
+
+    const A: &str = "0x00000000000000000000000000000000000000aa";
+    let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "sb-tui-reset-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let t0 = 1_795_215_000_000u64;
+    let mut engine = Engine::new(EngineConfig::default());
+    let mut rec = Recorder::create(RecorderConfig::new(&tmp), &engine, t0).unwrap();
+    let clock = |t: u64| Input::Event(MarketEvent::Clock { time_ms: t });
+    rec.apply(&mut engine, clock(t0)).unwrap();
+    rec.apply(
+        &mut engine,
+        Input::Execute(Submission {
+            request_id: 1,
+            account: A.into(),
+            apply_at: t0,
+            command: Command::CreateAccount {
+                balance: Some(Decimal::from(1000)),
+            },
+            tx_hash: None,
+        }),
+    )
+    .unwrap();
+    rec.apply(&mut engine, clock(t0 + 10_000)).unwrap();
+    rec.apply(
+        &mut engine,
+        Input::ResetAccount {
+            address: A.into(),
+            balance: Some(Decimal::from(500)),
+        },
+    )
+    .unwrap();
+    rec.apply(&mut engine, clock(t0 + 20_000)).unwrap();
+    let dir = rec.dir().to_path_buf();
+    rec.finish(&engine).unwrap();
+
+    let m = Model::open(&dir).unwrap();
+    assert_eq!(m.starting_equity(A), Some(1000.0));
+    assert_eq!(m.baseline_equity(A, t0 + 5_000), Some(1000.0));
+    assert_eq!(m.baseline_equity(A, t0 + 15_000), Some(500.0));
+    assert_eq!(m.last_reset(A, t0 + 15_000), Some((t0 + 10_000, 500.0)));
+    assert_eq!(
+        m.peak_equity(A, t0 + 15_000),
+        Some(500.0),
+        "since the reset"
+    );
+    assert_eq!(m.peak_equity(A, t0 + 5_000), Some(1000.0));
+}

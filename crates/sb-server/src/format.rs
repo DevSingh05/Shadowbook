@@ -109,8 +109,27 @@ pub fn frontend_order(o: &eng::Order) -> wire::FrontendOrder {
 /// A `frontendOpenOrders` / `historicalOrders` row with its `normalTpsl` children nested under
 /// it, as mainnet shows them (`info.md` 4.3).
 pub fn frontend_order_in(e: &eng::Engine, o: &eng::Order) -> wire::FrontendOrder {
-    let children = e.children_of(o).iter().map(frontend_order).collect();
+    let children = e
+        .children_of(o)
+        .iter()
+        .map(|c| {
+            let mut row = frontend_order(c);
+            // A waiting child shows its parent's oid (fixture BIGTIME row; see `policy`).
+            if eng::policy::WAITING_CHILD_SHOWS_PARENT_OID && c.waiting {
+                row.oid = o.oid;
+            }
+            row
+        })
+        .collect();
     frontend_row(o, children)
+}
+
+/// A `userEvents` `nonUserCancel` entry (websocket.md 5.15).
+pub fn non_user_cancel(o: &eng::Order) -> sb_types::ws::NonUserCancel {
+    sb_types::ws::NonUserCancel {
+        coin: o.coin.clone(),
+        oid: o.oid,
+    }
 }
 
 fn frontend_row(o: &eng::Order, children: Vec<wire::FrontendOrder>) -> wire::FrontendOrder {

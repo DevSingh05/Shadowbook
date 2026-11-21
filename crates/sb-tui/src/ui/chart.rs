@@ -21,7 +21,7 @@ pub fn equity(app: &App, buf: &mut Buffer, area: Rect, focused: bool) {
         return;
     };
     let series = m.equity_of(acct);
-    let start = m.starting_equity(acct).unwrap_or(0.0);
+    let start = m.baseline_equity(acct, app.cursor_ms).unwrap_or(0.0);
     let (lo, hi) = series
         .iter()
         .fold((start, start), |(lo, hi), (_, v)| (lo.min(*v), hi.max(*v)));

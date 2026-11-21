@@ -13,17 +13,16 @@
 
 A paper exchange that answers like Hyperliquid, so your bot can lose imaginary money first.
 
-![status](https://img.shields.io/badge/status-early%20development-orange)
+![status](https://img.shields.io/badge/status-private%20beta-yellow)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 ![rust](https://img.shields.io/badge/built%20with-Rust-b7410e)
-![CI](https://github.com/DevSingh05/Shadowbook/actions/workflows/ci.yml/badge.svg)
 
 </div>
 
 ---
 
-> [!WARNING]
-> **Early and unfinished.** The official Python SDK can run a full paper session against it today. No liquidations, stop orders or isolated margin yet, the queue model is uncalibrated, and only one client has been tested. Follow the [status board](../../issues/27) for progress.
+> [!NOTE]
+> **It works, and it is still pre-1.0.** The official Python SDK, ccxt, Hummingbot and nofx have each run full paper sessions against it. Trigger orders, cross and isolated margin and liquidations are in. It is in private beta: expect rough edges, wire details that differ from mainnet in places nobody has hit yet, and a queue model measured on only two 31-minute recordings ([accuracy](#accuracy)). Progress is on the [status board](../../issues/27).
 
 ## The pitch
 
@@ -34,7 +33,51 @@ A paper exchange that answers like Hyperliquid, so your bot can lose imaginary m
 
 For the official Python SDK that is the whole migration. Your bot keeps its code, its SDK and its signing key. It sees the live mainnet order book, trades and funding rates. Its orders never leave your machine.
 
-Other clients need a little more: ccxt and the TypeScript SDK have a second URL for the websocket, and Hummingbot and nofx hardcode Hyperliquid's address and need a small patch. Details are in [docs/spec/client-compat.md](docs/spec/client-compat.md).
+Other clients need a little more. See [Works with](#works-with).
+
+## Quickstart
+
+You need Rust (stable, via [rustup](https://rustup.rs)). Build and install from source:
+
+```sh
+git clone https://github.com/DevSingh05/Shadowbook && cd Shadowbook
+tools/install.sh               # cargo install --path crates/shadowbook, with friendly errors
+shadowbook serve               # live mainnet data on http://127.0.0.1:3001
+```
+
+In another terminal, trade with the official Python SDK (`pip install hyperliquid-python-sdk`):
+
+```python
+from eth_account import Account
+from hyperliquid.exchange import Exchange
+from hyperliquid.utils import constants
+
+exchange = Exchange(Account.create(), constants.LOCAL_API_URL)  # http://localhost:3001, throwaway key
+print(exchange.market_open("BTC", True, 0.001))                 # fills against the real book
+```
+
+```text
+{'status': 'ok', 'response': {'type': 'order', 'data': {'statuses': [{'filled': {'totalSz': '0.001', 'avgPx': '59240.0', 'oid': 1}}]}}}
+```
+
+Then watch the session:
+
+```sh
+shadowbook scope latest        # or: shadowbook scope --live
+```
+
+A new address gets a paper account with 10000 USDC the first time it signs or reads its balance. No network? `shadowbook serve --replay fixtures/ws/BTC.all.jsonl --record data/recordings` runs against a bundled recording. Step-by-step guides per client are in [docs/quickstart/](docs/quickstart/).
+
+## Works with
+
+| Client | Change needed | Server flag | Guide | Tested |
+|---|---|---|---|---|
+| [Python SDK](https://github.com/hyperliquid-dex/hyperliquid-python-sdk) | Base URL `constants.LOCAL_API_URL` | none | [quickstart](docs/quickstart/python-sdk.md) | 0.24.0, `tools/e2e_python_sdk.py` 37/37 steps (orders, modify, triggers, TP/SL, isolated margin, websocket) |
+| [ccxt](https://github.com/ccxt/ccxt) (Python) | Set `urls.api.public`, `urls.api.private` and, for ccxt.pro, `urls.api.ws`; no sandbox mode | `--default-source mainnet` | [quickstart](docs/quickstart/ccxt.md), [compat](docs/compat/ccxt.md) | 4.5.93, 34/34 REST and websocket steps |
+| [Hummingbot](https://github.com/hummingbot/hummingbot) | 4-line patch so the connector reads `HYPERLIQUID_PERPETUAL_BASE_URL` / `_WS_URL` (or set the two constants in code) | `--default-source mainnet` | [quickstart](docs/quickstart/hummingbot.md), [compat](docs/compat/hummingbot.md) | `3351ada`, connector 12/12 steps; CLI not tested |
+| [nofx](https://github.com/NoFxAiOS/nofx) | 3-line patch to read `NOFX_HYPERLIQUID_API_URL`, plus two nofx database flags | none | [quickstart](docs/quickstart/nofx.md), [compat](docs/compat/nofx.md) | `65e9037b`, about 2 h, TP, SL and manual close |
+
+The signing flag matters because a client pointed at a custom URL decides by itself whether to sign as mainnet or testnet, and Shadowbook has to know which to expect from a new address. The Rust SDK and the TypeScript SDK (nktkas) should work on paper (`BaseUrl::Localhost` in Rust) but have not been run against Shadowbook yet. Client internals: [docs/spec/client-compat.md](docs/spec/client-compat.md).
 
 ## Why this exists
 
@@ -70,16 +113,32 @@ There are three ways to test a Hyperliquid bot today, and each one is bad in its
 - **Liquidations** follow Hyperliquid's margin rules against the real mark price.
 - **Latency is modelled, not minimised.** Orders are held for a realistic delay, because a simulator that is faster than mainnet lies just as much as a slow one.
 
-## Run it
+## Configuration
 
-```sh
-cargo run -p shadowbook -- serve                 # live mainnet data on http://127.0.0.1:3001
-cargo run -p shadowbook -- serve --replay fixtures/ws/BTC.all.jsonl --replay-pace fast   # offline
+Defaults, then a TOML file (`--config`), then flags. The ones you are most likely to touch:
+
+| Flag | TOML key | Default | What it does |
+|---|---|---|---|
+| `--listen` | `listen` | `127.0.0.1:3001` | The local URL the official SDKs already know (`LOCAL_API_URL` in Python, `BaseUrl::Localhost` in Rust) |
+| `--default-source` | `default_source` | `testnet` | Chain a new signer is assumed to sign for. `mainnet` for ccxt and Hummingbot |
+| `--starting-balance` | `starting_balance` | `10000` | USDC in a new paper account |
+| `--latency-ms` | `latency_ms` | `200` | Modelled order latency |
+| `--replay` | `[replay] recording` | none | Run offline against a recording instead of mainnet |
+| `--data-dir` | `data_dir` | `./data` (live) | Engine snapshots; recordings go to `<data_dir>/recordings` |
+| `--record` / `--no-record` | `record_dir` / `record` | on for live runs | Flight Recorder |
+| `--no-liquidations` | `liquidations` | on | Liquidate below maintenance margin |
+| `--strict-builder` | `strict_builder` | off | Refuse unapproved builder fees, as mainnet does |
+| `--no-rate-limit` | `ip_rate_limit` | on | Mainnet's 1200 weight/min IP limit (`429` + `null` past it) |
+| `--admin-token` | `admin_token` | none | Lets non-loopback callers use the admin API |
+
+```toml
+# shadowbook.toml: every key optional, unknown keys are an error
+listen = "127.0.0.1:3001"
+default_source = "mainnet"
+starting_balance = "50000"
 ```
 
-`127.0.0.1:3001` is the local URL the official SDKs already know (`constants.LOCAL_API_URL` in Python, `BaseUrl::Localhost` in Rust). An address that signs for the first time gets a paper account with 10000 USDC. `shadowbook serve --help` lists every setting, the TOML config keys and the admin API under `/shadowbook/` (health, accounts, agents, event stream), which answers only loopback callers unless `--admin-token` is set. `/info` and `/exchange` apply mainnet's IP rate limit (1200 weight a minute, `429` with a `null` body past it; `--no-rate-limit` turns it off).
-
-`tools/e2e_python_sdk.py --base-url http://127.0.0.1:3001` drives a full session with the unmodified official Python SDK (leverage, market open, resting order, modify, cancel, fills, websocket, close) against a throwaway key.
+The admin API under `/shadowbook/` (health, accounts, funding, agents, mark override, event stream, recordings) answers loopback callers only unless a token is set. Every key and flag with its default: [docs/configuration.md](docs/configuration.md), or `shadowbook serve --help`.
 
 ## Flight Recorder
 
@@ -160,8 +219,30 @@ The demo above: the bot asks a model, buys 0.3 BTC as taker, rests a stop below 
 ## Honest limits
 
 - **Built for bots that decide in seconds or minutes.** Sub-100ms market making and arbitrage cannot be simulated honestly from public data, so Shadowbook does not try.
-- **Queue position is an estimate.** Hyperliquid's public feed shows total size per price level, not individual orders. Shadowbook infers the queue, and a calibration harness will publish how far its fills drift from real ones.
+- **Queue position is an estimate.** Hyperliquid's public feed shows total size per price level, not individual orders. Shadowbook infers the queue; see [Accuracy](#accuracy) for how far off it is.
 - **Your orders do not move the market.** Nobody reacts to a paper order. Orders that are large relative to visible depth get flagged.
+
+## Accuracy
+
+Taker fills are not estimated: a market order walks the mirrored book as it stands when the order lands. What is estimated is **when a resting limit order fills**, because the public feed shows only the total size at each price, not the orders in it. Shadowbook keeps a queue position for each paper order and moves it with trades and level changes. Fills that come from this model are marked `QUEUE~` in `scope`.
+
+To measure it, `sb-calibrate` followed the real orders of 5 market-making wallets per coin, placed a paper twin beside each one, and compared ([docs/accuracy.md](docs/accuracy.md)):
+
+| | BTC | ETH |
+|---|---|---|
+| Orders scored | 6975 | 10379 |
+| Fill or no fill predicted correctly | 90.0 % | 94.6 % |
+| Base rate (always predict "no fill") | 81.9 % correct | 95.7 % correct |
+| Time to first fill, when both fill: median / p90 absolute error | 0 s / 7.3 s | 1.7 s / 14.3 s |
+| Real fill inside the model's optimistic-to-pessimistic bounds | 93.7 % | 96.4 % |
+
+Read it honestly:
+
+- **The model is pessimistic at the touch.** On BTC it predicts about half the real fill rate for orders at the best price. Queues there churn (cancel and re-quote) faster than the public data shows.
+- **On ETH it is no better than always saying "no fill".** It predicts the right number of fills, often for the wrong orders.
+- **Narrow sample.** One 31-minute window per coin, high-frequency makers with sub-second order lifetimes. Bots that rest orders for minutes, the target users, are not in it yet. Differences under about 0.3 points are noise.
+
+The per-coin settings this produced (BTC `cancel_share` 0.8, ETH 0.0) ship as the defaults.
 
 ## Roadmap
 

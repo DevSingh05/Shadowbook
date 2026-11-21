@@ -18,7 +18,9 @@
 //! With a [`Recorder`] the task logs every engine input it applies, in order, with the effects
 //! it returned (the Flight Recorder, `sb-recorder`). Every way into the engine goes through
 //! the task as a typed [`Input`], so the log replays to the same state; views get read-only
-//! access.
+//! access. Clock ticks that change nothing are coalesced by the recorder
+//! ([`Recorder::clock`]): an idle server writes one line a second, not twenty. An annotation
+//! is answered only once its line has been handed to the operating system.
 //!
 //! When the feed's stream ends (a replay ran out of recording) the task keeps exchange time
 //! moving with a synthetic clock that follows the wall clock, so commands still land, against
@@ -334,9 +336,14 @@ impl Task {
 
     /// Logs one applied input. A recorder that cannot write is dropped (the engine goes on).
     fn record(&mut self, input: &Input, fx: &[Effect]) {
-        if let Some(r) = self.recorder.as_mut()
-            && let Err(e) = r.step(input, fx, &self.engine)
-        {
+        let Some(r) = self.recorder.as_mut() else {
+            return;
+        };
+        let written = match input {
+            Input::Event(MarketEvent::Clock { .. }) => r.clock(input, fx, &self.engine),
+            _ => r.step(input, fx, &self.engine),
+        };
+        if let Err(e) = written {
             tracing::error!(error = %e, "recording stopped: writing failed");
             self.recorder = None;
         }
@@ -386,8 +393,11 @@ impl Task {
             Msg::Annotate { request, reply } => {
                 let result = match self.recorder.as_mut() {
                     None => Err(RuntimeError::NotRecording),
+                    // Answered only once the note is out of our buffer: a bot told "stored"
+                    // must find it in the session even if the server dies right after.
                     Some(r) => r
                         .annotate(request, &self.engine)
+                        .and_then(|a| r.flush().map(|()| a))
                         .map_err(|e| RuntimeError::Recorder(e.to_string())),
                 };
                 let _ = reply.send(result);

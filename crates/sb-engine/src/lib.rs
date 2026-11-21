@@ -31,7 +31,8 @@
 //! process ([`liquidation`]); hourly funding mirrored from mainnet; scheduled cancels; agent
 //! wallets.
 //!
-//! Not modelled yet: ADL, TWAP, trailing stops, spot, and rate-limit enforcement.
+//! Not modelled yet: TWAP, trailing stops, spot, and rate-limit enforcement. ADL closes paper
+//! counterparties only (the liquidator vault is not a paper account).
 //!
 //! Behaviour the spec marks UNVERIFIED is collected in [`policy`].
 

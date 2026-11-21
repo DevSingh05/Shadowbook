@@ -31,6 +31,10 @@ pub fn draw(app: &mut App, frame: &mut Frame) {
 pub fn render(app: &mut App, buf: &mut Buffer, area: Rect) {
     let area = area.intersection(buf.area);
     app.state();
+    app.compact = area.width < FULL_SIZE.0 || area.height < FULL_SIZE.1;
+    if app.compact {
+        app.focus = Panel::Equity;
+    }
     let app: &App = app;
     let theme = &app.theme;
     fill(buf, area, theme.base);

@@ -8,9 +8,10 @@
 //! annotations up to the cursor. Along the bottom, a timeline shows agent notes, fills,
 //! liquidations and the density of the tape, with the cursor.
 //!
-//! [`Model`] is computed once per session (one replay to collect the equity curves and fills);
-//! the state at the cursor comes from [`sb_recorder::Session::state_at`], which replays from
-//! the nearest checkpoint. Drawing ([`ui::render`]) and keys ([`App::handle_key`]) do not touch
+//! [`Model`] is computed once per session (one replay to collect the equity curves and fills)
+//! and, live, extended with only what was added; the state at the cursor comes from
+//! [`sb_recorder::Session::state_at`], which replays from the nearest checkpoint, and is then
+//! moved forward step by step ([`sb_recorder::Session::advance`]) as the cursor plays. Drawing ([`ui::render`]) and keys ([`App::handle_key`]) do not touch
 //! the terminal, so both are tested with ratatui's `TestBackend`.
 
 #![warn(missing_docs)]
@@ -21,7 +22,7 @@ pub mod model;
 pub mod theme;
 pub mod ui;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 pub use app::{App, Overlay, Panel};
@@ -33,8 +34,8 @@ pub use theme::Theme;
 const LIVE_POLL: Duration = Duration::from_secs(1);
 
 /// Opens `dir` and runs the scope until `q`. With `live`, the session is still being recorded:
-/// it is re-read whenever its files grow, and the cursor starts at, and follows, the newest
-/// moment.
+/// whenever its files grow, the new part is read (not the whole session again), and the cursor
+/// starts at, and follows, the newest moment.
 pub fn run(dir: &Path, live: bool) -> Result<(), Box<dyn std::error::Error>> {
     let model = Model::open(dir)?;
     let mut app = App::new(model, Theme::detect());
@@ -52,14 +53,11 @@ pub fn run(dir: &Path, live: bool) -> Result<(), Box<dyn std::error::Error>> {
 fn session_bytes(dir: &Path) -> u64 {
     let mut total = 0;
     let mut n = 0;
-    loop {
-        let path: PathBuf = dir.join(sb_recorder::segment_name(n));
-        match std::fs::metadata(&path) {
-            Ok(m) => total += m.len(),
-            Err(_) => return total,
-        }
+    while let Some(m) = sb_recorder::segment_path(dir, n).and_then(|p| std::fs::metadata(p).ok()) {
+        total += m.len();
         n += 1;
     }
+    total
 }
 
 fn event_loop(
@@ -94,10 +92,7 @@ fn event_loop(
             let grown = session_bytes(dir);
             if grown != bytes {
                 bytes = grown;
-                match Model::open(dir) {
-                    Ok(model) => app.replace_model(model),
-                    Err(e) => app.message = Some(format!("re-reading the session: {e}")),
-                }
+                app.refresh();
             }
         }
     }

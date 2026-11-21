@@ -189,6 +189,8 @@ impl Server {
                 let rcfg = sb_recorder::RecorderConfig {
                     segment_bytes: cfg.record_segment_mb.max(1) * 1024 * 1024,
                     checkpoint_every_ms: cfg.record_checkpoint_secs.max(1) * 1000,
+                    // Closed segments are gzipped; the one being written stays plain.
+                    compress_closed: true,
                     ..sb_recorder::RecorderConfig::new(dir)
                 };
                 let r = sb_recorder::Recorder::create(rcfg, &engine, sb_feed::live::now_ms())

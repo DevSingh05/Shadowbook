@@ -17,9 +17,12 @@
 //! detect and drop; because a recording can be read with `grep` and `jq`; and because the
 //! engine's state is already serde-serializable, so the checkpoint text *is* what the
 //! determinism check compares byte for byte. Lines are buffered and handed to the operating
-//! system after every batch of engine work, and synced to disk at every checkpoint. No
-//! compression yet: segments rotate at a size limit, so `zstd` of closed segments can be added
-//! later without changing the format (a replay-mode test session of 2860 steps is 1.1 MiB).
+//! system after every batch of engine work, and synced to disk at every checkpoint. Segments
+//! rotate at a size limit; with [`RecorderConfig::compress_closed`] each closed segment is
+//! gzipped in the background (`000000.jsonl.gz`) and the reader takes either form, so the
+//! format of a line does not change (a replay-mode test session of 2860 steps is 1.1 MiB
+//! plain). Idle ticks of the synthetic clock are not written one by one: see
+//! [`Recorder::clock`].
 //!
 //! # Reading
 //!
@@ -34,6 +37,7 @@ pub mod reader;
 pub mod replay;
 pub mod writer;
 
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -72,9 +76,71 @@ pub(crate) fn io_err(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
     }
 }
 
-/// File name of segment `n`.
+/// File name of segment `n`, uncompressed.
 pub fn segment_name(n: u32) -> String {
     format!("{n:06}.jsonl")
+}
+
+/// File name of segment `n` once it is closed and gzipped.
+pub fn segment_name_gz(n: u32) -> String {
+    format!("{n:06}.jsonl.gz")
+}
+
+/// Where segment `n` of the session in `dir` is: the plain file while it exists (it is being
+/// written, or not compressed), else the gzipped one. `None` when there is no such segment.
+pub fn segment_path(dir: &Path, n: u32) -> Option<PathBuf> {
+    [segment_name(n), segment_name_gz(n)]
+        .into_iter()
+        .map(|name| dir.join(name))
+        .find(|p| p.is_file())
+}
+
+fn is_gz(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "gz")
+}
+
+/// Opens segment `n` for reading from uncompressed byte `offset`. A plain segment seeks; a
+/// gzipped one is decompressed from its start and the first `offset` bytes skipped. The path
+/// is looked up again on every open, so a segment compressed while it is being read is found.
+pub(crate) fn open_segment_at(
+    dir: &Path,
+    n: u32,
+    offset: u64,
+) -> Result<Box<dyn BufRead + Send>, Error> {
+    use std::io::{BufReader, Read, Seek, SeekFrom};
+    let missing = || Error::Format(format!("{}: segment {n} is missing", dir.display()));
+    // A segment being compressed can vanish between the lookup and the open: look again once.
+    let (path, file) = match segment_path(dir, n) {
+        None => return Err(missing()),
+        Some(p) => match std::fs::File::open(&p) {
+            Ok(f) => (p, f),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let p = segment_path(dir, n).ok_or_else(missing)?;
+                let f = std::fs::File::open(&p).map_err(io_err(&p))?;
+                (p, f)
+            }
+            Err(e) => return Err(io_err(&p)(e)),
+        },
+    };
+    if is_gz(&path) {
+        let mut r = BufReader::with_capacity(
+            1 << 16,
+            flate2::read::MultiGzDecoder::new(BufReader::new(file)),
+        );
+        let skipped = std::io::copy(&mut (&mut r).take(offset), &mut std::io::sink())
+            .map_err(io_err(&path))?;
+        if skipped < offset {
+            return Err(Error::Format(format!(
+                "{}: shorter than the indexed {offset} bytes",
+                path.display()
+            )));
+        }
+        Ok(Box::new(r))
+    } else {
+        let mut file = file;
+        file.seek(SeekFrom::Start(offset)).map_err(io_err(&path))?;
+        Ok(Box::new(BufReader::with_capacity(1 << 16, file)))
+    }
 }
 
 /// A session at a glance.
@@ -107,14 +173,18 @@ pub struct SessionListing {
     pub path: PathBuf,
     /// Segment files.
     pub segments: u32,
-    /// Bytes on disk.
+    /// Bytes on disk (compressed segments count as stored).
     pub bytes: u64,
+    /// Wall-clock start from the first segment's header, Unix milliseconds: what the listing
+    /// is ordered by.
+    pub created_unix_ms: Option<u64>,
     /// The summary of a cleanly closed session; `None` while recording or after a crash.
     pub meta: Option<SessionMeta>,
 }
 
-/// The sessions under `dir`, oldest first (names sort by start time). Cheap: reads only
-/// directory listings and `session.json` files.
+/// The sessions under `dir`, oldest first by the start time in their first header (a
+/// directory name is only the tie-break: names can be anything, and `-10` sorts before `-2`).
+/// Cheap: reads directory listings, `session.json` files and one line per session.
 pub fn list_sessions(dir: &Path) -> Result<Vec<SessionListing>, Error> {
     let mut out = Vec::new();
     let entries = match std::fs::read_dir(dir) {
@@ -124,15 +194,16 @@ pub fn list_sessions(dir: &Path) -> Result<Vec<SessionListing>, Error> {
     };
     for entry in entries {
         let path = entry.map_err(io_err(dir))?.path();
-        if !path.join(segment_name(0)).is_file() {
+        if segment_path(&path, 0).is_none() {
             continue;
         }
         let mut segments = 0u32;
         let mut bytes = 0u64;
-        while let Ok(m) = std::fs::metadata(path.join(segment_name(segments))) {
+        while let Some(m) = segment_path(&path, segments).and_then(|p| std::fs::metadata(p).ok()) {
             segments += 1;
             bytes += m.len();
         }
+        let created_unix_ms = read_header(&path).map(|h| h.created_unix_ms);
         let meta = std::fs::read(path.join(META_FILE))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok());
@@ -144,9 +215,29 @@ pub fn list_sessions(dir: &Path) -> Result<Vec<SessionListing>, Error> {
             path,
             segments,
             bytes,
+            created_unix_ms,
             meta,
         });
     }
-    out.sort_by(|a, b| a.session.cmp(&b.session));
+    out.sort_by(|a, b| {
+        let when = |l: &SessionListing| {
+            l.created_unix_ms
+                .or_else(|| l.meta.as_ref().map(|m| m.created_unix_ms))
+        };
+        when(a)
+            .cmp(&when(b))
+            .then(a.session.len().cmp(&b.session.len()))
+            .then_with(|| a.session.cmp(&b.session))
+    });
     Ok(out)
+}
+
+/// The header of the first segment of the session in `dir`.
+fn read_header(dir: &Path) -> Option<format::HeaderRec> {
+    let mut line = Vec::new();
+    open_segment_at(dir, 0, 0)
+        .ok()?
+        .read_until(b'\n', &mut line)
+        .ok()?;
+    serde_json::from_slice(&line).ok()
 }

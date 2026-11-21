@@ -87,7 +87,7 @@ pub fn top(app: &App, buf: &mut Buffer, area: Rect) {
             .and_then(|a| rust_decimal::prelude::ToPrimitive::to_f64(&a.equity));
         if let (Some(eq), Some(start)) = (
             state_eq.or_else(|| m.equity_at(acct, app.cursor_ms)),
-            m.starting_equity(acct),
+            m.baseline_equity(acct, app.cursor_ms),
         ) {
             let pnl = eq - start;
             let best = m.peak_equity(acct, app.cursor_ms).map(|p| p - start);

@@ -50,6 +50,21 @@ async fn a_server_session_records_replays_identically_and_keeps_annotations() {
     assert_eq!(status, 200, "{first}");
     assert_eq!(first["kind"], "decision");
     assert_eq!(first["decision_id"], "d-1");
+    // Answered only once the note is out of the recorder's buffer: it is in the file already.
+    let session = t
+        .server
+        .state()
+        .rt
+        .recording()
+        .expect("recording")
+        .dir
+        .clone();
+    let on_disk = std::fs::read_to_string(session.join(sb_recorder::segment_name(0))).unwrap();
+    let id = first["id"].as_str().expect("id");
+    assert!(
+        on_disk.contains(&format!(r#""id":"{id}""#)),
+        "the acknowledged note is on disk"
+    );
     let taker = t
         .exchange(&w.l1(order_action(vec![limit(0, true, "60000", "0.002", "Ioc")])))
         .await;

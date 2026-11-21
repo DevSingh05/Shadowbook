@@ -713,38 +713,88 @@ async fn unknown_coin_is_probed_and_never_touches_the_main_connection() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bad_coin_on_the_main_connection_costs_one_reconnect_only() {
+    // Every wait below is on an event, the mock's log or the feed's counters, never on a fixed
+    // span of wall time, so a slow or loaded machine only makes it slower (issue #40).
     let mock = Mock::start().await;
+    let mut cfg = config(&mock);
+    // Whether the bad coin is suspected must not depend on how soon a busy machine notices the
+    // dropped connection: it is the only unconfirmed coin, so a wide window changes nothing else.
+    cfg.suspect_window = Duration::from_secs(30);
     // Probing of unknown coins is off, so the bad name goes straight to the main connection.
-    let (feed, mut rx) = Feed::spawn(config(&mock)).expect("spawn");
+    let (feed, mut rx) = Feed::spawn(cfg).expect("spawn");
     subscribe(&feed, "AAA").await.expect("AAA live");
     subscribe(&feed, "BBB").await.expect("BBB live");
-    collect(&mut rx, Duration::from_millis(100)).await;
+    let before = mock.received(1);
 
     let bad = subscribe(&feed, BAD_COIN).await;
     assert!(matches!(bad, Err(FeedError::Rejected(_))), "{bad:?}");
-    let mut events = until(&mut rx, "AAA book after the drop", |e| is_book(e, "AAA")).await;
-    events.extend(collect(&mut rx, Duration::from_millis(800)).await);
+    let mut events = Vec::new();
+    while !(events.iter().any(|e| is_gap(e, None))
+        && events.iter().any(|e| is_gap(e, Some(BAD_COIN))))
+    {
+        events.extend(
+            until(&mut rx, "the connection loss and the rejection", |e| {
+                is_gap(e, None) || is_gap(e, Some(BAD_COIN))
+            })
+            .await,
+        );
+    }
+    // The main connection is back and has asked again for everything it had before the bad
+    // coin; the probe connection was opened too.
+    let wanted: Vec<_> = before.iter().filter(|(m, _, _)| m == "subscribe").collect();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let main_conn = loop {
+        while let Ok(e) = rx.try_recv() {
+            events.push(e);
+        }
+        let stats = feed.stats();
+        let main = (2..=mock.connections()).find(|&c| {
+            let got = mock.received(c);
+            wanted.iter().all(|w| got.contains(w))
+        });
+        if let Some(main) = main
+            && stats.connected
+            && stats.connects == 2
+            && mock.connections() >= 3
+            && !stats.rejected.is_empty()
+        {
+            break main;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the feed never resubscribed: {stats:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    // Data for both coins after every resubscription reached the mock: the new connection
+    // took them all and is still up.
+    events.extend(
+        until(&mut rx, "a BBB book on the new connection", |e| {
+            is_book(e, "BBB")
+        })
+        .await,
+    );
+    events.extend(
+        until(&mut rx, "an AAA book on the new connection", |e| {
+            is_book(e, "AAA")
+        })
+        .await,
+    );
+    while let Ok(e) = rx.try_recv() {
+        events.push(e);
+    }
     assert_eq!(
         events.iter().filter(|e| is_gap(e, None)).count(),
         1,
         "exactly one connection loss"
     );
-    assert!(events.iter().any(|e| is_gap(e, Some(BAD_COIN))));
-    assert!(
-        events.iter().rev().take(200).any(|e| is_book(e, "BBB")),
-        "the good coins keep flowing"
-    );
     let stats = feed.stats();
     assert_eq!((stats.connects, stats.disconnects), (2, 1), "{stats:?}");
     assert_eq!(stats.rejected, [BAD_COIN]);
-    // Connection 1 died of the bad coin; connection 2 is the main one again and must not have
-    // been asked for it; the probe (connection 3) was.
-    let (second, third) = (mock.received(2), mock.received(3));
-    let (main, probe) = if second.iter().any(|(_, _, c)| c == BAD_COIN) {
-        (third, second)
-    } else {
-        (second, third)
-    };
+    // Connection 1 died of the bad coin; the reconnected main one must not have been asked for
+    // it; the probe was, and for nothing else.
+    let probe_conn = if main_conn == 2 { 3 } else { 2 };
+    let (main, probe) = (mock.received(main_conn), mock.received(probe_conn));
     assert!(main.iter().all(|(_, _, c)| c != BAD_COIN), "{main:?}");
     assert_eq!(
         probe,

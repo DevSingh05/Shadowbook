@@ -1,8 +1,12 @@
 //! Reading a session: index, iterate, seek, and the state at a moment.
+//!
+//! The state at a moment ([`StateAt`]) remembers where in the log it is, so moving it forward
+//! ([`Session::advance`]) applies only the steps in between instead of rebuilding from a
+//! checkpoint, and a session that is still being written can be re-indexed in place
+//! ([`Session::refresh`]) without reading what was already read.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs::File;
-use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 use sb_core::Level;
@@ -11,7 +15,11 @@ use sb_engine::{Engine, Fill, Order, PositionView};
 use serde::Serialize;
 
 use crate::format::{Annotation, AnnotationRec, LinkRec, Peek, StateRec, Step, StepRec};
-use crate::{Error, io_err, segment_name};
+use crate::{Error, open_segment_at, segment_name, segment_path};
+
+/// Moving a state forward past a checkpoint this many steps ahead rebuilds from the checkpoint
+/// instead of applying every step in between.
+const JUMP_STEPS: u64 = 5_000;
 
 /// Where a checkpoint sits on disk.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,18 +54,26 @@ impl std::fmt::Display for Location {
 pub struct Session {
     dir: PathBuf,
     id: String,
-    segments: Vec<PathBuf>,
-    /// Bytes of each segment that hold whole lines (a torn last line is past this).
+    /// The file of each segment as last seen (plain or gzipped), for locations.
+    paths: Vec<PathBuf>,
+    /// Bytes of each segment (uncompressed) that hold whole lines (a torn last line is past
+    /// this).
     valid_len: Vec<u64>,
+    /// Whole lines of each segment.
+    lines: Vec<u64>,
     checkpoints: Vec<CheckpointRef>,
     annotations: Vec<Annotation>,
     /// Position of each annotation in `annotations`, by id.
     annotation_index: HashMap<String, usize>,
+    /// Links read before their annotation (not written that way, but tolerated).
+    early_links: BTreeMap<String, Vec<u64>>,
     steps: u64,
     first_time_ms: u64,
     last_time_ms: u64,
     end: Option<CheckpointRef>,
     warnings: Vec<String>,
+    /// The last warning is about a torn last line, which a refresh may find complete.
+    torn_warning: bool,
 }
 
 /// One record of the log, in order.
@@ -87,15 +103,52 @@ pub enum Entry {
     Annotation(Annotation),
 }
 
+/// A read position in a session's segments.
+pub(crate) struct Pos {
+    segment: usize,
+    offset: u64,
+    /// Line number of the last line read.
+    line: u64,
+    reader: Option<Box<dyn BufRead + Send>>,
+}
+
+impl Clone for Pos {
+    /// The copy reopens its file when first read.
+    fn clone(&self) -> Self {
+        Pos {
+            segment: self.segment,
+            offset: self.offset,
+            line: self.line,
+            reader: None,
+        }
+    }
+}
+
+impl std::fmt::Debug for Pos {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pos")
+            .field("segment", &self.segment)
+            .field("offset", &self.offset)
+            .field("line", &self.line)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where a [`StateAt`] is in the log: the read position after the last step applied, the next
+/// step if it was already read, and the last applied step's number and time.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Tail {
+    pos: Option<Pos>,
+    peeked: Option<Step>,
+    seq: u64,
+    last_ms: u64,
+}
+
 impl Session {
     /// Opens the session directory `dir`.
     pub fn open(dir: impl AsRef<Path>) -> Result<Self, Error> {
         let dir = dir.as_ref().to_path_buf();
-        let mut segments = Vec::new();
-        while dir.join(segment_name(segments.len() as u32)).is_file() {
-            segments.push(dir.join(segment_name(segments.len() as u32)));
-        }
-        if segments.is_empty() {
+        if segment_path(&dir, 0).is_none() {
             return Err(Error::Format(format!(
                 "{} holds no recording ({} is missing)",
                 dir.display(),
@@ -109,92 +162,24 @@ impl Session {
         let mut s = Self {
             dir,
             id,
+            paths: Vec::new(),
             valid_len: Vec::new(),
+            lines: Vec::new(),
             checkpoints: Vec::new(),
             annotations: Vec::new(),
             annotation_index: HashMap::new(),
+            early_links: BTreeMap::new(),
             steps: 0,
             first_time_ms: 0,
             last_time_ms: 0,
             end: None,
             warnings: Vec::new(),
-            segments,
+            torn_warning: false,
         };
-        let mut links: BTreeMap<String, Vec<u64>> = BTreeMap::new();
-        let last_segment = s.segments.len() - 1;
-        for (i, path) in s.segments.clone().iter().enumerate() {
-            let mut reader = BufReader::new(File::open(path).map_err(io_err(path))?);
-            let mut offset = 0u64;
-            let mut line_no = 0u64;
-            let mut buf = Vec::new();
-            loop {
-                buf.clear();
-                let n = reader.read_until(b'\n', &mut buf).map_err(io_err(path))?;
-                if n == 0 {
-                    break;
-                }
-                line_no += 1;
-                let at = Location {
-                    path: path.clone(),
-                    line: line_no,
-                };
-                let complete = buf.last() == Some(&b'\n');
-                let peek = if complete {
-                    serde_json::from_slice::<Peek>(&buf).ok()
-                } else {
-                    None
-                };
-                let Some(peek) = peek else {
-                    // Only the very end of the last segment may be torn by a crash.
-                    let at_end = reader.fill_buf().map_err(io_err(path))?.is_empty();
-                    if i == last_segment && at_end {
-                        s.warnings.push(format!(
-                            "{at}: ignored a truncated last record ({n} bytes); the recorder stopped mid-write"
-                        ));
-                        tracing::warn!(%at, "ignoring a truncated last record");
-                        break;
-                    }
-                    return Err(Error::Format(format!("{at}: unreadable record")));
-                };
-                let here = CheckpointRef {
-                    seq: peek.seq,
-                    time_ms: peek.time_ms.unwrap_or(0),
-                    segment: i,
-                    offset,
-                    line: line_no,
-                };
-                match peek.k.as_str() {
-                    "header" => {}
-                    "checkpoint" => {
-                        if s.checkpoints.is_empty() {
-                            s.first_time_ms = here.time_ms;
-                            s.last_time_ms = here.time_ms;
-                        }
-                        s.checkpoints.push(here);
-                    }
-                    "end" => s.end = Some(here),
-                    "step" => {
-                        s.steps = peek.seq;
-                        s.last_time_ms = here.time_ms;
-                    }
-                    "annotation" => {
-                        let rec: AnnotationRec = serde_json::from_slice(&buf)
-                            .map_err(|e| Error::Format(format!("{at}: {e}")))?;
-                        s.annotations.push(rec.annotation);
-                    }
-                    "link" => {
-                        let rec: LinkRec = serde_json::from_slice(&buf)
-                            .map_err(|e| Error::Format(format!("{at}: {e}")))?;
-                        links.entry(rec.annotation).or_default().push(rec.oid);
-                    }
-                    other => {
-                        s.warnings
-                            .push(format!("{at}: skipped a record of unknown kind {other:?}"));
-                    }
-                }
-                offset += n as u64;
-            }
-            s.valid_len.push(offset);
+        let mut i = 0usize;
+        while segment_path(&s.dir, i as u32).is_some() {
+            s.scan(i, 0, 0)?;
+            i += 1;
         }
         if s.checkpoints.is_empty() {
             return Err(Error::Format(format!(
@@ -202,13 +187,139 @@ impl Session {
                 s.dir.display()
             )));
         }
-        for (i, a) in s.annotations.iter_mut().enumerate() {
-            if let Some(oids) = links.remove(&a.id) {
-                a.linked_oids = oids;
-            }
-            s.annotation_index.insert(a.id.clone(), i);
-        }
         Ok(s)
+    }
+
+    /// Reads what was written since the session was opened or last refreshed (a session that
+    /// is still being recorded), continuing where the index stopped. Returns true when
+    /// anything new was found. States from [`Session::state_at`] stay valid and can be moved
+    /// forward into the new part.
+    pub fn refresh(&mut self) -> Result<bool, Error> {
+        if self.torn_warning {
+            self.warnings.pop();
+            self.torn_warning = false;
+        }
+        let before: u64 = self.valid_len.iter().sum();
+        let segments_before = self.valid_len.len();
+        let last = segments_before - 1;
+        self.scan(last, self.valid_len[last], self.lines[last])?;
+        let mut i = segments_before;
+        while segment_path(&self.dir, i as u32).is_some() {
+            self.scan(i, 0, 0)?;
+            i += 1;
+        }
+        Ok(self.valid_len.len() != segments_before || self.valid_len.iter().sum::<u64>() != before)
+    }
+
+    /// Indexes segment `i` from uncompressed byte `offset` (line `line` already read).
+    fn scan(&mut self, i: usize, mut offset: u64, mut line_no: u64) -> Result<(), Error> {
+        // Only the segment being written may end in a torn line, and it is the last one: a
+        // segment is complete once the next exists.
+        let is_last = segment_path(&self.dir, i as u32 + 1).is_none();
+        let path = segment_path(&self.dir, i as u32).ok_or_else(|| {
+            Error::Format(format!("{}: segment {i} vanished", self.dir.display()))
+        })?;
+        if i < self.paths.len() {
+            self.paths[i] = path.clone();
+        } else {
+            self.paths.push(path.clone());
+            self.valid_len.push(0);
+            self.lines.push(0);
+        }
+        let mut reader = open_segment_at(&self.dir, i as u32, offset)?;
+        let mut buf = Vec::new();
+        let io = |e| crate::io_err(&path)(e);
+        loop {
+            buf.clear();
+            let n = reader.read_until(b'\n', &mut buf).map_err(io)?;
+            if n == 0 {
+                break;
+            }
+            line_no += 1;
+            let at = Location {
+                path: path.clone(),
+                line: line_no,
+            };
+            let complete = buf.last() == Some(&b'\n');
+            let peek = if complete {
+                serde_json::from_slice::<Peek>(&buf).ok()
+            } else {
+                None
+            };
+            let Some(peek) = peek else {
+                let at_end = reader.fill_buf().map_err(io)?.is_empty();
+                if is_last && at_end {
+                    self.warnings.push(format!(
+                        "{at}: ignored a truncated last record ({n} bytes); the recorder stopped mid-write"
+                    ));
+                    self.torn_warning = true;
+                    tracing::debug!(%at, "ignoring a truncated last record");
+                    line_no -= 1;
+                    break;
+                }
+                return Err(Error::Format(format!("{at}: unreadable record")));
+            };
+            let here = CheckpointRef {
+                seq: peek.seq,
+                time_ms: peek.time_ms.unwrap_or(0),
+                segment: i,
+                offset,
+                line: line_no,
+            };
+            match peek.k.as_str() {
+                "header" => {}
+                "checkpoint" => {
+                    if self.checkpoints.is_empty() {
+                        self.first_time_ms = here.time_ms;
+                        self.last_time_ms = here.time_ms;
+                    }
+                    // A segment's first checkpoint repeats the state at a rotation.
+                    self.checkpoints.push(here);
+                }
+                "end" => self.end = Some(here),
+                "step" => {
+                    self.steps = peek.seq;
+                    self.last_time_ms = here.time_ms;
+                }
+                "annotation" => {
+                    let rec: AnnotationRec = serde_json::from_slice(&buf)
+                        .map_err(|e| Error::Format(format!("{at}: {e}")))?;
+                    let mut a = rec.annotation;
+                    if let Some(oids) = self.early_links.remove(&a.id) {
+                        a.linked_oids.extend(oids);
+                    }
+                    self.annotation_index
+                        .insert(a.id.clone(), self.annotations.len());
+                    self.annotations.push(a);
+                }
+                "link" => {
+                    let rec: LinkRec = serde_json::from_slice(&buf)
+                        .map_err(|e| Error::Format(format!("{at}: {e}")))?;
+                    match self.annotation_index.get(&rec.annotation) {
+                        Some(&k) => {
+                            let a = &mut self.annotations[k];
+                            a.linked_oids.push(rec.oid);
+                            if a.account.is_none() {
+                                a.account = rec.account;
+                            }
+                        }
+                        None => self
+                            .early_links
+                            .entry(rec.annotation)
+                            .or_default()
+                            .push(rec.oid),
+                    }
+                }
+                other => {
+                    self.warnings
+                        .push(format!("{at}: skipped a record of unknown kind {other:?}"));
+                }
+            }
+            offset += n as u64;
+        }
+        self.valid_len[i] = offset;
+        self.lines[i] = line_no;
+        Ok(())
     }
 
     /// The session's name (its directory name).
@@ -295,14 +406,20 @@ impl Session {
             .take_while(move |s| s.as_ref().map_or(true, |s| s.time_ms <= to_ms))
     }
 
-    /// Records starting at checkpoint `from` (included).
-    pub fn entries_from(&self, from: &CheckpointRef) -> Entries<'_> {
-        Entries {
-            session: self,
+    fn pos_at(from: &CheckpointRef) -> Pos {
+        Pos {
             segment: from.segment,
             offset: from.offset,
             line: from.line.saturating_sub(1),
             reader: None,
+        }
+    }
+
+    /// Records starting at checkpoint `from` (included).
+    pub fn entries_from(&self, from: &CheckpointRef) -> Entries<'_> {
+        Entries {
+            session: self,
+            pos: Self::pos_at(from),
             buf: Vec::new(),
         }
     }
@@ -322,53 +439,251 @@ impl Session {
         }
     }
 
+    /// The engine at checkpoint `from`, moved forward up to the first step `stop` refuses.
+    fn engine_from(
+        &self,
+        from: &CheckpointRef,
+        stop: impl Fn(&Step) -> bool,
+    ) -> Result<(Engine, Tail), Error> {
+        let mut pos = Self::pos_at(from);
+        let mut buf = Vec::new();
+        let mut engine: Engine = match self.next_entry(&mut pos, &mut buf) {
+            Some(Ok(Entry::Checkpoint { engine, .. })) => serde_json::from_str(&engine)?,
+            Some(Err(e)) => return Err(e),
+            _ => return Err(Error::Format("checkpoint index is stale".to_string())),
+        };
+        let mut tail = Tail {
+            pos: Some(pos),
+            peeked: None,
+            seq: from.seq,
+            last_ms: from.time_ms,
+        };
+        self.run(&mut engine, &mut tail, stop, |_, _| {})?;
+        Ok((engine, tail))
+    }
+
+    /// Applies the steps after `tail` to `engine` until `stop` refuses one (kept for next
+    /// time) or the log ends, calling `each` after every applied step.
+    fn run(
+        &self,
+        engine: &mut Engine,
+        tail: &mut Tail,
+        stop: impl Fn(&Step) -> bool,
+        mut each: impl FnMut(&Step, &Engine),
+    ) -> Result<(), Error> {
+        let Some(pos) = tail.pos.as_mut() else {
+            return Err(Error::Format("the state has no position in the log".into()));
+        };
+        let mut buf = Vec::new();
+        loop {
+            let step = match tail.peeked.take() {
+                Some(s) => s,
+                None => match self.next_entry(pos, &mut buf) {
+                    None => break,
+                    Some(Err(e)) => return Err(e),
+                    Some(Ok(Entry::Step(s))) => s,
+                    Some(Ok(_)) => continue,
+                },
+            };
+            if stop(&step) {
+                tail.peeked = Some(step);
+                break;
+            }
+            step.input.apply(engine);
+            tail.seq = step.seq;
+            tail.last_ms = step.time_ms;
+            each(&step, engine);
+        }
+        Ok(())
+    }
+
     /// The engine after every step whose resulting time is at or before `time_ms`. Starts from
     /// the nearest checkpoint, so the cost is bounded by the checkpoint interval.
     pub fn engine_at(&self, time_ms: u64) -> Result<Engine, Error> {
         let from = self.checkpoint_before(time_ms);
-        let mut engine = self.engine_at_checkpoint(from)?;
-        for entry in self.entries_from(from).skip(1) {
-            match entry? {
-                Entry::Step(s) if s.time_ms > time_ms => break,
-                Entry::Step(s) => {
-                    s.input.apply(&mut engine);
-                }
-                _ => {}
-            }
-        }
-        Ok(engine)
+        Ok(self.engine_from(from, |s| s.time_ms > time_ms)?.0)
     }
 
     /// The engine after step `seq` (0 is the starting state).
     pub fn engine_after_step(&self, seq: u64) -> Result<Engine, Error> {
         let i = self.checkpoints.partition_point(|c| c.seq <= seq);
         let from = &self.checkpoints[i.saturating_sub(1)];
-        let mut engine = self.engine_at_checkpoint(from)?;
-        for entry in self.entries_from(from).skip(1) {
-            match entry? {
-                Entry::Step(s) if s.seq > seq => break,
-                Entry::Step(s) => {
-                    s.input.apply(&mut engine);
-                }
-                _ => {}
-            }
-        }
-        Ok(engine)
+        Ok(self.engine_from(from, |s| s.seq > seq)?.0)
+    }
+
+    fn annotations_up_to(&self, time_ms: u64) -> Vec<Annotation> {
+        self.annotations
+            .iter()
+            .filter(|a| a.time_ms <= time_ms)
+            .cloned()
+            .collect()
     }
 
     /// Everything the telemetry view needs at `time_ms`.
     pub fn state_at(&self, time_ms: u64) -> Result<StateAt, Error> {
-        let engine = self.engine_at(time_ms)?;
-        let annotations = self
-            .annotations
-            .iter()
-            .filter(|a| a.time_ms <= time_ms)
-            .cloned()
-            .collect();
+        let (engine, tail) =
+            self.engine_from(self.checkpoint_before(time_ms), |s| s.time_ms > time_ms)?;
         Ok(StateAt {
             time_ms,
             engine,
-            annotations,
+            annotations: self.annotations_up_to(time_ms),
+            tail,
+        })
+    }
+
+    /// The starting state, before any step, positioned to be moved forward with
+    /// [`Session::advance_with`].
+    pub fn start_state(&self) -> Result<StateAt, Error> {
+        let (engine, tail) = self.engine_from(&self.checkpoints[0], |_| true)?;
+        Ok(StateAt {
+            time_ms: self.checkpoints[0].time_ms,
+            engine,
+            annotations: Vec::new(),
+            tail,
+        })
+    }
+
+    /// Moves `state` to `time_ms`, giving what [`Session::state_at`] would. Forward, it applies
+    /// only the steps in between (rebuilding from a checkpoint instead when one is far ahead);
+    /// back to before its last applied step, it rebuilds.
+    pub fn advance(&self, state: &mut StateAt, time_ms: u64) -> Result<(), Error> {
+        let tail = &state.tail;
+        let behind = time_ms < tail.last_ms && tail.seq > 0;
+        let far = self.checkpoint_before(time_ms).seq > tail.seq.saturating_add(JUMP_STEPS);
+        if tail.pos.is_none() || behind || far {
+            *state = self.state_at(time_ms)?;
+            return Ok(());
+        }
+        // Also at the same time: a refreshed live session may hold new steps up to it.
+        if time_ms >= state.time_ms {
+            self.run(
+                &mut state.engine,
+                &mut state.tail,
+                |s| s.time_ms > time_ms,
+                |_, _| {},
+            )?;
+        }
+        state.time_ms = time_ms;
+        state.annotations = self.annotations_up_to(time_ms);
+        Ok(())
+    }
+
+    /// Moves `state` forward through every step whose time is at or before `time_ms`, calling
+    /// `each` with each step and the engine after it. Never jumps: for walking a whole session
+    /// once (and its new part after a [`Session::refresh`]).
+    pub fn advance_with(
+        &self,
+        state: &mut StateAt,
+        time_ms: u64,
+        each: impl FnMut(&Step, &Engine),
+    ) -> Result<(), Error> {
+        self.run(
+            &mut state.engine,
+            &mut state.tail,
+            |s| s.time_ms > time_ms,
+            each,
+        )?;
+        state.time_ms = state.time_ms.max(time_ms);
+        Ok(())
+    }
+
+    /// Reads the next line at `pos` into `buf`. Stops (without moving) at the end of the
+    /// indexed part of the last segment, so a refreshed session continues from there.
+    fn next_line(&self, pos: &mut Pos, buf: &mut Vec<u8>) -> Result<Option<Location>, Error> {
+        loop {
+            let Some(&valid) = self.valid_len.get(pos.segment) else {
+                return Ok(None);
+            };
+            if pos.offset >= valid {
+                if pos.segment + 1 >= self.valid_len.len() {
+                    return Ok(None);
+                }
+                pos.segment += 1;
+                pos.offset = 0;
+                pos.line = 0;
+                pos.reader = None;
+                continue;
+            }
+            if pos.reader.is_none() {
+                pos.reader = Some(open_segment_at(&self.dir, pos.segment as u32, pos.offset)?);
+            }
+            let path = &self.paths[pos.segment];
+            let reader = pos.reader.as_mut().expect("opened above");
+            buf.clear();
+            let n = reader.read_until(b'\n', buf).map_err(crate::io_err(path))?;
+            if n == 0 {
+                return Err(Error::Format(format!(
+                    "{}: shorter than when it was indexed",
+                    path.display()
+                )));
+            }
+            pos.offset += n as u64;
+            pos.line += 1;
+            return Ok(Some(Location {
+                path: path.clone(),
+                line: pos.line,
+            }));
+        }
+    }
+
+    fn next_entry(&self, pos: &mut Pos, buf: &mut Vec<u8>) -> Option<Result<Entry, Error>> {
+        loop {
+            let at = match self.next_line(pos, buf) {
+                Ok(Some(at)) => at,
+                Ok(None) => return None,
+                Err(e) => return Some(Err(e)),
+            };
+            match self.parse_entry(buf, &at) {
+                Ok(Some(e)) => return Some(Ok(e)),
+                Ok(None) => continue,
+                Err(e) => return Some(Err(e)),
+            }
+        }
+    }
+
+    fn parse_entry(&self, buf: &[u8], at: &Location) -> Result<Option<Entry>, Error> {
+        let bad = |e: serde_json::Error| Error::Format(format!("{at}: {e}"));
+        let peek: Peek = serde_json::from_slice(buf).map_err(bad)?;
+        Ok(match peek.k.as_str() {
+            "step" => {
+                let r: StepRec = serde_json::from_slice(buf).map_err(bad)?;
+                Some(Entry::Step(Step {
+                    seq: r.seq,
+                    time_ms: r.time_ms,
+                    input: r.input,
+                    effects: r.effects,
+                }))
+            }
+            "checkpoint" | "end" => {
+                let r: StateRec<'_> = serde_json::from_slice(buf).map_err(bad)?;
+                let engine = r.engine.get().to_string();
+                let _ = r.time_ms;
+                Some(if peek.k == "end" {
+                    Entry::End {
+                        seq: r.seq,
+                        engine,
+                        at: at.clone(),
+                    }
+                } else {
+                    Entry::Checkpoint {
+                        seq: r.seq,
+                        engine,
+                        at: at.clone(),
+                    }
+                })
+            }
+            "annotation" => {
+                let r: AnnotationRec = serde_json::from_slice(buf).map_err(bad)?;
+                // By index: a linear search per record made iterating a session with many
+                // notes quadratic.
+                let full = self
+                    .annotation_index
+                    .get(&r.annotation.id)
+                    .map(|&i| self.annotations[i].clone())
+                    .unwrap_or(r.annotation);
+                Some(Entry::Annotation(full))
+            }
+            _ => None,
         })
     }
 }
@@ -376,111 +691,15 @@ impl Session {
 /// Iterator over a session's records. See [`Session::entries`].
 pub struct Entries<'a> {
     session: &'a Session,
-    segment: usize,
-    offset: u64,
-    /// Line number of the last line read.
-    line: u64,
-    reader: Option<BufReader<File>>,
+    pos: Pos,
     buf: Vec<u8>,
-}
-
-impl Entries<'_> {
-    fn next_line(&mut self) -> Result<Option<Location>, Error> {
-        loop {
-            if self.segment >= self.session.segments.len() {
-                return Ok(None);
-            }
-            let path = &self.session.segments[self.segment];
-            if self.reader.is_none() {
-                let mut file = File::open(path).map_err(io_err(path))?;
-                file.seek(SeekFrom::Start(self.offset))
-                    .map_err(io_err(path))?;
-                self.reader = Some(BufReader::new(file));
-            }
-            if self.offset >= self.session.valid_len[self.segment] {
-                self.segment += 1;
-                self.offset = 0;
-                self.line = 0;
-                self.reader = None;
-                continue;
-            }
-            let reader = self.reader.as_mut().expect("opened above");
-            self.buf.clear();
-            let n = reader
-                .read_until(b'\n', &mut self.buf)
-                .map_err(io_err(path))?;
-            self.offset += n as u64;
-            self.line += 1;
-            return Ok(Some(Location {
-                path: path.clone(),
-                line: self.line,
-            }));
-        }
-    }
 }
 
 impl Iterator for Entries<'_> {
     type Item = Result<Entry, Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            let at = match self.next_line() {
-                Ok(Some(at)) => at,
-                Ok(None) => return None,
-                Err(e) => return Some(Err(e)),
-            };
-            let parse = || -> Result<Option<Entry>, Error> {
-                let bad = |e: serde_json::Error| Error::Format(format!("{at}: {e}"));
-                let peek: Peek = serde_json::from_slice(&self.buf).map_err(bad)?;
-                Ok(match peek.k.as_str() {
-                    "step" => {
-                        let r: StepRec = serde_json::from_slice(&self.buf).map_err(bad)?;
-                        Some(Entry::Step(Step {
-                            seq: r.seq,
-                            time_ms: r.time_ms,
-                            input: r.input,
-                            effects: r.effects,
-                        }))
-                    }
-                    "checkpoint" | "end" => {
-                        let r: StateRec<'_> = serde_json::from_slice(&self.buf).map_err(bad)?;
-                        let engine = r.engine.get().to_string();
-                        let _ = r.time_ms;
-                        Some(if peek.k == "end" {
-                            Entry::End {
-                                seq: r.seq,
-                                engine,
-                                at: at.clone(),
-                            }
-                        } else {
-                            Entry::Checkpoint {
-                                seq: r.seq,
-                                engine,
-                                at: at.clone(),
-                            }
-                        })
-                    }
-                    "annotation" => {
-                        let r: AnnotationRec = serde_json::from_slice(&self.buf).map_err(bad)?;
-                        // By index: a linear search per record made iterating a session with
-                        // many notes quadratic.
-                        let full = self
-                            .session
-                            .annotation_index
-                            .get(&r.annotation.id)
-                            .map(|&i| self.session.annotations[i].clone())
-                            .unwrap_or(r.annotation);
-                        Some(Entry::Annotation(full))
-                    }
-                    _ => None,
-                })
-            };
-            match parse() {
-                Ok(Some(e)) => return Some(Ok(e)),
-                Ok(None) => continue,
-                Err(e) => return Some(Err(e)),
-            }
-        }
+        self.session.next_entry(&mut self.pos, &mut self.buf)
     }
 }
 
@@ -495,6 +714,8 @@ pub struct StateAt {
     pub engine: Engine,
     /// Annotations at or before it, oldest first.
     pub annotations: Vec<Annotation>,
+    /// Where it is in the log, for [`Session::advance`].
+    pub(crate) tail: Tail,
 }
 
 /// One account at a moment.

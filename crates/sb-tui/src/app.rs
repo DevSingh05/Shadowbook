@@ -104,6 +104,9 @@ pub struct App {
     pub live: bool,
     /// While live: stay at the newest moment as the session grows.
     pub follow: bool,
+    /// The last screen drawn was too small for the side panels (only the equity chart shows),
+    /// so `tab` has nothing to move to.
+    pub compact: bool,
     state: Option<StateAt>,
     carry_ms: f64,
 }
@@ -128,6 +131,7 @@ impl App {
             quit: false,
             live: false,
             follow: false,
+            compact: false,
             state: None,
             carry_ms: 0.0,
         }
@@ -148,20 +152,21 @@ impl App {
         SPEEDS[self.speed.min(SPEEDS.len() - 1)]
     }
 
-    /// The engine at the cursor, recomputed when the cursor moved.
+    /// The engine at the cursor, brought up to date when the cursor moved: forward, only the
+    /// steps in between are applied (playback does not rebuild from a checkpoint every frame);
+    /// back, it is rebuilt from the nearest checkpoint.
     pub fn state(&mut self) -> Option<&StateAt> {
-        if self
-            .state
-            .as_ref()
-            .is_none_or(|s| s.time_ms != self.cursor_ms)
-        {
-            match self.model.session.state_at(self.cursor_ms) {
-                Ok(s) => self.state = Some(s),
-                Err(e) => {
-                    self.message = Some(format!("cannot rebuild the state: {e}"));
-                    self.state = None;
-                }
-            }
+        let session = &self.model.session;
+        let result = match self.state.as_mut() {
+            Some(s) if s.time_ms == self.cursor_ms => Ok(()),
+            Some(s) => session.advance(s, self.cursor_ms),
+            None => session.state_at(self.cursor_ms).map(|s| {
+                self.state = Some(s);
+            }),
+        };
+        if let Err(e) = result {
+            self.message = Some(format!("cannot rebuild the state: {e}"));
+            self.state = None;
         }
         self.state.as_ref()
     }
@@ -171,19 +176,43 @@ impl App {
         self.state.as_ref().filter(|s| s.time_ms == self.cursor_ms)
     }
 
-    /// Swaps in a re-read session (live mode), keeping the selections.
+    /// Swaps in a re-read session, keeping the selections.
     pub fn replace_model(&mut self, model: Model) {
         let account = self.account().map(str::to_string);
         let coin = self.coin().map(str::to_string);
         let at_end = self.cursor_ms >= self.model.end_ms;
         self.model = model;
+        self.state = None;
+        self.reselect(account, coin, at_end);
+    }
+
+    /// Live mode: reads what the recorder added since the last look (only that) and keeps the
+    /// selections; the state at the cursor stays valid and is moved forward from where it is.
+    /// Returns true when the session grew.
+    pub fn refresh(&mut self) -> bool {
+        let account = self.account().map(str::to_string);
+        let coin = self.coin().map(str::to_string);
+        let at_end = self.cursor_ms >= self.model.end_ms;
+        match self.model.refresh() {
+            Ok(true) => {
+                self.reselect(account, coin, at_end);
+                true
+            }
+            Ok(false) => false,
+            Err(e) => {
+                self.message = Some(format!("re-reading the session: {e}"));
+                false
+            }
+        }
+    }
+
+    fn reselect(&mut self, account: Option<String>, coin: Option<String>, at_end: bool) {
         self.account = account
             .and_then(|a| self.model.accounts.iter().position(|x| *x == a))
             .unwrap_or(0);
         self.coin = coin
             .and_then(|c| self.model.coins.iter().position(|x| *x == c))
             .unwrap_or(0);
-        self.state = None;
         if self.follow && at_end {
             self.cursor_ms = self.model.end_ms;
         } else {
@@ -310,6 +339,11 @@ impl App {
             KeyCode::Char('G') | KeyCode::End => {
                 self.set_cursor(self.model.end_ms);
                 self.follow = self.live;
+            }
+            // Only the equity chart shows on a small screen: nothing else to focus.
+            KeyCode::Tab | KeyCode::BackTab if self.compact => {
+                self.focus = Panel::Equity;
+                self.message = Some("80x24 shows every panel".to_string());
             }
             KeyCode::Tab => {
                 self.focus = Panel::ALL[(self.focus.index() + 1) % Panel::ALL.len()];
