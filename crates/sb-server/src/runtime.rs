@@ -8,10 +8,17 @@
 //!
 //! # Latency model
 //!
-//! A command lands at `engine.now() + latency_ms`, where `engine.now()` is the latest exchange
-//! time the feed has delivered. The engine applies it when the feed moves past that time, so it
-//! sees the book as of its modelled arrival, and only then is the caller answered. Nothing is
-//! ever decided on a book older than the command.
+//! A command lands at `engine.now() + base_ms + jitter`, where `engine.now()` is the latest
+//! exchange time the feed has delivered and `jitter` is drawn from `[0, jitter_ms]` by hashing
+//! the request ([`Latency::delay_ms`]): the signed action's hash when there is one, else the
+//! account and the command. No clock and no random source are involved, so the same request
+//! always lands after the same delay. Orders, cancels, modifies and every other signed action go
+//! through the same model, so a cancel can lose a race against a fill exactly as on mainnet.
+//!
+//! The engine applies a command when the feed moves past its arrival time, so it sees every
+//! book update stamped at or before that time (the first book state at or after its arrival),
+//! and only then is the caller answered. Nothing is ever decided on a book older than the
+//! command. The `apply_at` chosen here is part of the recorded input, so replays need no model.
 //!
 //! # Recording
 //!
@@ -33,6 +40,7 @@ use std::time::{Duration, Instant};
 
 use std::path::PathBuf;
 
+use crate::config::Latency;
 use sb_core::MarketEvent;
 use sb_engine::{Command, CommandOutcome, Effect, Engine, Submission};
 use sb_recorder::{Annotation, AnnotationRequest, Input, Recorder, SessionMeta};
@@ -121,12 +129,12 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    /// Starts the engine task. `events` is the feed's stream; `latency_ms` the modelled delay;
+    /// Starts the engine task. `events` is the feed's stream; `latency` the modelled delay;
     /// `recorder` logs every input when given.
     pub fn spawn(
         engine: Engine,
         events: mpsc::Receiver<MarketEvent>,
-        latency_ms: u64,
+        latency: Latency,
         recorder: Option<Recorder>,
     ) -> Self {
         let (tx, rx) = mpsc::channel(1024);
@@ -142,7 +150,7 @@ impl Runtime {
             feed_ended: feed_ended.clone(),
             synthetic_since: None,
             engine,
-            latency_ms,
+            latency,
             pending: HashMap::new(),
             next_id: AtomicU64::new(1),
             effects: effects.clone(),
@@ -283,7 +291,7 @@ struct Task {
     /// Set when the feed's stream has ended: the instant exchange time was last advanced to.
     synthetic_since: Option<Instant>,
     engine: Engine,
-    latency_ms: u64,
+    latency: Latency,
     pending: HashMap<u64, oneshot::Sender<CommandOutcome>>,
     next_id: AtomicU64,
     effects: broadcast::Sender<Arc<EffectBatch>>,
@@ -420,14 +428,15 @@ impl Task {
                 let request_id = self.next_id.fetch_add(1, Ordering::Relaxed);
                 self.pending.insert(request_id, reply);
                 let now = self.engine.now();
+                let apply_at = if immediate {
+                    now
+                } else {
+                    now.saturating_add(delay(self.latency, &account, &command, tx_hash.as_deref()))
+                };
                 let submission = Submission {
                     request_id,
                     account,
-                    apply_at: if immediate {
-                        now
-                    } else {
-                        now.saturating_add(self.latency_ms)
-                    },
+                    apply_at,
                     command,
                     tx_hash,
                 };
@@ -464,5 +473,73 @@ impl Task {
             time_ms: self.engine.now(),
             effects: fx,
         }));
+    }
+}
+
+/// The modelled delay of one request, seeded by the request itself: the signed action's hash
+/// (which covers the nonce, so two otherwise equal orders differ) or, for actions without one,
+/// the account and the command.
+fn delay(latency: Latency, account: &str, command: &Command, tx_hash: Option<&str>) -> u64 {
+    match tx_hash {
+        Some(h) => latency.delay_ms(h.as_bytes()),
+        None => {
+            let mut seed = account.as_bytes().to_vec();
+            seed.extend(serde_json::to_vec(command).unwrap_or_default());
+            latency.delay_ms(&seed)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn leverage(n: u32) -> Command {
+        Command::UpdateLeverage {
+            coin: "BTC".into(),
+            is_cross: true,
+            leverage: n,
+        }
+    }
+
+    #[test]
+    fn jitter_is_seeded_by_the_request_not_the_clock() {
+        let l = Latency {
+            base_ms: 530,
+            jitter_ms: 120,
+        };
+        let h1 = "0x1111111111111111111111111111111111111111111111111111111111111111";
+        let h2 = "0x1111111111111111111111111111111111111111111111111111111111111112";
+        // The same request always gets the same delay...
+        let d = delay(l, "0xa", &leverage(5), Some(h1));
+        for _ in 0..100 {
+            assert_eq!(delay(l, "0xa", &leverage(5), Some(h1)), d);
+        }
+        // ...the action hash decides it, not the account or the command...
+        assert_eq!(delay(l, "0xb", &leverage(7), Some(h1)), d);
+        // ...and without a hash the account and command do.
+        let e = delay(l, "0xa", &leverage(5), None);
+        assert_eq!(delay(l, "0xa", &leverage(5), None), e);
+        // Every delay is inside [base, base + jitter], and different requests spread over it.
+        let ds: Vec<u64> = (0..2000u32)
+            .map(|i| delay(l, "0xa", &leverage(i), None))
+            .chain(std::iter::once(delay(l, "0xa", &leverage(1), Some(h2))))
+            .collect();
+        assert!(ds.iter().all(|d| (530..=650).contains(d)));
+        let lo = ds.iter().filter(|d| **d < 590).count();
+        assert!((800..1200).contains(&lo), "{lo} of 2001 in the lower half");
+        assert_eq!(ds.iter().min(), Some(&530));
+        assert_eq!(ds.iter().max(), Some(&650));
+        // No jitter: exactly the base.
+        assert_eq!(
+            Latency {
+                base_ms: 20,
+                jitter_ms: 0
+            }
+            .delay_ms(b"x"),
+            20
+        );
+        // Pinned: the same request must get the same delay in every build, not just every run.
+        assert_eq!(l.delay_ms(b"shadowbook"), 627);
     }
 }

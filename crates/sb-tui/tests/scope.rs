@@ -591,3 +591,29 @@ fn pnl_is_measured_from_the_last_reset() {
     );
     assert_eq!(m.peak_equity(A, t0 + 5_000), Some(1000.0));
 }
+
+#[test]
+fn scope_opens_at_the_end_with_every_fill_and_space_replays_from_the_start() {
+    let model = Model::open(repo().join("fixtures/sessions/demo")).expect("demo session opens");
+    let mut app = App::open(model, Theme::carbon(), false);
+    assert_eq!(app.cursor_ms, app.model.end_ms, "opens at the end");
+    assert!(!app.live && !app.follow);
+    let hint = app.message.clone().expect("a hint while at the end");
+    assert!(hint.contains("space"), "{hint}");
+    let screen = render(&mut app, 120, 36);
+    assert!(screen.contains("end of session"), "{screen}");
+    assert!(!screen.contains("no fills yet"), "{screen}");
+
+    app.handle_key(key(KeyCode::Char(' ')));
+    assert_eq!(
+        app.cursor_ms, app.model.start_ms,
+        "space at the end starts over"
+    );
+    assert!(app.playing);
+    assert!(app.message.is_none(), "the hint goes with the first key");
+
+    let model = Model::open(repo().join("fixtures/sessions/demo")).expect("demo session opens");
+    let app = App::open(model, Theme::carbon(), true);
+    assert_eq!(app.cursor_ms, app.model.end_ms);
+    assert!(app.live && app.follow && app.message.is_none());
+}

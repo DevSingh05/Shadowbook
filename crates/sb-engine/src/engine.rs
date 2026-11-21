@@ -69,6 +69,16 @@ pub struct EngineConfig {
     /// How much closed history each account keeps (issue #32).
     #[serde(default)]
     pub retention: Retention,
+    /// Enforce mainnet's address-based action limit (trading-rules 13.2): `10000 + floor(cumVlm)`
+    /// requests, a larger allowance for cancels, and one request every 10 s once exhausted. On
+    /// by default; states written before it existed load with it off and serialize without it,
+    /// so their recordings replay byte for byte.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub address_rate_limit: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// Per-account caps on the rows that only ever grow. Open orders, positions and balances are
@@ -103,6 +113,33 @@ impl Default for Retention {
     }
 }
 
+/// Applies the address-based limit (trading-rules 13.2) to a request already counted in
+/// `n_requests`; the counter keeps counting while throttled, as mainnet's does. Past the cap
+/// (cancels: the larger cancel cap) a request goes through only if none did on the throttled
+/// allowance in the last 10 s; otherwise it gets mainnet's rejection.
+fn address_limit(a: &mut Account, cancels: bool, now: TimeMs) -> Option<String> {
+    let cap = policy::request_cap(a.cum_vlm);
+    let limit = if cancels {
+        policy::cancel_cap(cap)
+    } else {
+        cap
+    };
+    if a.n_requests <= limit {
+        return None;
+    }
+    if a.throttled_at
+        .is_some_and(|t| now < t.saturating_add(policy::RATE_LIMIT_THROTTLED_INTERVAL_MS))
+    {
+        return Some(policy::err_too_many_requests(
+            a.n_requests,
+            limit,
+            a.cum_vlm,
+        ));
+    }
+    a.throttled_at = Some(now);
+    None
+}
+
 /// The newest `cap` rows of a list kept oldest first.
 fn newest<T>(rows: &[T], cap: usize) -> &[T] {
     &rows[rows.len().saturating_sub(cap)..]
@@ -134,6 +171,7 @@ impl Default for EngineConfig {
             liquidations: true,
             liquidation_partial_threshold: policy::LIQ_PARTIAL_THRESHOLD,
             retention: Retention::default(),
+            address_rate_limit: true,
         }
     }
 }
@@ -229,6 +267,10 @@ pub struct Account {
     pub daily_vlm: BTreeMap<u64, (Usd, Usd)>,
     /// Requests counted for `userRateLimit`.
     pub n_requests: u64,
+    /// When a request last went through on the one-per-10-seconds allowance of an exhausted
+    /// address rate limit (trading-rules 13.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub throttled_at: Option<TimeMs>,
     /// Pending `scheduleCancel` time.
     pub schedule_cancel: Option<TimeMs>,
     /// UTC day of the last scheduled-cancel trigger and how many fired that day.
@@ -715,6 +757,16 @@ impl Engine {
         };
         if let Some(a) = self.accounts.get_mut(account) {
             a.n_requests += weight.max(1) as u64;
+            if self.config.address_rate_limit && !matches!(command, Command::SetFeeDiscounts { .. })
+            {
+                let cancels = matches!(
+                    command,
+                    Command::Cancel { .. } | Command::CancelByCloid { .. }
+                );
+                if let Some(e) = address_limit(a, cancels, self.now) {
+                    return CommandOutcome::Error(e);
+                }
+            }
         }
         match command {
             Command::Order {
@@ -2974,11 +3026,10 @@ impl Engine {
             .accounts
             .get(address)
             .map_or((Decimal::ZERO, 0), |a| (a.cum_vlm, a.n_requests));
-        let earned = u64::try_from(cum_vlm.floor()).unwrap_or(u64::MAX);
         RateLimitView {
             cum_vlm,
             n_requests_used: used,
-            n_requests_cap: policy::RATE_LIMIT_BASE_CAP.saturating_add(earned),
+            n_requests_cap: policy::request_cap(cum_vlm),
             n_requests_surplus: 0,
         }
     }

@@ -20,6 +20,84 @@ pub enum DefaultSource {
     Testnet,
 }
 
+/// How far the engine's exchange time trails the wall clock in live mode: the public feed runs
+/// about 300 ms behind the block timestamps (`market-data-measurements.md` 3: `bbo` p50 315 ms;
+/// 288 ms measured again for issue #14) and the feed holds every event 150 ms to put it in
+/// exchange-time order. An order the bot sends now reaches the chain at a block time later than
+/// anything the engine has seen by about this much plus the bot's one-way network time.
+pub const FEED_OFFSET_MS: u64 = 450;
+
+/// Where the bot would sit if it traded on mainnet. Each preset is `FEED_OFFSET_MS` plus a
+/// one-way network time as the base, and a jitter that covers the wait for the next block
+/// (blocks come every 60-80 ms, `market-data-measurements.md` 2) plus the network's spread.
+/// `docs/configuration.md` has the derivation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LatencyProfile {
+    /// A server next to the API in Tokyo: under a millisecond one way. Base 450, jitter 70.
+    Colocated,
+    /// A wired connection like the one measured for issue #14 (ping 155-170 ms round trip,
+    /// so ~80 ms one way). Base 530, jitter 120.
+    #[default]
+    Default,
+    /// A residential wifi link far from Tokyo: ~120 ms one way with a long tail. Base 570,
+    /// jitter 220.
+    HomeWifi,
+}
+
+impl LatencyProfile {
+    /// The preset's numbers.
+    pub fn latency(self) -> Latency {
+        let (one_way, jitter_ms) = match self {
+            Self::Colocated => (0, 70),
+            Self::Default => (80, 120),
+            Self::HomeWifi => (120, 220),
+        };
+        Latency {
+            base_ms: FEED_OFFSET_MS + one_way,
+            jitter_ms,
+        }
+    }
+}
+
+/// The latency model: a command lands `base_ms + jitter` after the latest exchange time the
+/// engine has seen, with `jitter` in `[0, jitter_ms]` drawn from the request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Latency {
+    /// Fixed part, ms.
+    pub base_ms: u64,
+    /// Largest jitter, ms.
+    pub jitter_ms: u64,
+}
+
+impl Latency {
+    /// No modelled latency (tests).
+    pub const ZERO: Self = Self {
+        base_ms: 0,
+        jitter_ms: 0,
+    };
+
+    /// The delay of a request whose identity hashes to `seed`.
+    pub fn delay_ms(&self, seed: &[u8]) -> u64 {
+        if self.jitter_ms == 0 {
+            return self.base_ms;
+        }
+        // FNV-1a, then the splitmix64 finalizer so nearby inputs spread over the range.
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in seed {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h ^= h >> 30;
+        h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        h ^= h >> 27;
+        h = h.wrapping_mul(0x94d0_49bb_1331_11eb);
+        h ^= h >> 31;
+        self.base_ms
+            .saturating_add(h % self.jitter_ms.saturating_add(1))
+    }
+}
+
 /// How a replay is paced.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -76,12 +154,20 @@ pub struct ServerConfig {
     /// names an address that is neither an account nor a registered agent. Bots such as nofx
     /// read their balance before they sign anything and refuse to start on zero (issue #34).
     pub fund_on_read: bool,
-    /// Modelled order latency: a command lands at the feed's latest exchange time plus this many
-    /// milliseconds, and the HTTP reply is sent once the feed has moved past that time. 200 ms is
-    /// roughly what a request to mainnet costs between arriving at an API server and being
-    /// included in a block; the reply additionally waits for the public feed (about 0.3 s behind
-    /// the chain plus the feed's 150 ms reorder hold).
-    pub latency_ms: u64,
+    /// Preset for the latency model: where the bot would run if it traded on mainnet
+    /// ([`LatencyProfile`]). `latency_ms` and `latency_jitter_ms` override its two numbers.
+    pub latency_profile: LatencyProfile,
+    /// Modelled order latency: a command (order, cancel, modify, any signed action) lands at the
+    /// feed's latest exchange time plus this many milliseconds plus its jitter, and the HTTP
+    /// reply is sent once the feed has moved past that time. `None` takes the profile's value.
+    pub latency_ms: Option<u64>,
+    /// Largest extra delay added to `latency_ms`, uniform in `[0, latency_jitter_ms]` and drawn
+    /// from a hash of the request itself (the signed action's hash), never from a clock, so the
+    /// same request always gets the same delay. `None` takes the profile's value.
+    pub latency_jitter_ms: Option<u64>,
+    /// Enforce mainnet's address-based action limit (trading-rules 13.2): `10000 + floor(cumVlm)`
+    /// requests, more for cancels, one request every 10 s once exhausted.
+    pub address_rate_limit: bool,
     /// Share of unexplained level shrinkage assumed to be ahead of a resting paper order.
     pub cancel_share: Decimal,
     /// Reject orders whose builder was not approved with `approveBuilderFee` (mainnet behaviour).
@@ -146,7 +232,10 @@ impl Default for ServerConfig {
             starting_balance: Decimal::from(10_000),
             auto_create: true,
             fund_on_read: true,
-            latency_ms: 200,
+            latency_profile: LatencyProfile::Default,
+            latency_ms: None,
+            latency_jitter_ms: None,
+            address_rate_limit: true,
             cancel_share: Decimal::new(5, 1),
             strict_builder: false,
             default_source: DefaultSource::Testnet,
@@ -173,6 +262,15 @@ impl Default for ServerConfig {
 }
 
 impl ServerConfig {
+    /// The latency model in effect: the profile's numbers with the explicit overrides applied.
+    pub fn latency(&self) -> Latency {
+        let p = self.latency_profile.latency();
+        Latency {
+            base_ms: self.latency_ms.unwrap_or(p.base_ms),
+            jitter_ms: self.latency_jitter_ms.unwrap_or(p.jitter_ms),
+        }
+    }
+
     /// The directory sessions are recorded in: `record_dir`, else `<data_dir>/recordings`;
     /// `None` when `record` is off or neither is set.
     pub fn recording_dir(&self) -> Option<PathBuf> {

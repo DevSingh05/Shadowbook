@@ -329,6 +329,31 @@ pub fn referral_active(referred: bool, cum_vlm: Usd) -> bool {
 /// fee scaling and spot rates (section 7.4) apply to markets Shadowbook does not trade.
 pub const MAKER_REBATE_TIERS: bool = false;
 
+/// Once the address limit is exhausted, one request goes through per this many ms (13.2).
+pub const RATE_LIMIT_THROTTLED_INTERVAL_MS: u64 = 10_000;
+/// Cancels may go this far past the request cap, capped at twice the cap (13.2).
+pub const RATE_LIMIT_CANCEL_EXTRA: u64 = 100_000;
+
+/// The request cap of an address: `10000 + floor(cumVlm)` (13.2).
+pub fn request_cap(cum_vlm: Decimal) -> u64 {
+    RATE_LIMIT_BASE_CAP.saturating_add(u64::try_from(cum_vlm.floor()).unwrap_or(u64::MAX))
+}
+
+/// The larger allowance cancels get: `min(cap + 100000, cap * 2)` (13.2).
+pub fn cancel_cap(cap: u64) -> u64 {
+    cap.saturating_add(RATE_LIMIT_CANCEL_EXTRA)
+        .min(cap.saturating_mul(2))
+}
+
+/// The address-based rate limit rejection (13.2, a ccxt capture; whole-request `err`).
+pub fn err_too_many_requests(used: u64, cap: u64, cum_vlm: Decimal) -> String {
+    format!(
+        "Too many cumulative requests sent ({used} > {cap}) for cumulative volume traded ${:.2}. \
+         Place taker orders to free up 1 request per USDC traded.",
+        cum_vlm
+    )
+}
+
 /// Whole-request error for an address with no paper account (`exchange.md` 13.2, verbatim).
 pub fn err_must_deposit(user: &str) -> String {
     format!("Must deposit before performing actions. User: {user}")

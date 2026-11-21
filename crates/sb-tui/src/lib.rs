@@ -33,17 +33,12 @@ pub use theme::Theme;
 /// How often a live session is checked for growth.
 const LIVE_POLL: Duration = Duration::from_secs(1);
 
-/// Opens `dir` and runs the scope until `q`. With `live`, the session is still being recorded:
-/// whenever its files grow, the new part is read (not the whole session again), and the cursor
-/// starts at, and follows, the newest moment.
+/// Opens `dir` and runs the scope until `q`. The cursor starts at the end of the session (see
+/// [`App::open`]). With `live`, the session is still being recorded: whenever its files grow,
+/// the new part is read (not the whole session again), and the cursor follows the newest moment.
 pub fn run(dir: &Path, live: bool) -> Result<(), Box<dyn std::error::Error>> {
     let model = Model::open(dir)?;
-    let mut app = App::new(model, Theme::detect());
-    if live {
-        app.live = true;
-        app.follow = true;
-        app.cursor_ms = app.model.end_ms;
-    }
+    let mut app = App::open(model, Theme::detect(), live);
     let mut terminal = ratatui::try_init()?;
     let result = event_loop(&mut terminal, &mut app, dir);
     ratatui::restore();

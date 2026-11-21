@@ -28,7 +28,8 @@ pub fn fixture(name: &str) -> Value {
 pub fn config() -> ServerConfig {
     ServerConfig {
         listen: "127.0.0.1:0".parse().unwrap(),
-        latency_ms: 20,
+        latency_ms: Some(20),
+        latency_jitter_ms: Some(0),
         replay: Some(ReplayConfig {
             recording: repo().join("fixtures/ws/BTC.all.jsonl"),
             pace: ReplayPace::Fast,

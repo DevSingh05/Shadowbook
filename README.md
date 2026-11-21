@@ -63,10 +63,10 @@ print(exchange.market_open("BTC", True, 0.001))                 # fills against 
 Then watch the session:
 
 ```sh
-shadowbook scope latest        # or: shadowbook scope --live
+shadowbook scope               # the newest session; or: shadowbook scope --live
 ```
 
-Run it from the directory you started `serve` in: live runs record to `./data/recordings` there. Scope opens at the start of the session; space plays, shift+→ jumps to the next fill, `q` quits.
+Run it from the directory you started `serve` in: live runs record to `./data/recordings` there. Scope opens at the end of the session, so every fill is on screen; space replays from the start, shift+←/→ jump between fills and notes, `q` quits.
 
 A new address gets a paper account with 10000 USDC the first time it signs or reads its balance. No network? `shadowbook serve --replay fixtures/ws/BTC.all.jsonl --record data/recordings` runs against a bundled recording. Step-by-step guides per client are in [docs/quickstart/](docs/quickstart/).
 
@@ -124,13 +124,16 @@ Defaults, then a TOML file (`--config`), then flags. The ones you are most likel
 | `--listen` | `listen` | `127.0.0.1:3001` | The local URL the official SDKs already know (`LOCAL_API_URL` in Python, `BaseUrl::Localhost` in Rust) |
 | `--default-source` | `default_source` | `testnet` | Chain a new signer is assumed to sign for. `mainnet` for ccxt and Hummingbot |
 | `--starting-balance` | `starting_balance` | `10000` | USDC in a new paper account |
-| `--latency-ms` | `latency_ms` | `200` | Modelled order latency |
+| `--latency-profile` | `latency_profile` | `default` | Latency preset: `colocated`, `default`, `home-wifi` (base 450/530/570 ms after the feed's exchange time, jitter 70/120/220 ms) |
+| `--latency-ms` | `latency_ms` | profile's | Override the base modelled latency |
+| `--latency-jitter-ms` | `latency_jitter_ms` | profile's | Override the jitter (deterministic, seeded by the request) |
 | `--replay` | `[replay] recording` | none | Run offline against a recording instead of mainnet |
 | `--data-dir` | `data_dir` | `./data` (live) | Engine snapshots; recordings go to `<data_dir>/recordings` |
 | `--record` / `--no-record` | `record_dir` / `record` | on for live runs | Flight Recorder |
 | `--no-liquidations` | `liquidations` | on | Liquidate below maintenance margin |
 | `--strict-builder` | `strict_builder` | off | Refuse unapproved builder fees, as mainnet does |
 | `--no-rate-limit` | `ip_rate_limit` | on | Mainnet's 1200 weight/min IP limit (`429` + `null` past it) |
+| `--no-address-rate-limit` | `address_rate_limit` | on | Mainnet's per-address action limit (10000 + 1 per USDC traded, `Too many cumulative requests sent ...` past it) |
 | `--admin-token` | `admin_token` | none | Lets non-loopback callers use the admin API |
 
 ```toml

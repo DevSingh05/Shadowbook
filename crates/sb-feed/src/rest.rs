@@ -30,6 +30,17 @@ impl RestClient {
         })
     }
 
+    /// A transport failure as `POST <url>: <error>: <cause>: ...`. reqwest's own `Display` stops
+    /// at "error sending request"; the cause (DNS, refused, timeout, TLS) is in its source chain.
+    fn transport(&self, e: &reqwest::Error) -> FeedError {
+        let mut what = format!("POST {}", self.info_url);
+        for part in error_chain(e) {
+            what.push_str(": ");
+            what.push_str(&part);
+        }
+        FeedError::Http(what)
+    }
+
     /// Sends any info request body and returns the response body unchanged. This is what the
     /// server uses to proxy market-data requests it cannot answer from the cache.
     pub async fn info_raw(&self, body: &serde_json::Value) -> Result<serde_json::Value, FeedError> {
@@ -47,12 +58,9 @@ impl RestClient {
             .body(body)
             .send()
             .await
-            .map_err(|e| FeedError::Http(e.without_url().to_string()))?;
+            .map_err(|e| self.transport(&e))?;
         let status = resp.status().as_u16();
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| FeedError::Http(e.without_url().to_string()))?;
+        let bytes = resp.bytes().await.map_err(|e| self.transport(&e))?;
         Ok((status, bytes.to_vec()))
     }
 
@@ -71,16 +79,16 @@ impl RestClient {
             .json(body)
             .send()
             .await
-            .map_err(|e| FeedError::Http(e.without_url().to_string()))?;
+            .map_err(|e| self.transport(&e))?;
         let status = resp.status();
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| FeedError::Http(e.without_url().to_string()))?;
+        let bytes = resp.bytes().await.map_err(|e| self.transport(&e))?;
         if !status.is_success() {
             let text = String::from_utf8_lossy(&bytes);
             let text: String = text.chars().take(200).collect();
-            return Err(FeedError::Http(format!("status {status}: {text}")));
+            return Err(FeedError::Http(format!(
+                "POST {} answered {status}: {text}",
+                self.info_url
+            )));
         }
         serde_json::from_slice(&bytes).map_err(|e| FeedError::Decode(e.to_string()))
     }
@@ -137,5 +145,50 @@ impl RestClient {
             mantissa: None,
         })
         .await
+    }
+}
+
+/// The messages of `e` and its sources, outermost first, without the URL reqwest appends and
+/// without a message repeated by the next source.
+pub(crate) fn error_chain(e: &(dyn std::error::Error + 'static)) -> Vec<String> {
+    let mut parts: Vec<String> = Vec::new();
+    let mut next = Some(e);
+    while let Some(err) = next {
+        let mut msg = err.to_string();
+        // reqwest writes "<kind> for url (<url>)"; the URL is already at the front.
+        if let Some(i) = msg.find(" for url (") {
+            msg.truncate(i);
+        }
+        if !msg.is_empty() && parts.last() != Some(&msg) {
+            parts.push(msg);
+        }
+        next = err.source();
+    }
+    parts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_refused_connection_names_the_url_and_the_cause() {
+        // Bind and drop a listener: the port is free, so connecting to it is refused.
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let base = format!("http://127.0.0.1:{port}");
+        let client = RestClient::new(&base, "test", Duration::from_secs(5)).unwrap();
+        let err = client.meta(None).await.unwrap_err().to_string();
+        assert!(
+            err.starts_with(&format!("http: POST {base}/info: ")),
+            "{err}"
+        );
+        assert!(err.contains("error sending request"), "{err}");
+        // The cause below reqwest's own message, not just "error sending request".
+        let tail = err.split("error sending request").nth(1).unwrap_or("");
+        assert!(tail.len() > 2, "no cause in {err}");
+        assert!(!err.contains("for url"), "URL repeated: {err}");
     }
 }

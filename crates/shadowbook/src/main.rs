@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use anyhow::Context;
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use rust_decimal::Decimal;
-use sb_server::{DefaultSource, ReplayConfig, ReplayPace, Server, ServerConfig};
+use sb_server::{DefaultSource, LatencyProfile, ReplayConfig, ReplayPace, Server, ServerConfig};
 
 /// Shadowbook: a paper-trading exchange that answers like Hyperliquid's API.
 ///
@@ -63,15 +63,18 @@ Examples:
 
 const SCOPE_EXAMPLES: &str = "\
 Examples:
-  shadowbook scope fixtures/sessions/demo      the demo session in this repository
-  shadowbook scope latest                      the newest session under ./data/recordings
+  shadowbook scope                             the newest session under ./data/recordings
   shadowbook scope --live                      the session a local server is recording now
-  shadowbook scope --live --url http://127.0.0.1:3001";
+  shadowbook scope fixtures/sessions/demo      the demo session in this repository
+  shadowbook scope --live --url http://127.0.0.1:3001
+
+Opens at the end of the session, with every fill on screen; space replays from the start,
+shift+arrows jump between fills and notes, ? lists the keys, q quits.";
 
 #[derive(Args)]
 struct ScopeArgs {
-    /// Session: a directory, a session name under --dir, or `latest`.
-    #[arg(required_unless_present = "live")]
+    /// Session: a directory, a session name under --dir, or `latest` (the default). To follow
+    /// the session a running server is recording, pass --live instead.
     session: Option<String>,
 
     /// Directory that holds sessions by name.
@@ -125,7 +128,9 @@ Examples:
 Config file (TOML), every key optional:
   listen = \"127.0.0.1:3001\"
   starting_balance = \"10000\"
-  latency_ms = 200
+  latency_profile = \"default\"     # colocated | default | home-wifi (see docs/configuration.md)
+  latency_ms = 530                 # overrides the profile's base delay
+  latency_jitter_ms = 120          # overrides the profile's jitter, 0 to turn it off
   cancel_share = \"0.5\"
   auto_create = true
   fund_on_read = true              # fund an address the first time a user-scoped read names it
@@ -140,6 +145,7 @@ Config file (TOML), every key optional:
   liquidations = true              # liquidate below maintenance margin on mark updates
   liquidation_partial_threshold = \"100000\"   # notional above which 20% goes at a time
   ip_rate_limit = true             # mainnet's 1200 weight/min per IP, 429 + null past it
+  address_rate_limit = true        # mainnet's 10000 + 1 per USDC traded actions per address
   admin_token = \"...\"            # admin API from any address with Authorization: Bearer
   [replay]
   recording = \"fixtures/ws/BTC.all.jsonl\"
@@ -160,6 +166,16 @@ enum PaceArg {
     Recorded,
     /// As fast as possible; the book then stays at the end of the recording.
     Fast,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ProfileArg {
+    /// A server next to the API in Tokyo (base 450 ms, jitter 70 ms).
+    Colocated,
+    /// A wired connection about 80 ms from the API (base 530 ms, jitter 120 ms).
+    Default,
+    /// Residential wifi far from Tokyo (base 570 ms, jitter 220 ms).
+    HomeWifi,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -193,10 +209,19 @@ struct ServeArgs {
     #[arg(long, value_name = "USDC")]
     starting_balance: Option<Decimal>,
 
-    /// Modelled order latency in milliseconds [default: 200]. An order lands this long after
-    /// the latest exchange time seen on the feed.
+    /// Latency preset: where the bot would run on mainnet [default: default].
+    #[arg(long, value_name = "PROFILE")]
+    latency_profile: Option<ProfileArg>,
+
+    /// Modelled order latency in milliseconds, overriding the profile's base [default profile:
+    /// 530]. An order lands this long (plus jitter) after the latest exchange time on the feed.
     #[arg(long, value_name = "MS")]
     latency_ms: Option<u64>,
+
+    /// Largest jitter added to the latency, in milliseconds; 0 turns it off [default profile:
+    /// 120]. Drawn from the request's hash, so the same request always gets the same delay.
+    #[arg(long, value_name = "MS")]
+    latency_jitter_ms: Option<u64>,
 
     /// Share of unexplained queue shrinkage assumed to be ahead of a resting order, 0 to 1
     /// [default: 0.5]. The main accuracy setting of resting fills.
@@ -276,6 +301,10 @@ struct ServeArgs {
     #[arg(long, action = ArgAction::SetTrue)]
     no_rate_limit: bool,
 
+    /// Do not apply mainnet's address-based action limit (10000 + 1 per USDC traded).
+    #[arg(long, action = ArgAction::SetTrue)]
+    no_address_rate_limit: bool,
+
     /// More logging: -v info, -vv debug, -vvv trace. The default prints warnings only.
     #[arg(short, long, action = ArgAction::Count)]
     verbose: u8,
@@ -332,8 +361,18 @@ fn build_config(args: &ServeArgs) -> anyhow::Result<ServerConfig> {
     if let Some(v) = args.starting_balance {
         cfg.starting_balance = v;
     }
+    if let Some(v) = args.latency_profile {
+        cfg.latency_profile = match v {
+            ProfileArg::Colocated => LatencyProfile::Colocated,
+            ProfileArg::Default => LatencyProfile::Default,
+            ProfileArg::HomeWifi => LatencyProfile::HomeWifi,
+        };
+    }
     if let Some(v) = args.latency_ms {
-        cfg.latency_ms = v;
+        cfg.latency_ms = Some(v);
+    }
+    if let Some(v) = args.latency_jitter_ms {
+        cfg.latency_jitter_ms = Some(v);
     }
     if let Some(v) = args.cancel_share {
         cfg.cancel_share = v;
@@ -355,6 +394,9 @@ fn build_config(args: &ServeArgs) -> anyhow::Result<ServerConfig> {
     }
     if args.no_rate_limit {
         cfg.ip_rate_limit = false;
+    }
+    if args.no_address_rate_limit {
+        cfg.address_rate_limit = false;
     }
     if let Some(v) = args.default_source {
         cfg.default_source = match v {
@@ -414,15 +456,27 @@ fn build_config(args: &ServeArgs) -> anyhow::Result<ServerConfig> {
 async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     init_logging(args.verbose, args.log_json);
     let cfg = build_config(&args)?;
+    // Installed before anything starts, so a Ctrl-C during startup reaches the clean shutdown
+    // below (the recording is closed) instead of killing the process.
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut interrupt = signal(SignalKind::interrupt()).context("installing the SIGINT handler")?;
+    let mut terminate =
+        signal(SignalKind::terminate()).context("installing the SIGTERM handler")?;
+    // Binds first: a port clash fails here, before a recording session is created.
+    let server = match Server::launch(cfg.clone()).await {
+        Ok(s) => s,
+        Err(e) => return Err(explain_start_error(e.into(), &cfg)),
+    };
     if cfg.replay.is_none() {
         eprintln!(
             "shadowbook: loading market metadata from {} ...",
             cfg.upstream_http
         );
     }
-    let server = match Server::start(cfg.clone()).await {
-        Ok(s) => s,
-        Err(e) => return Err(explain_start_error(e.into(), &cfg)),
+    let loaded = tokio::select! {
+        loaded = server.wait_for_metadata() => loaded,
+        _ = interrupt.recv() => return stop(server).await,
+        _ = terminate.recv() => return stop(server).await,
     };
     let addr = server.local_addr();
     let state = server.state();
@@ -460,7 +514,7 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     eprintln!();
     eprintln!("  point your bot at:  BASE_URL = \"{base_url}\"");
     eprintln!();
-    if state.market.cache().assets().is_empty() {
+    if !loaded {
         eprintln!(
             "  warning: market metadata did not load from {}; orders are refused until it does.\n  \
              Check your network, or run offline with --replay fixtures/ws/BTC.all.jsonl\n",
@@ -474,12 +528,14 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     }
     eprintln!("  Ctrl-C to stop.");
 
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        .context("installing the SIGTERM handler")?;
     tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
+        _ = interrupt.recv() => {}
         _ = terminate.recv() => {}
     }
+    stop(server).await
+}
+
+async fn stop(server: Server) -> anyhow::Result<()> {
     eprintln!("shutting down");
     server.shutdown().await?;
     Ok(())
@@ -516,11 +572,7 @@ fn scope(args: &ScopeArgs) -> anyhow::Result<()> {
     let path = if args.live {
         live_session(&args.url, args.admin_token.as_deref())?
     } else {
-        let name = args
-            .session
-            .as_deref()
-            .context("name a session, or pass --live")?;
-        resolve_session(name, &args.dir)?
+        resolve_session(args.session.as_deref().unwrap_or("latest"), &args.dir)?
     };
     sb_tui::run(&path, args.live)
         .map_err(|e| anyhow::anyhow!("{e}"))
@@ -612,8 +664,9 @@ fn no_sessions(dir: &std::path::Path) -> String {
     };
     format!(
         "{what}. A live `shadowbook serve` records to data/recordings under the directory it \
-         was started in (pick another with --dir). To look around first, from the Shadowbook \
-         checkout: shadowbook scope fixtures/sessions/demo"
+         was started in (pick another with --dir); `shadowbook scope --live` asks a running \
+         server where it records. To look around first, from the Shadowbook checkout: \
+         shadowbook scope fixtures/sessions/demo"
     )
 }
 

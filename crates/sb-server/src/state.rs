@@ -240,6 +240,10 @@ pub struct AppState {
     pub started: Instant,
     /// The REST IP rate limit.
     pub limiter: crate::ratelimit::IpLimiter,
+    /// Held while an action from a signer with no account yet is resolved and its account is
+    /// opened, so that concurrent first actions of one wallet (a bot firing its startup orders
+    /// in parallel) agree on one account instead of each opening one on a different candidate.
+    pub signup: tokio::sync::Mutex<()>,
 }
 
 /// The state as handlers hold it.
@@ -267,6 +271,18 @@ impl AppState {
     /// A read also settles signer resolution (issue #37): a pending signer naming `user` is bound
     /// to it, and a provisional account opened on the other candidate is moved to `user`.
     pub async fn note_user(&self, user: &str) {
+        {
+            // Nothing to settle or fund: skip the lock (the common case, every later read).
+            let reg = self.registry();
+            if reg.seen.contains(user)
+                && !reg.provisional.contains_key(user)
+                && !reg.is_unbound_candidate(user)
+            {
+                return;
+            }
+        }
+        // Funding and moving race the account opening of a concurrent first action otherwise.
+        let _signup = self.signup.lock().await;
         let binding = self.registry().bind(user);
         if let Binding::Move { from } = binding {
             self.move_account(&from, user).await;

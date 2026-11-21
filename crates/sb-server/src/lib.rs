@@ -38,7 +38,7 @@ use sb_feed::{CoreConfig, Feed, FeedConfig, Pace};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 
-pub use config::{DefaultSource, ReplayConfig, ReplayPace, ServerConfig};
+pub use config::{DefaultSource, Latency, LatencyProfile, ReplayConfig, ReplayPace, ServerConfig};
 use market::{Fixtures, Market};
 use runtime::Runtime;
 use state::{AppState, Registry, Shared};
@@ -98,6 +98,7 @@ fn engine_config(cfg: &ServerConfig, base: EngineConfig) -> EngineConfig {
         cancel_share: cfg.cancel_share,
         liquidations: cfg.liquidations,
         liquidation_partial_threshold: cfg.liquidation_partial_threshold,
+        address_rate_limit: cfg.address_rate_limit,
         ..base
     }
 }
@@ -128,8 +129,30 @@ pub struct Server {
 }
 
 impl Server {
-    /// Starts the feed (or the replay), the engine task and the HTTP listener.
+    /// Starts the feed (or the replay), the engine task and the HTTP listener, and waits up to
+    /// `request_timeout_ms` for market metadata (orders name assets by index, so none can be
+    /// placed before it). Logs a warning when it did not arrive in time.
     pub async fn start(cfg: ServerConfig) -> Result<Self, ServerError> {
+        let server = Self::launch(cfg).await?;
+        if !server.wait_for_metadata().await {
+            tracing::warn!("market metadata not loaded yet; orders are refused until it is");
+        }
+        Ok(server)
+    }
+
+    /// Like [`Server::start`] without the metadata wait: binds the listen address first, so a
+    /// port clash fails before anything is created on disk, then starts the recorder, the feed
+    /// and the HTTP server, which refuses orders until metadata arrives. Follow with
+    /// [`Server::wait_for_metadata`]; a caller that can be interrupted (Ctrl-C) races it and
+    /// calls [`Server::shutdown`], which closes the recording cleanly.
+    pub async fn launch(cfg: ServerConfig) -> Result<Self, ServerError> {
+        let listener = tokio::net::TcpListener::bind(cfg.listen)
+            .await
+            .map_err(io(format!("binding {}", cfg.listen)))?;
+        let addr = listener
+            .local_addr()
+            .map_err(io("reading the bound address"))?;
+
         // State from the last run, with the current settings applied on top.
         let snapshot = match &cfg.data_dir {
             Some(dir) => {
@@ -200,32 +223,17 @@ impl Server {
             }
             None => None,
         };
-        let rt = Runtime::spawn(engine, events, cfg.latency_ms, recorder);
+        let rt = Runtime::spawn(engine, events, cfg.latency(), recorder);
         let state: Shared = Arc::new(AppState {
             rt,
             market,
             registry: Mutex::new(registry),
             started: Instant::now(),
             limiter: ratelimit::IpLimiter::default(),
+            signup: tokio::sync::Mutex::new(()),
             cfg: cfg.clone(),
         });
 
-        // Orders name assets by index, so nothing useful can be answered before meta is there.
-        let deadline = Instant::now() + timeout;
-        while state.market.cache().assets().is_empty() {
-            if Instant::now() >= deadline {
-                tracing::warn!("market metadata not loaded yet; orders are refused until it is");
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-
-        let listener = tokio::net::TcpListener::bind(cfg.listen)
-            .await
-            .map_err(io(format!("binding {}", cfg.listen)))?;
-        let addr = listener
-            .local_addr()
-            .map_err(io("reading the bound address"))?;
         let (stop, stopped) = watch::channel(false);
         let app = http::router(state.clone());
         let mut http_stop = stopped.clone();
@@ -285,6 +293,21 @@ impl Server {
             snapshots,
             data_dir: cfg.data_dir,
         })
+    }
+
+    /// Waits up to `request_timeout_ms` for market metadata; true once it is loaded. Logs
+    /// nothing, so the caller decides how to tell the user.
+    pub async fn wait_for_metadata(&self) -> bool {
+        let deadline = Instant::now() + Duration::from_millis(self.state.cfg.request_timeout_ms);
+        loop {
+            if !self.state.market.cache().assets().is_empty() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// The address the server is listening on (useful with port 0).

@@ -137,6 +137,23 @@ impl App {
         }
     }
 
+    /// A scope as `shadowbook scope` opens it: at the end of the session, so the whole run is
+    /// on screen (every fill, the equity trace, the last book) instead of an empty T+0. Space
+    /// at the end replays from the start, which the status bar says until the first key. With
+    /// `live`, the cursor also follows the newest moment as the session grows.
+    pub fn open(model: Model, theme: Theme, live: bool) -> Self {
+        let mut app = App::new(model, theme);
+        app.cursor_ms = app.model.end_ms;
+        if live {
+            app.live = true;
+            app.follow = true;
+        } else if app.model.end_ms > app.model.start_ms {
+            app.message =
+                Some("end of session: space replays from the start, g jumps to it".into());
+        }
+        app
+    }
+
     /// The selected account, if the session has any.
     pub fn account(&self) -> Option<&str> {
         self.model.accounts.get(self.account).map(String::as_str)

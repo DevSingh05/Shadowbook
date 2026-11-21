@@ -159,12 +159,22 @@ pub async fn handle(state: &AppState, body: Value) -> Reply {
         typed,
         Action::L1(L1Action::SetReferrer { .. } | L1Action::Noop)
     );
+    // A signer that is already known resolves without the lock. Anything else (a move, a new
+    // account, a pending signer) is decided under `signup` and re-checked there, because a
+    // concurrent first action of the same wallet may have opened its account meanwhile.
+    let mut signup = None;
+    if !known_signer(state, &candidates, wall).await {
+        signup = Some(state.signup.lock().await);
+    }
     let resolved = match resolve(state, &candidates, &default_candidate, wall).await {
         Ok(r) => r,
         Err(m) => return err(m),
     };
     let (signer, account) = match resolved {
-        Resolved::Known { signer, account } => (signer, account),
+        Resolved::Known { signer, account } => {
+            drop(signup.take());
+            (signer, account)
+        }
         Resolved::Retired(agent) => {
             return err(format!("User or API Wallet {agent} does not exist."));
         }
@@ -211,6 +221,9 @@ pub async fn handle(state: &AppState, body: Value) -> Reply {
             (signer.clone(), signer)
         }
     };
+    // An account opened on a guessed candidate keeps the lock until this action is done: a
+    // concurrent action that finds the real signer moves the account, and must not do so while
+    // this action still trades on the old address.
 
     // 4. Nonce (per signer, against the wall clock the client's nonces come from), expiry, vault.
     if let Err(message) = state.registry().use_nonce(&signer, nonce, wall) {
@@ -251,6 +264,22 @@ enum Resolved {
     /// No account yet. `guessed` is true when neither candidate was known in any way and
     /// `signer` is only the configured default source's candidate.
     Unknown { signer: String, guessed: bool },
+}
+
+/// True when a candidate is a live registered agent or already holds an account: [`resolve`]
+/// then only reads and needs no `signup` lock.
+async fn known_signer(state: &AppState, candidates: &[String], wall: u64) -> bool {
+    let lookup = candidates.to_vec();
+    let accounts: Vec<bool> = state
+        .rt
+        .view(move |e| lookup.iter().map(|c| e.has_account(c)).collect())
+        .await
+        .unwrap_or_default();
+    let reg = state.registry();
+    candidates
+        .iter()
+        .zip(accounts.iter().chain(std::iter::repeat(&false)))
+        .any(|(c, has)| *has || matches!(reg.agent_master(c, wall), Ok(Some(_))))
 }
 
 /// Picks the signer among the recovered candidates, in order: a live registered agent or an

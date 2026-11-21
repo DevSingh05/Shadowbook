@@ -163,6 +163,16 @@ The full 11-row tables for each subset are printed by `evaluate` (see "Reproduce
 - Keep a scalar `cancel_share` for now. The data does not separate values inside 0.5-1.0 on BTC or 0.0-0.5 on ETH. The engine now ships the per-coin best values.
 - Re-measure with makers that rest for minutes, which is closer to Shadowbook's users (see limitations).
 
+## Latency (issue #14)
+
+The calibration above places each twin at the real order's own block time, so it measures the queue model alone. A live paper order also carries a modelled delay, and that delay decides which book it meets and whether a cancel beats a fill.
+
+- **Default.** A command lands at the engine's exchange time plus `latency_ms` (530 ms in the `default` profile) plus a jitter of 0-120 ms, a mean of about 590 ms. 450 ms of that is how far the engine's clock trails the wall clock: the public feed's lag (spec section 3: `bbo` p50 315 ms; re-measured here on 2026-11-21: p50 288, p90 371, p99 539 ms) plus the feed's 150 ms reorder hold. The other 80 ms is half the round trip to the API measured from this machine (websocket ping 155-158 ms in a quiet run, 167-300 ms in a noisy one; `/info` 166-171 ms on a kept-alive connection). The jitter covers the wait for the next block (60-80 ms) and network spread. `docs/configuration.md` has the samples and the other profiles.
+- **What is estimated.** The one-way time is half a round trip, which assumes a symmetric path. Feed lag varies with load and with the number of subscriptions per connection (spec section 3 saw ~30 ms between runs) and is not tracked live: the delay is a constant plus jitter, not a measurement of the moment. A lag spike longer than the model means an order is decided on a book slightly older than its real arrival; a quiet feed means slightly newer.
+- **What it costs.** Replies wait until the feed passes the arrival time, so a paper reply takes roughly 0.6 s plus the feed lag and hold, against mainnet's ~0.2-0.3 s. That is the price of never deciding on a stale book (ARCHITECTURE, "Orders wait for the feed").
+- **Races.** Cancels and modifies use the same model as orders. A cancel sent while a fill is printing loses if the trade's block time is before the cancel's arrival, as on mainnet (`crates/sb-engine/tests/latency.rs`). Because the jitter comes from the request's hash, not a clock, the same recorded session gives the same race outcome every time.
+- **Not calibrated.** No real order's end-to-end delay has been compared with the model; that would need signed orders on mainnet, which Shadowbook never sends.
+
 ## Limitations
 
 - **Short and narrow.** One 31-minute window per coin on one Saturday morning (UTC), and 5 wallets per coin. All of them are high-frequency market makers with sub-second order lifetimes. The per-coin best values could move with a different session or different wallets. No confidence intervals were computed. Differences under about 0.3 points of error rate should be treated as noise.

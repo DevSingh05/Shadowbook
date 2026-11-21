@@ -1,0 +1,84 @@
+//! Issue #14: mainnet's address-based action limit through `/exchange` (trading-rules 13.2).
+
+mod common;
+
+use common::*;
+use sb_server::ServerConfig;
+use sb_signing::Source;
+use serde_json::json;
+
+/// 1000 IOC buys far below the ask: each one counts a request and is refused, so no open
+/// orders pile up.
+fn batch() -> serde_json::Value {
+    order_action(
+        (0..1000)
+            .map(|_| limit(0, true, "50000", "0.001", "Ioc"))
+            .collect(),
+    )
+}
+
+#[tokio::test]
+async fn an_exhausted_address_gets_mainnets_error_and_one_request_per_ten_seconds() {
+    let t = start().await;
+    let w = Wallet::new(141, Source::Testnet);
+    // Ten batches of 1000 spend the initial 10000 (a batch of n counts n here, one for the IP).
+    for _ in 0..10 {
+        let r = t.exchange(&w.l1(batch())).await;
+        assert_eq!(statuses(&r).len(), 1000);
+    }
+    let lim = t
+        .info(json!({"type": "userRateLimit", "user": w.address}))
+        .await;
+    assert_eq!(
+        lim,
+        json!({"cumVlm": "0.0", "nRequestsUsed": 10000, "nRequestsCap": 10000, "nRequestsSurplus": 0})
+    );
+    let lev = || json!({"type": "updateLeverage", "asset": 0, "isCross": true, "leverage": 5});
+    // Over the cap: one request goes through on the 10-second allowance...
+    let r = t.exchange(&w.l1(lev())).await;
+    assert_eq!(r, json!({"status": "ok", "response": {"type": "default"}}));
+    // ...the next is refused with the whole-request error mainnet sends (HTTP 200).
+    let r = t.exchange(&w.l1(lev())).await;
+    assert_eq!(
+        r,
+        json!({"status": "err", "response": "Too many cumulative requests sent (10002 > 10000) \
+            for cumulative volume traded $0.00. Place taker orders to free up 1 request per USDC \
+            traded."})
+    );
+    // Refused requests still count, as on mainnet.
+    let lim = t
+        .info(json!({"type": "userRateLimit", "user": w.address}))
+        .await;
+    assert_eq!(lim["nRequestsUsed"], 10002);
+    // Cancels keep a larger allowance, so a throttled bot can still pull its orders.
+    let cancel = json!({"type": "cancel", "cancels": [{"a": 0, "o": 1}]});
+    let r = t.exchange(&w.l1(cancel)).await;
+    assert_eq!(r["status"], "ok", "{r}");
+    // Another address is not affected.
+    let other = Wallet::new(142, Source::Testnet);
+    let r = t.exchange(&other.l1(lev())).await;
+    assert_eq!(r["status"], "ok", "{r}");
+}
+
+#[tokio::test]
+async fn the_address_limit_can_be_turned_off() {
+    let t = start_with(ServerConfig {
+        address_rate_limit: false,
+        ..config()
+    })
+    .await;
+    let w = Wallet::new(143, Source::Testnet);
+    for _ in 0..10 {
+        t.exchange(&w.l1(batch())).await;
+    }
+    let lev = || json!({"type": "updateLeverage", "asset": 0, "isCross": true, "leverage": 5});
+    for _ in 0..3 {
+        let r = t.exchange(&w.l1(lev())).await;
+        assert_eq!(r, json!({"status": "ok", "response": {"type": "default"}}));
+    }
+    // Still counted for `userRateLimit`.
+    let lim = t
+        .info(json!({"type": "userRateLimit", "user": w.address}))
+        .await;
+    assert_eq!(lim["nRequestsUsed"], 10003);
+}

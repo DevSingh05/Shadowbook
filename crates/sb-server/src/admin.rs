@@ -491,13 +491,14 @@ async fn recordings(State(state): State<Shared>) -> Response {
     let Some(dir) = state.cfg.recording_dir() else {
         return Json(json!({"dir": null, "current": current, "sessions": []})).into_response();
     };
-    let listed = tokio::task::spawn_blocking({
-        let dir = dir.clone();
-        move || sb_recorder::list_sessions(&dir)
+    // Absolute, so `shadowbook scope --live` finds the session from any directory.
+    let listed = tokio::task::spawn_blocking(move || {
+        let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+        sb_recorder::list_sessions(&dir).map(|sessions| (dir, sessions))
     })
     .await;
     match listed {
-        Ok(Ok(sessions)) => {
+        Ok(Ok((dir, sessions))) => {
             let rows: Vec<Value> = sessions
                 .into_iter()
                 .map(|s| {

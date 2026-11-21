@@ -18,7 +18,9 @@ The file is strict: an unknown key is an error (`deny_unknown_fields`), so a typ
 | `starting_balance` | decimal | `"10000"` | `--starting-balance` | USDC a new paper account starts with. Must not be negative |
 | `auto_create` | bool | `true` | `--no-auto-create` sets `false` | Create and fund an account the first time an unknown address signs an action |
 | `fund_on_read` | bool | `true` | `--no-fund-on-read` sets `false` | Create and fund an account the first time a user-scoped `/info` request or user websocket subscription names an unknown address (bots like nofx read their balance before they sign) |
-| `latency_ms` | integer | `200` | `--latency-ms` | Modelled order latency. A command lands at the feed's latest exchange time plus this, and the HTTP reply waits until the feed has passed that time |
+| `latency_profile` | `"colocated"`, `"default"` or `"home-wifi"` | `"default"` | `--latency-profile` | Preset for the latency model: where the bot would run if it traded on mainnet. See [Latency model](#latency-model) |
+| `latency_ms` | integer | the profile's (`530`) | `--latency-ms` | Base modelled latency. A command (order, cancel, modify, any signed action) lands at the feed's latest exchange time plus this plus its jitter, and the HTTP reply waits until the feed has passed that time |
+| `latency_jitter_ms` | integer | the profile's (`120`) | `--latency-jitter-ms` | Largest extra delay, uniform in `[0, latency_jitter_ms]`, drawn from a hash of the request (never a clock): the same signed request always gets the same delay. `0` turns jitter off |
 | `cancel_share` | decimal 0..1 | `"0.5"` | `--cancel-share` | Share of unexplained queue shrinkage assumed to be ahead of a resting order. **Only applies to coins without a calibrated entry**; BTC and ETH use their own values (see below) |
 | `strict_builder` | bool | `false` | `--strict-builder` sets `true` | Reject orders whose builder fee was not approved with `approveBuilderFee`, as mainnet does. Off because ccxt, Hummingbot and nofx attach a builder unasked |
 | `default_source` | `"testnet"` or `"mainnet"` | `"testnet"` | `--default-source` | Chain assumed for an L1 signature from a signer seen for the first time, and the `hyperliquidChain` that user-signed actions must name. `testnet` suits the official Python, Rust and Go SDKs on a custom URL; `mainnet` suits ccxt and the TypeScript SDK (nktkas) |
@@ -38,6 +40,7 @@ The file is strict: an unknown key is an error (`deny_unknown_fields`), so a typ
 | `liquidations` | bool | `true` | `--no-liquidations` sets `false` | Liquidate accounts below maintenance margin on mark updates. Trigger orders fire either way |
 | `liquidation_partial_threshold` | decimal | `"100000"` | none | Position notional above which a liquidation closes 20% at a time (mainnet: 100000 USDC) |
 | `ip_rate_limit` | bool | `true` | `--no-rate-limit` sets `false` | Mainnet's REST IP rate limit: 1200 weight per minute per IP, answered with `429` and body `null` past it |
+| `address_rate_limit` | bool | `true` | `--no-address-rate-limit` sets `false` | Mainnet's address-based action limit (trading-rules 13.2): `10000 + floor(cumVlm)` requests per address, a batch of n counting n; cancels may go to `min(cap + 100000, 2 × cap)`; once exhausted one request per 10 s goes through and the rest get `{"status":"err","response":"Too many cumulative requests sent (<used> > <cap>) for cumulative volume traded $<vlm>. Place taker orders to free up 1 request per USDC traded."}`. Refused requests still count in `userRateLimit`. Off, requests are only counted |
 | `admin_token` | string | none | `--admin-token`, env `SHADOWBOOK_ADMIN_TOKEN` | Token for the admin API (`Authorization: Bearer <token>`). With a token set, non-loopback callers are let in and the token is required |
 
 ### `[replay]` table
@@ -58,7 +61,7 @@ In a replay, an `/info` request with no captured response fails with HTTP 500. T
 ```toml
 listen = "127.0.0.1:3001"
 starting_balance = "50000"
-latency_ms = 200
+latency_profile = "home-wifi"
 default_source = "mainnet"      # for ccxt
 data_dir = "data"
 record_dir = "data/recordings"
@@ -71,10 +74,48 @@ ip_rate_limit = true
 ```
 
 ```sh
-shadowbook serve --config shadowbook.toml --latency-ms 300 -v    # the flag overrides latency_ms
+shadowbook serve --config shadowbook.toml --latency-jitter-ms 0 -v   # home-wifi base, no jitter
 ```
 
 `GET /shadowbook/config` on a running server returns the effective configuration.
+
+## Latency model
+
+A paper order must reach the mirrored book when a real one sent at the same moment would reach the chain, no sooner and no later. The engine only knows exchange time, the newest block timestamp the feed has delivered, so the delay is expressed from there:
+
+```
+apply_at = engine time + latency_ms + jitter        jitter in [0, latency_jitter_ms], from the request's hash
+```
+
+The command is then applied before the first feed event stamped after `apply_at`, so it sees every book update at or before its arrival (ARCHITECTURE, "Orders wait for the feed"). The reply waits for that, which makes Shadowbook's replies arrive later than mainnet's by roughly the feed lag; deciding on a book that old instead would let a bot trade on prices that were already gone.
+
+`latency_ms` has two parts:
+
+| Part | Value | Source |
+|---|---|---|
+| How far engine time trails the wall clock | 450 ms | The public feed runs ~300 ms behind block time (`docs/spec/market-data-measurements.md` section 3: `bbo` p50 315 ms, min 227 ms; re-measured from this machine on 2026-11-21: `bbo` BTC p50 288, p90 371, p99 539, min 250 ms over 200 frames, local clock within 11 ms of time.apple.com), plus the feed's own 150 ms reorder hold (`reorder_delay_ms`) |
+| The bot's one-way trip to the API | profile | Half the round trip below |
+
+The jitter covers the wait for the next block (blocks every 60-80 ms when busy, section 2) and the network's spread.
+
+Round trips measured from this machine on 2026-11-21, read-only requests only:
+
+| Probe | Samples (ms) |
+|---|---|
+| `POST /info {"type":"exchangeStatus"}`, new connection each (TCP connect ~11 ms to the nearest edge) | 204, 307, 193, 186, 189, 247, 182, 189 |
+| Same, one kept-alive connection | 195 (first), 168, 171, 166 |
+| Websocket `{"method":"ping"}` to `pong`, run 1 | 176, 167, 227, 179, 300, 279, 176, 172, 190, 242 |
+| Websocket ping, run 2 | 157, 155, 158, 156, 155, 158, 156, 157, 157, 155 |
+
+The spec's capture machine saw 150-180 ms (section 3). The edge answers TCP in ~11 ms but a request takes ~165 ms, so the time is spent between the edge and the API servers in Tokyo, not on the local link. Half of ~160 ms gives ~80 ms one way.
+
+| Profile | One way | `latency_ms` | `latency_jitter_ms` | Mean delay after engine time |
+|---|---|---|---|---|
+| `colocated` | under 1 ms (a server in Tokyo) | 450 | 70 (block wait only) | 485 ms |
+| `default` | ~80 ms (measured above) | 530 | 120 (block wait + ~50 ms network spread) | 590 ms |
+| `home-wifi` | ~120 ms with a long tail | 570 | 220 | 680 ms |
+
+The jitter is drawn from the signed action's hash (it covers the nonce, so two otherwise equal orders differ) or, for actions without one, from the account and the command. No clock and no random source are read, so a request replays with the same delay, and the chosen `apply_at` is also stored in the recording. Running Shadowbook somewhere with a different feed lag (a server in Tokyo sees the feed sooner) changes the first part; set `latency_ms` to that machine's feed lag + 150 + the bot's one-way time.
 
 ## Settings that are not configurable
 
@@ -96,7 +137,9 @@ Engine settings that `serve` does not expose (from `EngineConfig::default`):
 | `--upstream-http <URL>` | `https://api.hyperliquid.xyz` | |
 | `--upstream-ws <URL>` | `wss://api.hyperliquid.xyz/ws` | |
 | `--starting-balance <USDC>` | `10000` | |
-| `--latency-ms <MS>` | `200` | |
+| `--latency-profile <PROFILE>` | `default` | `colocated`, `default` or `home-wifi` |
+| `--latency-ms <MS>` | the profile's (`530`) | Overrides the profile's base |
+| `--latency-jitter-ms <MS>` | the profile's (`120`) | `0` turns jitter off |
 | `--cancel-share <SHARE>` | `0.5` | Checked to be between 0 and 1. Coins other than BTC and ETH only |
 | `--no-liquidations` | off | |
 | `--no-auto-create` | off | Create accounts through `POST /shadowbook/accounts` instead |
@@ -113,6 +156,7 @@ Engine settings that `serve` does not expose (from `EngineConfig::default`):
 | `--replay-info <DIR>` | `info/` next to the recording's directory | |
 | `--admin-token <TOKEN>` | none | Also read from `SHADOWBOOK_ADMIN_TOKEN` |
 | `--no-rate-limit` | off | |
+| `--no-address-rate-limit` | off | Requests are then only counted for `userRateLimit` |
 | `-v, --verbose` | warnings only | Repeat: `-v` info, `-vv` debug, `-vvv` trace |
 | `--log-json` | off | Log as JSON lines |
 

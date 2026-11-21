@@ -492,7 +492,7 @@ async fn signed_round_trip_mainnet_source_seen_without_funding() {
 #[tokio::test]
 async fn default_latency_delays_the_reply() {
     let mut cfg = config();
-    cfg.latency_ms = 200;
+    cfg.latency_ms = Some(200);
     let t = start_with(cfg).await;
     let w = Wallet::new(4, Source::Testnet);
     let started = std::time::Instant::now();

@@ -114,6 +114,10 @@ async fn a_server_session_records_replays_identically_and_keeps_annotations() {
     assert_eq!(listing["sessions"].as_array().unwrap().len(), 1);
     assert_eq!(listing["sessions"][0]["recording"], true);
     assert_eq!(listing["sessions"][0]["closed"], false);
+    // Absolute, so `scope --live` from another directory finds it.
+    let listed_dir = PathBuf::from(listing["dir"].as_str().unwrap());
+    assert!(listed_dir.is_absolute(), "{listing}");
+    assert_eq!(listed_dir, std::fs::canonicalize(&dir).unwrap());
 
     let state = t.server.state().clone();
     let user = w.address.to_lowercase();
@@ -167,4 +171,37 @@ async fn annotating_without_a_recording_is_a_conflict() {
     assert!(body["error"].as_str().unwrap().contains("recording is off"));
     let listing = t.get("/shadowbook/recordings").await;
     assert_eq!(listing["current"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_port_clash_fails_before_a_session_or_data_dir_is_created() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let dir = scratch("clash");
+    let mut cfg = config();
+    cfg.listen = taken.local_addr().unwrap();
+    cfg.data_dir = Some(dir.join("data"));
+    cfg.record_dir = Some(dir.join("recordings"));
+    let err = match sb_server::Server::start(cfg).await {
+        Ok(_) => panic!("started on a port that is in use"),
+        Err(e) => e,
+    };
+    assert!(err.to_string().contains("binding"), "{err}");
+    let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+    assert!(left.is_empty(), "left behind: {left:?}");
+}
+
+#[tokio::test]
+async fn shutting_down_during_the_metadata_wait_closes_the_session() {
+    let dir = scratch("early-stop");
+    let mut cfg = config();
+    cfg.record_dir = Some(dir.clone());
+    // Launched but not waited on, as the CLI does when Ctrl-C arrives during the wait.
+    let server = sb_server::Server::launch(cfg).await.expect("launches");
+    server.shutdown().await.expect("shuts down");
+    let sessions = sb_recorder::list_sessions(&dir).unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert!(
+        sessions[0].meta.as_ref().is_some_and(|m| m.closed),
+        "closed cleanly, not left open or interrupted"
+    );
 }
