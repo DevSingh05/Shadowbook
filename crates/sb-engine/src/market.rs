@@ -1,0 +1,241 @@
+//! The mirrored view of one coin's market: the visible book, the reference prices and how much of
+//! each level paper takers have already used since it was last sampled.
+
+use rust_decimal::Decimal;
+use sb_core::{Level, Px, Side, Sz, TimeMs};
+use serde::{Deserialize, Serialize};
+
+/// Mirrored state of one coin.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Market {
+    /// Visible bids, best first.
+    pub bids: Vec<Level>,
+    /// Visible asks, best first.
+    pub asks: Vec<Level>,
+    /// Time of the last full book snapshot.
+    pub book_time: TimeMs,
+    /// A full book snapshot has been seen (before that only the touch is known).
+    pub depth_known: bool,
+    /// Mirrored mark price.
+    pub mark_px: Option<Px>,
+    /// Mirrored oracle price.
+    pub oracle_px: Option<Px>,
+    /// Price of the last real trade.
+    pub last_trade_px: Option<Px>,
+    /// Size paper takers took from bid levels since those levels were last sampled.
+    used_bids: Vec<(Px, Sz)>,
+    /// Same for asks.
+    used_asks: Vec<(Px, Sz)>,
+}
+
+/// True when `a` is a better price than `b` for a resting order on `side`.
+pub fn better(side: Side, a: Px, b: Px) -> bool {
+    match side {
+        Side::Bid => a > b,
+        Side::Ask => a < b,
+    }
+}
+
+impl Market {
+    /// The visible levels of one side, best first.
+    pub fn side(&self, side: Side) -> &[Level] {
+        match side {
+            Side::Bid => &self.bids,
+            Side::Ask => &self.asks,
+        }
+    }
+
+    fn side_mut(&mut self, side: Side) -> (&mut Vec<Level>, &mut Vec<(Px, Sz)>) {
+        match side {
+            Side::Bid => (&mut self.bids, &mut self.used_bids),
+            Side::Ask => (&mut self.asks, &mut self.used_asks),
+        }
+    }
+
+    /// Best price of one side.
+    pub fn best(&self, side: Side) -> Option<Px> {
+        self.side(side).first().map(|l| l.px)
+    }
+
+    /// Mid of the mirrored touch.
+    pub fn mid(&self) -> Option<Px> {
+        Some((self.best(Side::Bid)? + self.best(Side::Ask)?) / Decimal::TWO)
+    }
+
+    /// The price used for margin and PnL: mirrored mark, else the book mid, else the last trade.
+    /// The fallbacks only matter before the first `AssetCtx` arrives (and in recordings without one).
+    pub fn reference_px(&self) -> Option<Px> {
+        self.mark_px.or_else(|| self.mid()).or(self.last_trade_px)
+    }
+
+    /// Replace the book with a full snapshot.
+    pub fn apply_book(&mut self, time_ms: TimeMs, bids: &[Level], asks: &[Level]) {
+        self.bids = bids.to_vec();
+        self.asks = asks.to_vec();
+        self.book_time = time_ms;
+        self.depth_known = true;
+        self.used_bids.clear();
+        self.used_asks.clear();
+    }
+
+    /// Overlay the touch: levels better than the new best are gone, the best level is replaced.
+    pub fn apply_bbo(&mut self, bid: Option<&Level>, ask: Option<&Level>) {
+        for (side, top) in [(Side::Bid, bid), (Side::Ask, ask)] {
+            let (levels, used) = self.side_mut(side);
+            match top {
+                None => {
+                    levels.clear();
+                    used.clear();
+                }
+                Some(t) => {
+                    levels.retain(|l| !better(side, l.px, t.px));
+                    used.retain(|(px, _)| *px != t.px && !better(side, *px, t.px));
+                    match levels.first_mut() {
+                        Some(l) if l.px == t.px => *l = t.clone(),
+                        _ => levels.insert(0, t.clone()),
+                    }
+                }
+            }
+        }
+    }
+
+    /// A real trade consumed resting size on the side opposite the aggressor. Keeps the mirrored
+    /// book honest between a block's trades and its book update.
+    pub fn apply_trade(&mut self, time_ms: TimeMs, px: Px, sz: Sz, aggressor: Side) {
+        self.last_trade_px = Some(px);
+        if time_ms <= self.book_time {
+            return;
+        }
+        let side = aggressor.opposite();
+        let (levels, _) = self.side_mut(side);
+        levels.retain(|l| !better(side, l.px, px));
+        if let Some(l) = levels.first_mut().filter(|l| l.px == px) {
+            l.sz = (l.sz - sz).max(Decimal::ZERO);
+            if l.sz.is_zero() {
+                levels.remove(0);
+            }
+        }
+    }
+
+    /// Size still available to a paper taker at a level.
+    pub fn available(&self, side: Side, level: &Level) -> Sz {
+        let used = match side {
+            Side::Bid => &self.used_bids,
+            Side::Ask => &self.used_asks,
+        };
+        let taken = used
+            .iter()
+            .find(|(px, _)| *px == level.px)
+            .map_or(Decimal::ZERO, |u| u.1);
+        (level.sz - taken).max(Decimal::ZERO)
+    }
+
+    /// Record that a paper taker took `sz` at `px` on `side`.
+    pub fn consume(&mut self, side: Side, px: Px, sz: Sz) {
+        let (_, used) = self.side_mut(side);
+        match used.iter_mut().find(|(p, _)| *p == px) {
+            Some(u) => u.1 += sz,
+            None => used.push((px, sz)),
+        }
+    }
+
+    /// Total visible size of one side.
+    pub fn visible_sz(&self, side: Side) -> Sz {
+        self.side(side).iter().map(|l| l.sz).sum()
+    }
+
+    /// Displayed size at `px` on `side` for the queue estimator: `Some(size)` when the level is
+    /// shown, `Some(0)` when the price is inside the visible range but has no level (or is better
+    /// than the best price), `None` when the price is outside the visible range.
+    pub fn displayed(&self, side: Side, px: Px, visible_levels: usize) -> Option<Sz> {
+        let levels = self.side(side);
+        if let Some(l) = levels.iter().find(|l| l.px == px) {
+            return Some(l.sz);
+        }
+        if self.depth_known && levels.len() < visible_levels {
+            return Some(Decimal::ZERO);
+        }
+        let worst = levels.last()?.px;
+        // Deeper than the worst visible level: unknown.
+        if better(side, worst, px) {
+            None
+        } else {
+            Some(Decimal::ZERO)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rust_decimal_macros::dec;
+
+    fn lv(px: Decimal, sz: Decimal) -> Level {
+        Level { px, sz, n: 1 }
+    }
+
+    fn book() -> Market {
+        let mut m = Market::default();
+        m.apply_book(
+            10,
+            &[lv(dec!(99), dec!(5)), lv(dec!(98), dec!(7))],
+            &[lv(dec!(101), dec!(2)), lv(dec!(102), dec!(3))],
+        );
+        m
+    }
+
+    #[test]
+    fn bbo_overlays_the_touch() {
+        let mut m = book();
+        m.apply_bbo(Some(&lv(dec!(98), dec!(4))), Some(&lv(dec!(100), dec!(1))));
+        assert_eq!(m.bids, vec![lv(dec!(98), dec!(4))]);
+        assert_eq!(
+            m.asks,
+            vec![
+                lv(dec!(100), dec!(1)),
+                lv(dec!(101), dec!(2)),
+                lv(dec!(102), dec!(3))
+            ]
+        );
+        assert_eq!(m.mid(), Some(dec!(99)));
+    }
+
+    #[test]
+    fn trades_deplete_the_level_until_the_next_snapshot() {
+        let mut m = book();
+        m.apply_trade(5, dec!(101), dec!(1), Side::Bid); // older than the book: ignored
+        assert_eq!(m.asks[0].sz, dec!(2));
+        m.apply_trade(11, dec!(101), dec!(1.5), Side::Bid);
+        assert_eq!(m.asks[0], lv(dec!(101), dec!(0.5)));
+        m.apply_trade(12, dec!(102), dec!(1), Side::Bid); // traded through 101
+        assert_eq!(m.asks, vec![lv(dec!(102), dec!(2))]);
+    }
+
+    #[test]
+    fn displayed_knows_the_visible_range() {
+        let m = book();
+        assert_eq!(m.displayed(Side::Bid, dec!(98), 2), Some(dec!(7)));
+        assert_eq!(m.displayed(Side::Bid, dec!(98.5), 2), Some(dec!(0)));
+        assert_eq!(m.displayed(Side::Bid, dec!(100), 2), Some(dec!(0)));
+        assert_eq!(m.displayed(Side::Bid, dec!(97), 2), None);
+        // Fewer levels than the cap: the whole side is visible.
+        assert_eq!(m.displayed(Side::Bid, dec!(97), 20), Some(dec!(0)));
+        assert_eq!(m.displayed(Side::Ask, dec!(103), 2), None);
+        // Before any snapshot only the touch is known.
+        let mut t = Market::default();
+        assert_eq!(t.displayed(Side::Bid, dec!(97), 20), None);
+        t.apply_bbo(Some(&lv(dec!(99), dec!(5))), None);
+        assert_eq!(t.displayed(Side::Bid, dec!(99), 20), Some(dec!(5)));
+        assert_eq!(t.displayed(Side::Bid, dec!(98), 20), None);
+        assert_eq!(t.displayed(Side::Bid, dec!(99.5), 20), Some(dec!(0)));
+    }
+
+    #[test]
+    fn paper_consumption_is_remembered_until_resampled() {
+        let mut m = book();
+        m.consume(Side::Ask, dec!(101), dec!(1.5));
+        assert_eq!(m.available(Side::Ask, &m.asks[0]), dec!(0.5));
+        m.apply_bbo(Some(&lv(dec!(99), dec!(5))), Some(&lv(dec!(101), dec!(2))));
+        assert_eq!(m.available(Side::Ask, &m.asks[0]), dec!(2));
+    }
+}

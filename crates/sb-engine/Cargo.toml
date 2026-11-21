@@ -7,6 +7,14 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+rust_decimal = { version = "1.43", features = ["serde-with-str"] }
+rust_decimal_macros = "1.40.0"
+sb-core = { version = "0.1.0", path = "../sb-core" }
+serde = { version = "1.0.229", features = ["derive"] }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+sb-types = { path = "../sb-types" }
+serde_json = "1.0.154"
