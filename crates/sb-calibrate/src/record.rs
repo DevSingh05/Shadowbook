@@ -22,6 +22,7 @@ pub struct RecordConfig {
     pub duration_secs: u64,
     pub warmup_secs: u64,
     pub max_users: usize,
+    pub skip_top: usize,
     pub ws_url: String,
 }
 
@@ -170,10 +171,12 @@ pub async fn run(cfg: RecordConfig) -> anyhow::Result<()> {
                     if users.is_empty() && Instant::now() >= warmup_end {
                         let mut ranked: Vec<_> = maker_counts.iter().collect();
                         ranked.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
-                        users = ranked.iter().take(cfg.max_users).map(|(u, _)| (*u).clone()).collect();
-                        let counts: Vec<u64> = ranked.iter().take(cfg.max_users).map(|(_, c)| **c).collect();
+                        let picked = || ranked.iter().skip(cfg.skip_top).take(cfg.max_users);
+                        users = picked().map(|(u, _)| (*u).clone()).collect();
+                        let counts: Vec<u64> = picked().map(|(_, c)| **c).collect();
                         w.line(now_ms(), &json!({"channel": "sbCalibrate", "data": {
                             "coin": cfg.coin, "makers": users, "maker_trade_counts": counts,
+                            "skip_top": cfg.skip_top,
                             "distinct_makers_seen": maker_counts.len()}}))?;
                         eprintln!("{}: following {} makers (of {} seen)", cfg.coin, users.len(), maker_counts.len());
                         for u in &users {

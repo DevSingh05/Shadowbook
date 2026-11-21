@@ -19,6 +19,10 @@ pub struct Prediction {
     pub lo_fill: Option<u64>,
     /// Same for the pessimistic bound (`ahead_hi`).
     pub hi_fill: Option<u64>,
+    /// The real order filled while even the optimistic bound still had size ahead of it and
+    /// nothing had traded at or through its price since placement: a queue jump that price-time
+    /// priority rules out (Hyperliquid's ALO priority fee, docs/accuracy.md).
+    pub jumped: bool,
 }
 
 /// One scored order.
@@ -206,6 +210,7 @@ mod tests {
                 first_fill_extended: pred.1,
                 lo_fill: lo,
                 hi_fill: hi,
+                jumped: false,
             },
         }
     }

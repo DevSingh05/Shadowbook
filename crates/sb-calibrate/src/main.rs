@@ -45,6 +45,11 @@ enum Cmd {
         /// subscriptions per IP, shared by every recorder running on the machine.
         #[arg(long, default_value_t = 5)]
         max_users: usize,
+        /// Skip this many of the busiest makers before picking. The busiest BTC makers pay
+        /// Hyperliquid's priority fee and jump the queue (docs/accuracy.md), so a fee-less
+        /// target needs wallets further down the ranking.
+        #[arg(long, default_value_t = 0)]
+        skip_top: usize,
         /// Websocket URL (public, read-only).
         #[arg(long, default_value = "wss://api.hyperliquid.xyz/ws")]
         ws_url: String,
@@ -71,6 +76,7 @@ fn main() -> anyhow::Result<()> {
             duration_secs,
             warmup_secs,
             max_users,
+            skip_top,
             ws_url,
         } => {
             let rt = tokio::runtime::Runtime::new()?;
@@ -80,6 +86,7 @@ fn main() -> anyhow::Result<()> {
                 duration_secs,
                 warmup_secs,
                 max_users: max_users.min(10),
+                skip_top,
                 ws_url,
             }))
         }

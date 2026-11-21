@@ -39,6 +39,8 @@ pub struct RealOrder {
     pub end: TimeMs,
     /// Maker fills inside the lifetime, `(time, sz)`.
     pub fills: Vec<(TimeMs, Decimal)>,
+    /// Wallet, known only when the order has a fill (`orderUpdates` frames do not name it).
+    pub maker: Option<String>,
 }
 
 impl RealOrder {
@@ -138,6 +140,7 @@ pub fn load(path: &Path) -> anyhow::Result<(Vec<MarketEvent>, Vec<RealOrder>, Lo
     let mut st = LoadStats::default();
     let mut opens: BTreeMap<u64, Open> = BTreeMap::new();
     let mut fills: HashMap<u64, Vec<(TimeMs, Decimal, bool)>> = HashMap::new();
+    let mut makers: HashMap<u64, String> = HashMap::new();
     let reader = BufReader::new(File::open(path).with_context(|| path.display().to_string())?);
     for line in reader.lines() {
         let line = line?;
@@ -210,6 +213,9 @@ pub fn load(path: &Path) -> anyhow::Result<(Vec<MarketEvent>, Vec<RealOrder>, Lo
                     {
                         let crossed = f["crossed"].as_bool().unwrap_or(false);
                         fills.entry(oid).or_default().push((t, sz, crossed));
+                        if let Some(u) = msg["data"]["user"].as_str() {
+                            makers.insert(oid, u.to_string());
+                        }
                     }
                 }
             }
@@ -290,6 +296,7 @@ pub fn load(path: &Path) -> anyhow::Result<(Vec<MarketEvent>, Vec<RealOrder>, Lo
             t0: op.t0,
             end,
             fills: kept,
+            maker: makers.get(&oid).cloned(),
         });
     }
     orders.sort_by_key(|o| (o.t0, o.oid));
@@ -311,10 +318,10 @@ struct Sim {
     blk_lo: Decimal,
     blk_hi: Option<Decimal>,
     blk_vat: Decimal,
-    /// Debug (`SB_DEBUG_EARLY`): displayed size at placement, and volume at or through the price
-    /// seen before the real first fill.
-    dbg_shown: Option<Decimal>,
-    dbg_vol: Decimal,
+    /// Displayed size at the price on placement, and volume at or through the price seen before
+    /// the real first fill (for [`Prediction::jumped`]).
+    shown_at_placement: Option<Decimal>,
+    vol_before_fill: Decimal,
 }
 
 /// Per order: the prediction, and whether the price was at or inside the touch on placement.
@@ -361,6 +368,7 @@ pub fn simulate_with(
                 first_fill_extended: None,
                 lo_fill: None,
                 hi_fill: None,
+                jumped: false,
             },
             false,
         );
@@ -369,26 +377,13 @@ pub fn simulate_with(
     let mut market = Market::default();
     let mut active: Vec<Sim> = Vec::new();
     let mut next = 0usize;
-    let debug = std::env::var("SB_DEBUG_EARLY").is_ok()
-        && params.cancel_share == Decimal::new(8, 1)
-        && params.churn_share.is_zero();
     let finish = |s: &Sim, out: &mut Vec<SimResult>| {
         let o = &orders[s.idx];
-        if debug
-            && let Some(f) = o.fills.first()
-            && s.lo_fill.is_none_or(|l| l > f.0)
-        {
-            eprintln!(
-                "EARLY oid={} shown={:?} n0={:?} vol_before={} sz={} wait_ms={} lo={:?}",
-                o.oid,
-                s.dbg_shown,
-                s.q.level_n,
-                s.dbg_vol,
-                o.orig_sz,
-                f.0 - o.t0,
-                s.lo_fill.map(|l| l as i64 - f.0 as i64)
-            );
-        }
+        let jumped = o.fills.first().is_some_and(|f| {
+            s.vol_before_fill.is_zero()
+                && s.shown_at_placement.is_some_and(|x| x > Decimal::ZERO)
+                && s.lo_fill.is_none_or(|l| l > f.0)
+        });
         out[s.idx].0 = Prediction {
             window: Outcome {
                 filled_sz: s.win_sz.to_f64().unwrap_or(0.0),
@@ -397,6 +392,7 @@ pub fn simulate_with(
             first_fill_extended: s.ext_first,
             lo_fill: s.lo_fill,
             hi_fill: s.hi_fill,
+            jumped,
         };
     };
     let mut pre_sampled: Option<TimeMs> = None;
@@ -423,11 +419,11 @@ pub fn simulate_with(
                 blk_lo: Decimal::ZERO,
                 blk_hi: None,
                 blk_vat: Decimal::ZERO,
-                dbg_shown: None,
-                dbg_vol: Decimal::ZERO,
+                shown_at_placement: None,
+                vol_before_fill: Decimal::ZERO,
             });
             if let Some(s) = active.last_mut() {
-                s.dbg_shown = s.q.ahead;
+                s.shown_at_placement = s.q.ahead;
             }
             next += 1;
         }
@@ -482,7 +478,7 @@ pub fn simulate_with(
                     }
                     let through = o.px != *px;
                     if o.fills.first().is_some_and(|f| *time_ms < f.0) {
-                        s.dbg_vol += *sz;
+                        s.vol_before_fill += *sz;
                     }
                     track_bounds(s, *time_ms, *sz, through, o.end);
                     let remaining = o.orig_sz - s.filled;
@@ -628,6 +624,27 @@ fn track_bounds(s: &mut Sim, time: TimeMs, v: Decimal, through: bool, end: TimeM
     }
     if s.hi_fill.is_none() && (through || s.blk_hi.is_some_and(|h| s.blk_vat > h)) {
         s.hi_fill = Some(time);
+    }
+}
+
+/// Per wallet: filled orders and how many of them jumped the queue ([`Prediction::jumped`]).
+/// Bounds and volume do not depend on the swept settings, so any grid point gives the same count.
+fn print_jumps(orders: &[RealOrder], res: &[SimResult]) {
+    let mut by: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for (o, r) in orders.iter().zip(res) {
+        if let Some(m) = &o.maker {
+            let e = by.entry(m.as_str()).or_default();
+            e.0 += 1;
+            e.1 += usize::from(r.0.jumped);
+        }
+    }
+    println!("\n| maker | filled orders | queue jumps | share |\n|---|---|---|---|");
+    for (m, (n, j)) in by {
+        let short = m.get(..10).unwrap_or(m);
+        println!(
+            "| {short} | {n} | {j} | {:.0}% |",
+            100.0 * j as f64 / n.max(1) as f64
+        );
     }
 }
 
@@ -794,6 +811,7 @@ pub fn run(files: &[PathBuf], late_ms: u64, json_out: Option<&Path>) -> anyhow::
             fmt_opt(metrics::percentile(&real_ttf, 0.9)),
             real_ttf.len()
         );
+        print_jumps(&orders, &results[0]);
         // The best point is chosen on all orders; the subsets are reported at the same lines.
         let best = metrics::best(&scores[0]).unwrap_or(0);
         let (bc, bh) = (best / k, best % k);
@@ -900,6 +918,7 @@ mod tests {
             t0,
             end,
             fills,
+            maker: None,
         }
     }
 
