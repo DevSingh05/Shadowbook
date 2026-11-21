@@ -36,6 +36,26 @@ impl RestClient {
         self.post(body).await
     }
 
+    /// Sends an info request body as it is and returns the upstream HTTP status and the response
+    /// bytes untouched (nothing is parsed or re-serialized). Non-success statuses are returned,
+    /// not turned into errors, so a proxy can pass them on; only transport failures are errors.
+    pub async fn info_bytes(&self, body: Vec<u8>) -> Result<(u16, Vec<u8>), FeedError> {
+        let resp = self
+            .http
+            .post(&self.info_url)
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .map_err(|e| FeedError::Http(e.without_url().to_string()))?;
+        let status = resp.status().as_u16();
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| FeedError::Http(e.without_url().to_string()))?;
+        Ok((status, bytes.to_vec()))
+    }
+
     /// Sends a typed info request and parses the response as `T`.
     pub async fn info<T: DeserializeOwned>(&self, request: &InfoRequest) -> Result<T, FeedError> {
         self.post(request).await

@@ -567,6 +567,9 @@ impl Actor {
             }
             Signal::BookSnapshot { coin } => {
                 self.backoff = self.cfg.backoff_min; // the connection is delivering data
+                // Stats are otherwise published once per tick; a caller woken by this snapshot
+                // must not read `connected: false` from before the connection came up.
+                self.publish_stats();
                 if let Some(e) = self.coins.get_mut(&coin) {
                     e.confirmed = true;
                     e.ever_confirmed = true;

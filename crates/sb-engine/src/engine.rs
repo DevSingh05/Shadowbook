@@ -1267,6 +1267,44 @@ impl Engine {
         self.markets.get(coin)
     }
 
+    /// Replace the configuration, keeping all state. Used by the server after loading a snapshot
+    /// so that the operator's current settings win over the ones stored with the state. The
+    /// order-id counter is not touched.
+    pub fn set_config(&mut self, config: EngineConfig) {
+        self.config = config;
+    }
+
+    /// Addresses of every paper account, in address order.
+    pub fn account_addresses(&self) -> Vec<&str> {
+        self.accounts.keys().map(String::as_str).collect()
+    }
+
+    /// Admin: put an account back to a fresh state with `balance` (or the configured starting
+    /// balance). Its open orders are canceled first (one [`Effect::OrderUpdate`] each), then
+    /// positions, fills, funding, order history and counters are dropped. Registered agents are
+    /// kept. Creates the account when it does not exist.
+    pub fn reset_account(&mut self, address: &str, balance: Option<Usd>) -> Vec<Effect> {
+        let mut fx = Vec::new();
+        let open: Vec<Oid> = self
+            .accounts
+            .get(address)
+            .map(|a| a.open_orders.iter().copied().collect())
+            .unwrap_or_default();
+        for oid in open {
+            self.finish(oid, OrderStatus::Canceled, &mut fx);
+        }
+        self.orders.retain(|_, o| o.account != address);
+        self.pending.retain(|(_, s)| s.account != address);
+        self.accounts.insert(
+            address.to_string(),
+            Account {
+                cash: balance.unwrap_or(self.config.starting_balance),
+                ..Account::default()
+            },
+        );
+        fx
+    }
+
     /// True when `address` has a paper account.
     pub fn has_account(&self, address: &str) -> bool {
         self.accounts.contains_key(address)

@@ -1,0 +1,137 @@
+//! Server configuration. Every field has a default, so an empty TOML file is a valid config.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+
+/// Which chain an L1 signature is assumed to be for when neither candidate signer is known.
+///
+/// The official Python, Rust and Go SDKs sign as testnet (`"b"`) whenever their base URL is not
+/// the mainnet URL; ccxt and nktkas keep signing as mainnet (`"a"`). See
+/// `docs/spec/client-compat.md` blocker B1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DefaultSource {
+    /// `source: "a"`.
+    Mainnet,
+    /// `source: "b"`.
+    Testnet,
+}
+
+/// How a replay is paced.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReplayPace {
+    /// As recorded (times `speed`).
+    Recorded,
+    /// As fast as the engine consumes it.
+    Fast,
+}
+
+/// Run against a recording instead of mainnet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReplayConfig {
+    /// A recording in the `fixtures/ws/*.all.jsonl` format.
+    pub recording: PathBuf,
+    /// Pacing.
+    #[serde(default = "default_pace")]
+    pub pace: ReplayPace,
+    /// Playback rate for [`ReplayPace::Recorded`] (2.0 = twice as fast).
+    #[serde(default = "one_f64")]
+    pub speed: f64,
+    /// Directory of captured `/info` responses (`<name>.request.json` / `<name>.response.json`)
+    /// that stand in for upstream. Defaults to the `info` directory next to the recording's
+    /// directory (`fixtures/ws/x.jsonl` -> `fixtures/info`).
+    #[serde(default)]
+    pub info_fixtures: Option<PathBuf>,
+}
+
+fn default_pace() -> ReplayPace {
+    ReplayPace::Recorded
+}
+
+fn one_f64() -> f64 {
+    1.0
+}
+
+/// Everything `shadowbook serve` can be told.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ServerConfig {
+    /// Address to listen on. Localhost by default: the admin API has no authentication.
+    pub listen: SocketAddr,
+    /// Upstream HTTP base URL (`/info` is appended).
+    pub upstream_http: String,
+    /// Upstream websocket URL, including `/ws`.
+    pub upstream_ws: String,
+    /// USDC balance of a newly created paper account.
+    pub starting_balance: Decimal,
+    /// Create and fund a paper account the first time an unknown address signs an action.
+    pub auto_create: bool,
+    /// Modelled order latency: a command lands at the feed's latest exchange time plus this many
+    /// milliseconds, and the HTTP reply is sent once the feed has moved past that time. 200 ms is
+    /// roughly what a request to mainnet costs between arriving at an API server and being
+    /// included in a block; the reply additionally waits for the public feed (about 0.3 s behind
+    /// the chain plus the feed's 150 ms reorder hold).
+    pub latency_ms: u64,
+    /// Share of unexplained level shrinkage assumed to be ahead of a resting paper order.
+    pub cancel_share: Decimal,
+    /// Reject orders whose builder was not approved with `approveBuilderFee` (mainnet behaviour).
+    /// Off by default because nofx, ccxt and Hummingbot attach a builder unasked.
+    pub strict_builder: bool,
+    /// The chain assumed for an L1 signature when neither candidate signer is known.
+    pub default_source: DefaultSource,
+    /// Where engine snapshots are kept. `None` disables persistence.
+    pub data_dir: Option<PathBuf>,
+    /// Seconds between periodic snapshots.
+    pub snapshot_interval_secs: u64,
+    /// Replay a recording instead of connecting to mainnet.
+    pub replay: Option<ReplayConfig>,
+    /// A coin with no upstream frame for this long is stale: orders in it are refused.
+    pub stale_after_ms: u64,
+    /// Most coins subscribed upstream at once (each costs five of the 1000 websocket
+    /// subscriptions mainnet allows per IP). Past it, orders in further coins are refused and
+    /// their `l2Book` requests are proxied instead of served from the feed.
+    pub max_coins: usize,
+    /// How long a request waits for a coin's first book or for the engine's answer.
+    pub request_timeout_ms: u64,
+    /// Close a websocket this long after the last pong or streamed frame (mainnet: 60 s).
+    pub ws_idle_timeout_ms: u64,
+    /// Interval of `allMids` websocket pushes (mainnet: about 12 s).
+    pub ws_all_mids_interval_ms: u64,
+    /// Interval of the periodic user-state pushes (`clearinghouseState`, `openOrders`,
+    /// `webData3`, `spotState`; mainnet: about 5 s).
+    pub ws_user_state_interval_ms: u64,
+    /// Drop the connection without a frame on a bad market subscription, as mainnet does. Off by
+    /// default: Shadowbook sends an `error` frame instead, which is easier to debug.
+    pub ws_drop_on_bad_subscription: bool,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            listen: SocketAddr::from(([127, 0, 0, 1], 3001)),
+            upstream_http: sb_feed::config::MAINNET_HTTP_URL.to_string(),
+            upstream_ws: sb_feed::config::MAINNET_WS_URL.to_string(),
+            starting_balance: Decimal::from(10_000),
+            auto_create: true,
+            latency_ms: 200,
+            cancel_share: Decimal::new(5, 1),
+            strict_builder: false,
+            default_source: DefaultSource::Testnet,
+            data_dir: None,
+            snapshot_interval_secs: 60,
+            replay: None,
+            stale_after_ms: 10_000,
+            max_coins: 50,
+            request_timeout_ms: 15_000,
+            ws_idle_timeout_ms: 60_000,
+            ws_all_mids_interval_ms: 12_000,
+            ws_user_state_interval_ms: 5_000,
+            ws_drop_on_bad_subscription: false,
+        }
+    }
+}

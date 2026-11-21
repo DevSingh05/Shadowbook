@@ -22,7 +22,7 @@ A paper exchange that answers like Hyperliquid, so your bot can lose imaginary m
 ---
 
 > [!WARNING]
-> **Nothing here is usable yet.** The project started in November 2026. Follow the [status board](../../issues/27) for progress.
+> **Early and unfinished.** The official Python SDK can run a full paper session against it today. No liquidations, stop orders or isolated margin yet, the queue model is uncalibrated, and only one client has been tested. Follow the [status board](../../issues/27) for progress.
 
 ## The pitch
 
@@ -31,7 +31,9 @@ A paper exchange that answers like Hyperliquid, so your bot can lose imaginary m
 + BASE_URL = "http://localhost:3001"
 ```
 
-That is the whole migration. Your bot keeps its code, its SDK and its signing key. It sees the live mainnet order book, trades and funding rates. Its orders never leave your machine.
+For the official Python SDK that is the whole migration. Your bot keeps its code, its SDK and its signing key. It sees the live mainnet order book, trades and funding rates. Its orders never leave your machine.
+
+Other clients need a little more: ccxt and the TypeScript SDK have a second URL for the websocket, and Hummingbot and nofx hardcode Hyperliquid's address and need a small patch. Details are in [docs/spec/client-compat.md](docs/spec/client-compat.md).
 
 ## Why this exists
 
@@ -66,6 +68,17 @@ There are three ways to test a Hyperliquid bot today, and each one is bad in its
 - **Funding** is charged every hour at the real rate.
 - **Liquidations** follow Hyperliquid's margin rules against the real mark price.
 - **Latency is modelled, not minimised.** Orders are held for a realistic delay, because a simulator that is faster than mainnet lies just as much as a slow one.
+
+## Run it
+
+```sh
+cargo run -p shadowbook -- serve                 # live mainnet data on http://127.0.0.1:3001
+cargo run -p shadowbook -- serve --replay fixtures/ws/BTC.all.jsonl --replay-pace fast   # offline
+```
+
+`127.0.0.1:3001` is the local URL the official SDKs already know (`constants.LOCAL_API_URL` in Python, `BaseUrl::Localhost` in Rust). An address that signs for the first time gets a paper account with 10000 USDC. `shadowbook serve --help` lists every setting, the TOML config keys and the admin API under `/shadowbook/` (health, accounts, agents, event stream), which has no authentication and is why the server binds to localhost.
+
+`tools/e2e_python_sdk.py --base-url http://127.0.0.1:3001` drives a full session with the unmodified official Python SDK (leverage, market open, resting order, modify, cancel, fills, websocket, close) against a throwaway key.
 
 ## Flight Recorder
 

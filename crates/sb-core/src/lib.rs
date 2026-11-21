@@ -91,14 +91,27 @@ pub struct AssetMeta {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MarketEvent {
     /// Market metadata loaded or refreshed.
-    Meta { time_ms: TimeMs, assets: Vec<AssetMeta> },
+    Meta {
+        time_ms: TimeMs,
+        assets: Vec<AssetMeta>,
+    },
 
     /// The full visible book (up to 20 levels a side), best price first on each side. The feed
     /// applies upstream diffs itself and always emits a complete snapshot.
-    Book { coin: Coin, time_ms: TimeMs, bids: Vec<Level>, asks: Vec<Level> },
+    Book {
+        coin: Coin,
+        time_ms: TimeMs,
+        bids: Vec<Level>,
+        asks: Vec<Level>,
+    },
 
     /// Best bid and ask, per block. Finer-grained than [`MarketEvent::Book`] at the touch.
-    Bbo { coin: Coin, time_ms: TimeMs, bid: Option<Level>, ask: Option<Level> },
+    Bbo {
+        coin: Coin,
+        time_ms: TimeMs,
+        bid: Option<Level>,
+        ask: Option<Level>,
+    },
 
     /// One real execution: a resting order at `px` was hit for `sz`.
     Trade {
@@ -127,11 +140,20 @@ pub enum MarketEvent {
 
     /// An hourly funding settlement as it happened on mainnet. Positions pay
     /// `szi * oracle_px * rate` (longs pay when `rate` is positive).
-    FundingSettlement { coin: Coin, time_ms: TimeMs, rate: Decimal, oracle_px: Px },
+    FundingSettlement {
+        coin: Coin,
+        time_ms: TimeMs,
+        rate: Decimal,
+        oracle_px: Px,
+    },
 
     /// The feed lost continuity for `coin` (or for everything when `None`) and has resynchronised.
     /// Fills derived across the gap are less certain.
-    Gap { coin: Option<Coin>, time_ms: TimeMs, reason: String },
+    Gap {
+        coin: Option<Coin>,
+        time_ms: TimeMs,
+        reason: String,
+    },
 
     /// Time passed with no market data. Lets the engine run timers (latency, cooldowns, expiries).
     Clock { time_ms: TimeMs },

@@ -1,14 +1,377 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
+//! `sb-server`: Shadowbook's HTTP and websocket server.
+//!
+//! It answers like Hyperliquid's public API (`POST /info`, `POST /exchange`, `GET /ws`) but
+//! trades paper money: market data comes from the live mainnet feed (`sb-feed`), accounts,
+//! orders and fills live in the deterministic simulator (`sb-engine`), and nothing is ever sent
+//! to Hyperliquid on a user's behalf.
+//!
+//! # Pieces
+//!
+//! - [`runtime`]: the one task that owns the engine, with the latency model.
+//! - [`market`]: market data, live or replayed, and the raw passthrough of market-data requests.
+//! - [`info`], [`exchange`], [`ws`]: the three Hyperliquid surfaces.
+//! - [`admin`]: Shadowbook's own API under `/shadowbook/`.
+//! - [`Server`]: starts all of it, snapshots engine state, shuts down cleanly.
+//!
+//! # Not implemented
+//!
+//! IP rate limiting (mainnet's `429`) is not implemented.
+
+#![warn(missing_docs)]
+
+pub mod admin;
+pub mod config;
+pub mod exchange;
+pub mod format;
+pub mod http;
+pub mod info;
+pub mod market;
+pub mod runtime;
+pub mod state;
+pub mod ws;
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use sb_core::MarketEvent;
+use sb_engine::{Engine, EngineConfig};
+use sb_feed::{CoreConfig, Feed, FeedConfig, Pace};
+use serde::{Deserialize, Serialize};
+use tokio::sync::{mpsc, watch};
+
+pub use config::{DefaultSource, ReplayConfig, ReplayPace, ServerConfig};
+use market::{Fixtures, Market};
+use runtime::Runtime;
+use state::{AppState, Registry, Shared};
+
+/// Why the server could not start or save its state.
+#[derive(Debug, thiserror::Error)]
+pub enum ServerError {
+    /// A file or socket operation failed.
+    #[error("{context}: {source}")]
+    Io {
+        /// What was being done.
+        context: String,
+        /// The underlying error.
+        source: std::io::Error,
+    },
+    /// The feed could not be started.
+    #[error("feed: {0}")]
+    Feed(#[from] sb_feed::FeedError),
+    /// A snapshot or fixture did not parse.
+    #[error("{context}: {source}")]
+    Json {
+        /// What was being read.
+        context: String,
+        /// The underlying error.
+        source: serde_json::Error,
+    },
+    /// The engine task is gone.
+    #[error("runtime: {0}")]
+    Runtime(#[from] runtime::RuntimeError),
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+fn io(context: impl Into<String>) -> impl FnOnce(std::io::Error) -> ServerError {
+    let context = context.into();
+    move |source| ServerError::Io { context, source }
+}
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
+/// The on-disk snapshot: the whole engine plus the server's registry.
+#[derive(Serialize, Deserialize)]
+struct Snapshot {
+    version: u32,
+    engine: Engine,
+    registry: Registry,
+}
+
+const SNAPSHOT_VERSION: u32 = 1;
+const SNAPSHOT_FILE: &str = "snapshot.json";
+
+fn engine_config(cfg: &ServerConfig, base: EngineConfig) -> EngineConfig {
+    EngineConfig {
+        starting_balance: cfg.starting_balance,
+        auto_create_accounts: cfg.auto_create,
+        cancel_share: cfg.cancel_share,
+        ..base
     }
+}
+
+fn load_snapshot(dir: &Path) -> Result<Option<Snapshot>, ServerError> {
+    let path = dir.join(SNAPSHOT_FILE);
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io(format!("reading {}", path.display()))(e)),
+    };
+    let snapshot: Snapshot =
+        serde_json::from_slice(&bytes).map_err(|source| ServerError::Json {
+            context: format!("parsing {}", path.display()),
+            source,
+        })?;
+    Ok(Some(snapshot))
+}
+
+/// A running server.
+pub struct Server {
+    addr: SocketAddr,
+    state: Shared,
+    stop: watch::Sender<bool>,
+    http: tokio::task::JoinHandle<()>,
+    snapshots: Option<tokio::task::JoinHandle<()>>,
+    data_dir: Option<PathBuf>,
+}
+
+impl Server {
+    /// Starts the feed (or the replay), the engine task and the HTTP listener.
+    pub async fn start(cfg: ServerConfig) -> Result<Self, ServerError> {
+        // State from the last run, with the current settings applied on top.
+        let snapshot = match &cfg.data_dir {
+            Some(dir) => {
+                std::fs::create_dir_all(dir).map_err(io(format!("creating {}", dir.display())))?;
+                load_snapshot(dir)?
+            }
+            None => None,
+        };
+        let (engine, registry) = match snapshot {
+            Some(s) => {
+                let mut engine = s.engine;
+                let base = engine.config().clone();
+                engine.set_config(engine_config(&cfg, base));
+                tracing::info!(
+                    accounts = engine.account_addresses().len(),
+                    "loaded snapshot"
+                );
+                (engine, s.registry)
+            }
+            None => (
+                Engine::new(engine_config(&cfg, EngineConfig::default())),
+                Registry::default(),
+            ),
+        };
+
+        let timeout = Duration::from_millis(cfg.request_timeout_ms);
+        let (events, market) = match &cfg.replay {
+            Some(replay) => start_replay(replay, timeout)?,
+            None => {
+                let feed_cfg = FeedConfig {
+                    http_url: cfg.upstream_http.clone(),
+                    ws_url: cfg.upstream_ws.clone(),
+                    user_agent: "shadowbook".to_string(),
+                    ..FeedConfig::default()
+                };
+                let (handle, events) = Feed::spawn(feed_cfg)?;
+                let market = Market::live(
+                    handle,
+                    Duration::from_millis(cfg.stale_after_ms),
+                    timeout,
+                    cfg.max_coins,
+                );
+                (events, market)
+            }
+        };
+
+        let rt = Runtime::spawn(engine, events, cfg.latency_ms);
+        let state: Shared = Arc::new(AppState {
+            rt,
+            market,
+            registry: Mutex::new(registry),
+            started: Instant::now(),
+            cfg: cfg.clone(),
+        });
+
+        // Orders name assets by index, so nothing useful can be answered before meta is there.
+        let deadline = Instant::now() + timeout;
+        while state.market.cache().assets().is_empty() {
+            if Instant::now() >= deadline {
+                tracing::warn!("market metadata not loaded yet; orders are refused until it is");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        let listener = tokio::net::TcpListener::bind(cfg.listen)
+            .await
+            .map_err(io(format!("binding {}", cfg.listen)))?;
+        let addr = listener
+            .local_addr()
+            .map_err(io("reading the bound address"))?;
+        let (stop, stopped) = watch::channel(false);
+        let app = http::router(state.clone());
+        let mut http_stop = stopped.clone();
+        let http = tokio::spawn(async move {
+            let shutdown = async move {
+                let _ = http_stop.wait_for(|s| *s).await;
+            };
+            if let Err(e) = axum::serve(listener, app)
+                .with_graceful_shutdown(shutdown)
+                .await
+            {
+                tracing::error!(error = %e, "http server stopped");
+            }
+        });
+
+        let snapshots = cfg.data_dir.clone().map(|dir| {
+            let state = state.clone();
+            let mut stopped = stopped.clone();
+            let every = Duration::from_secs(cfg.snapshot_interval_secs.max(1));
+            tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        _ = tokio::time::sleep(every) => {
+                            if let Err(e) = save_snapshot(&state, &dir).await {
+                                tracing::warn!(error = %e, "periodic snapshot failed");
+                            }
+                        }
+                        _ = stopped.changed() => break,
+                    }
+                }
+            })
+        });
+
+        tracing::info!(%addr, replay = state.market.is_replay(), "shadowbook listening");
+        Ok(Self {
+            addr,
+            state,
+            stop,
+            http,
+            snapshots,
+            data_dir: cfg.data_dir,
+        })
+    }
+
+    /// The address the server is listening on (useful with port 0).
+    pub fn local_addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// The shared state, for embedding and tests.
+    pub fn state(&self) -> &Shared {
+        &self.state
+    }
+
+    /// Writes a snapshot now, when a data directory is configured.
+    pub async fn snapshot(&self) -> Result<(), ServerError> {
+        match &self.data_dir {
+            Some(dir) => save_snapshot(&self.state, dir).await,
+            None => Ok(()),
+        }
+    }
+
+    /// Stops accepting requests, writes a final snapshot and stops the feed. Open websocket
+    /// connections are not waited for.
+    pub async fn shutdown(self) -> Result<(), ServerError> {
+        let _ = self.stop.send(true);
+        if let Some(task) = self.snapshots {
+            let _ = task.await;
+        }
+        let saved = match &self.data_dir {
+            Some(dir) => save_snapshot(&self.state, dir).await,
+            None => Ok(()),
+        };
+        self.state.market.shutdown().await;
+        // Idle keep-alive and websocket connections would hold a graceful shutdown open.
+        if tokio::time::timeout(Duration::from_secs(2), self.http)
+            .await
+            .is_err()
+        {
+            tracing::debug!("open connections did not close in time");
+        }
+        saved
+    }
+}
+
+async fn save_snapshot(state: &Shared, dir: &Path) -> Result<(), ServerError> {
+    let engine = state.rt.view(Engine::clone).await?;
+    let snapshot = Snapshot {
+        version: SNAPSHOT_VERSION,
+        engine,
+        registry: state.registry().clone(),
+    };
+    let bytes = serde_json::to_vec(&snapshot).map_err(|source| ServerError::Json {
+        context: "serializing the snapshot".to_string(),
+        source,
+    })?;
+    let path = dir.join(SNAPSHOT_FILE);
+    let tmp = dir.join(format!("{SNAPSHOT_FILE}.tmp"));
+    tokio::fs::write(&tmp, bytes)
+        .await
+        .map_err(io(format!("writing {}", tmp.display())))?;
+    tokio::fs::rename(&tmp, &path)
+        .await
+        .map_err(io(format!("replacing {}", path.display())))?;
+    tracing::debug!(path = %path.display(), "snapshot written");
+    Ok(())
+}
+
+/// Starts a replay: the recording drives the engine and the cache, captured `/info` responses
+/// stand in for upstream, and market metadata comes from those captures (a recording holds
+/// websocket frames only).
+fn start_replay(
+    replay: &ReplayConfig,
+    timeout: Duration,
+) -> Result<(mpsc::Receiver<MarketEvent>, Market), ServerError> {
+    let dir = replay
+        .info_fixtures
+        .clone()
+        .unwrap_or_else(|| market::default_fixtures_dir(&replay.recording));
+    let fixtures =
+        Fixtures::load(&dir).map_err(io(format!("reading info fixtures in {}", dir.display())))?;
+    let parse = |name: &str| -> Result<Option<serde_json::Value>, ServerError> {
+        fixtures
+            .named(name)
+            .map(|b| {
+                serde_json::from_slice(&b).map_err(|source| ServerError::Json {
+                    context: format!("parsing fixture {name}"),
+                    source,
+                })
+            })
+            .transpose()
+    };
+    // `allPerpMetas` lists every dex; the `meta` capture is the fuller view of the first one
+    // and is what clients read asset indexes from, so it wins for dex 0.
+    let mut metas: Vec<sb_types::info::Meta> = match parse("allPerpMetas")? {
+        Some(v) => serde_json::from_value(v).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    if let Some(v) = parse("meta")?
+        && let Ok(first) = serde_json::from_value::<sb_types::info::Meta>(v)
+    {
+        if metas.is_empty() {
+            metas.push(first);
+        } else {
+            metas[0] = first;
+        }
+    }
+    if metas.is_empty() {
+        tracing::warn!(dir = %dir.display(), "no meta fixture found; no asset will be tradable");
+    }
+    let assets = sb_feed::meta::assets_from_all_metas(&metas);
+
+    let pace = match replay.pace {
+        ReplayPace::Fast => Pace::AsFast,
+        ReplayPace::Recorded => Pace::Recorded {
+            speed: replay.speed,
+        },
+    };
+    let (mut recorded, cache) =
+        sb_feed::spawn_replay(&replay.recording, CoreConfig::default(), pace)?;
+    cache.set_meta(metas, assets.clone());
+    let (tx, rx) = mpsc::channel(1024);
+    tokio::spawn(async move {
+        if tx
+            .send(MarketEvent::Meta { time_ms: 0, assets })
+            .await
+            .is_err()
+        {
+            return;
+        }
+        while let Some(event) = recorded.recv().await {
+            if tx.send(event).await.is_err() {
+                return;
+            }
+        }
+    });
+    Ok((rx, Market::replay(cache, fixtures, timeout)))
 }

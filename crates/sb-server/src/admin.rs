@@ -1,0 +1,305 @@
+//! The admin API under `/shadowbook/`. It is not part of Hyperliquid's API and has no
+//! authentication, which is why the server binds to localhost by default.
+//!
+//! | Method and path | Purpose |
+//! |---|---|
+//! | `GET /shadowbook/health` | Liveness, feed status, engine time |
+//! | `GET /shadowbook/config` | The configuration in effect |
+//! | `GET /shadowbook/accounts` | Every paper account with its value and counts |
+//! | `POST /shadowbook/accounts` `{address, balance?}` | Create an account |
+//! | `POST /shadowbook/accounts/{address}/fund` `{amount}` | Add USDC |
+//! | `POST /shadowbook/accounts/{address}/reset` `{balance?}` | Back to a fresh account |
+//! | `POST /shadowbook/agents` `{master, agent, name?, validUntil?}` | Register an agent wallet |
+//! | `GET /shadowbook/events` | Engine effects as newline-delimited JSON, live |
+
+use axum::body::Body;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::http::header::CONTENT_TYPE;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use rust_decimal::Decimal;
+use sb_engine::{Command, CommandOutcome};
+use sb_types::HexAddress;
+use serde_json::{Value, json};
+use tokio::sync::broadcast::error::RecvError;
+
+use crate::format;
+use crate::state::{AGENT_DEFAULT_LIFETIME_MS, AgentInfo, Shared};
+
+/// The admin routes, to be nested under `/shadowbook`.
+pub fn router() -> Router<Shared> {
+    Router::new()
+        .route("/health", get(health))
+        .route("/config", get(config))
+        .route("/accounts", get(accounts).post(create_account))
+        .route("/accounts/{address}/fund", post(fund))
+        .route("/accounts/{address}/reset", post(reset))
+        .route("/agents", post(register_agent))
+        .route("/events", get(events))
+}
+
+fn bad(message: impl Into<String>) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({"error": message.into()})),
+    )
+        .into_response()
+}
+
+fn unavailable(e: impl std::fmt::Display) -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"error": e.to_string()})),
+    )
+        .into_response()
+}
+
+/// An error answer, boxed to keep `Result`s small.
+type Rejection = Box<Response>;
+
+fn address(text: &str) -> Result<String, Rejection> {
+    HexAddress::parse(text)
+        .map(|a| a.as_str().to_string())
+        .map_err(|_| Box::new(bad(format!("invalid address {text:?}"))))
+}
+
+/// A decimal given as a JSON string or number.
+fn decimal(v: &Value) -> Option<Decimal> {
+    match v {
+        Value::String(s) => s.parse().ok(),
+        Value::Number(n) => n.to_string().parse().ok(),
+        _ => None,
+    }
+}
+
+async fn health(State(state): State<Shared>) -> Response {
+    let engine = state
+        .rt
+        .view(|e| {
+            json!({
+                "timeMs": e.now(),
+                "accounts": e.account_addresses().len(),
+                "pendingCommands": e.pending_commands(),
+            })
+        })
+        .await;
+    match engine {
+        Ok(engine) => Json(json!({
+            "status": "ok",
+            "version": env!("CARGO_PKG_VERSION"),
+            "uptimeSecs": state.started.elapsed().as_secs(),
+            "feed": state.market.status(),
+            "feedEnded": state.rt.feed_ended(),
+            "engine": engine,
+        }))
+        .into_response(),
+        Err(e) => unavailable(e),
+    }
+}
+
+async fn config(State(state): State<Shared>) -> Response {
+    Json(&state.cfg).into_response()
+}
+
+async fn account_row(state: &Shared, addr: String) -> Result<Value, Rejection> {
+    let agents: Vec<String> = state
+        .registry()
+        .agents
+        .iter()
+        .filter(|(_, a)| a.master == addr)
+        .map(|(k, _)| k.clone())
+        .collect();
+    state
+        .rt
+        .view(move |e| {
+            let cs = e.clearinghouse_state(&addr);
+            json!({
+                "address": addr,
+                "exists": e.has_account(&addr),
+                "accountValue": format::usd(cs.margin_summary.account_value),
+                "withdrawable": format::usd(cs.withdrawable),
+                "positions": cs.asset_positions.len(),
+                "openOrders": e.open_orders(&addr).len(),
+                "fills": e.account(&addr).map_or(0, |a| a.fills.len()),
+                "agents": agents,
+            })
+        })
+        .await
+        .map_err(|e| Box::new(unavailable(e)))
+}
+
+async fn accounts(State(state): State<Shared>) -> Response {
+    let addrs: Vec<String> = match state
+        .rt
+        .view(|e| {
+            e.account_addresses()
+                .iter()
+                .map(|a| a.to_string())
+                .collect()
+        })
+        .await
+    {
+        Ok(a) => a,
+        Err(e) => return unavailable(e),
+    };
+    let mut rows = Vec::new();
+    for addr in addrs {
+        match account_row(&state, addr).await {
+            Ok(row) => rows.push(row),
+            Err(r) => return *r,
+        }
+    }
+    Json(rows).into_response()
+}
+
+async fn run(state: &Shared, addr: &str, command: Command) -> Result<(), Rejection> {
+    match state.rt.execute(addr, command).await {
+        Ok(CommandOutcome::Error(m)) => Err(Box::new(bad(m))),
+        Ok(_) => Ok(()),
+        Err(e) => Err(Box::new(unavailable(e))),
+    }
+}
+
+async fn create_account(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
+    let addr = match body.get("address").and_then(Value::as_str).map(address) {
+        Some(Ok(a)) => a,
+        Some(Err(r)) => return *r,
+        None => return bad("missing \"address\""),
+    };
+    let balance = match body.get("balance") {
+        None | Some(Value::Null) => None,
+        Some(v) => match decimal(v) {
+            Some(d) => Some(d),
+            None => return bad("\"balance\" must be a decimal"),
+        },
+    };
+    if let Err(r) = run(&state, &addr, Command::CreateAccount { balance }).await {
+        return *r;
+    }
+    match account_row(&state, addr).await {
+        Ok(row) => Json(row).into_response(),
+        Err(r) => *r,
+    }
+}
+
+async fn fund(
+    State(state): State<Shared>,
+    Path(addr): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let addr = match address(&addr) {
+        Ok(a) => a,
+        Err(r) => return *r,
+    };
+    let Some(amount) = body.get("amount").and_then(decimal) else {
+        return bad("\"amount\" must be a decimal");
+    };
+    if let Err(r) = run(&state, &addr, Command::Fund { amount }).await {
+        return *r;
+    }
+    match account_row(&state, addr).await {
+        Ok(row) => Json(row).into_response(),
+        Err(r) => *r,
+    }
+}
+
+async fn reset(
+    State(state): State<Shared>,
+    Path(addr): Path<String>,
+    body: Option<Json<Value>>,
+) -> Response {
+    let addr = match address(&addr) {
+        Ok(a) => a,
+        Err(r) => return *r,
+    };
+    let balance = match body.as_ref().and_then(|b| b.get("balance")) {
+        None | Some(Value::Null) => None,
+        Some(v) => match decimal(v) {
+            Some(d) if !d.is_sign_negative() => Some(d),
+            _ => return bad("\"balance\" must be a non-negative decimal"),
+        },
+    };
+    let a = addr.clone();
+    if let Err(e) = state
+        .rt
+        .mutate(move |e| ((), e.reset_account(&a, balance)))
+        .await
+    {
+        return unavailable(e);
+    }
+    match account_row(&state, addr).await {
+        Ok(row) => Json(row).into_response(),
+        Err(r) => *r,
+    }
+}
+
+async fn register_agent(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
+    let field = |name: &str| match body.get(name).and_then(Value::as_str).map(address) {
+        Some(Ok(a)) => Ok(a),
+        Some(Err(r)) => Err(r),
+        None => Err(Box::new(bad(format!("missing \"{name}\"")))),
+    };
+    let (master, agent) = match (field("master"), field("agent")) {
+        (Ok(m), Ok(a)) => (m, a),
+        (Err(r), _) | (_, Err(r)) => return *r,
+    };
+    if master == agent {
+        return bad("an account cannot be its own agent");
+    }
+    // The master must exist for the agent to resolve to it.
+    if let Err(r) = run(&state, &master, Command::CreateAccount { balance: None }).await {
+        return *r;
+    }
+    let command = Command::RegisterAgent {
+        agent: agent.clone(),
+    };
+    if let Err(r) = run(&state, &master, command).await {
+        return *r;
+    }
+    let info = AgentInfo {
+        master: master.clone(),
+        name: body
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        valid_until: body
+            .get("validUntil")
+            .and_then(Value::as_u64)
+            .unwrap_or_else(|| state.wall_ms() + AGENT_DEFAULT_LIFETIME_MS),
+    };
+    state.registry().agents.insert(agent.clone(), info.clone());
+    Json(json!({
+        "master": master,
+        "agent": agent,
+        "name": info.name,
+        "validUntil": info.valid_until,
+    }))
+    .into_response()
+}
+
+/// Engine effects as they happen, one JSON object per line:
+/// `{"timeMs": <exchange time>, "effect": <effect>}`.
+async fn events(State(state): State<Shared>) -> Response {
+    let rx = state.rt.effects();
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        let chunk = match rx.recv().await {
+            Ok(batch) => batch
+                .effects
+                .iter()
+                .map(|effect| json!({"timeMs": batch.time_ms, "effect": effect}).to_string() + "\n")
+                .collect::<String>(),
+            Err(RecvError::Lagged(n)) => json!({"lagged": n}).to_string() + "\n",
+            Err(RecvError::Closed) => return None,
+        };
+        Some((Ok::<_, std::convert::Infallible>(chunk), rx))
+    });
+    let mut r = Response::new(Body::from_stream(stream));
+    r.headers_mut().insert(
+        CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/x-ndjson"),
+    );
+    r
+}

@@ -1,0 +1,647 @@
+//! `POST /info`.
+//!
+//! Market-data types are answered from the feed cache where that is possible and otherwise
+//! proxied upstream with the response bytes passed on unchanged. Account types are answered
+//! from the engine's paper state. No request is ever proxied with the caller's address.
+
+use std::time::Duration;
+
+use bytes::Bytes;
+use rust_decimal::Decimal;
+use sb_engine::{Engine, OrderRef};
+use sb_types::common::OidOrCloid;
+use sb_types::info as winfo;
+use sb_types::{InfoRequest, Num};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::format;
+use crate::market::Upstream;
+use crate::state::AppState;
+
+/// Row caps of the paged account types (`info.md` 5.6 - 5.9).
+const MAX_ROWS: usize = 2000;
+const MAX_FUNDING_ROWS: usize = 500;
+/// The address used when a template of a mixed response is fetched upstream. Never the caller's.
+const ZERO_ADDRESS: &str = "0x0000000000000000000000000000000000000000";
+
+/// Body of the 400 class.
+pub const E400: &str = "Failed to parse the request body as JSON";
+/// Body of the 415 class.
+pub const E415: &str = "Expected request with `Content-Type: application/json`";
+/// Body of the 422 class.
+pub const E422: &str = "Failed to deserialize the JSON body into the target type";
+
+/// An HTTP answer: status, body and whether the body is JSON or plain text.
+#[derive(Clone, Debug)]
+pub struct Reply {
+    /// HTTP status.
+    pub status: u16,
+    /// Body bytes.
+    pub body: Bytes,
+    /// `text/plain; charset=utf-8` instead of `application/json`.
+    pub text: bool,
+}
+
+impl Reply {
+    /// 200 with a JSON body.
+    pub fn json<T: Serialize>(value: &T) -> Self {
+        match serde_json::to_vec(value) {
+            Ok(body) => Self {
+                status: 200,
+                body: Bytes::from(body),
+                text: false,
+            },
+            Err(_) => Self::null_500(),
+        }
+    }
+
+    /// A plain-text error.
+    pub fn text(status: u16, body: &'static str) -> Self {
+        Self {
+            status,
+            body: Bytes::from_static(body.as_bytes()),
+            text: true,
+        }
+    }
+
+    /// The 422 class.
+    pub fn e422() -> Self {
+        Self::text(422, E422)
+    }
+
+    /// The 500 class: status 500, JSON `null`.
+    pub fn null_500() -> Self {
+        Self {
+            status: 500,
+            body: Bytes::from_static(b"null"),
+            text: false,
+        }
+    }
+}
+
+impl From<Upstream> for Reply {
+    fn from(u: Upstream) -> Self {
+        Self {
+            status: u.status,
+            body: u.body,
+            text: false,
+        }
+    }
+}
+
+/// Market-data types that are not in [`InfoRequest`] but are safe to proxy: none of them names
+/// a user.
+const EXTRA_MARKET_TYPES: &[&str] = &[
+    "recentTrades",
+    "perpsAtOpenInterestCap",
+    "perpDexLimits",
+    "perpCategories",
+    "perpAnnotation",
+    "marginTable",
+    "tokenDetails",
+    "spotDeployState",
+    "perpDeployAuctionStatus",
+    "spotPairDeployAuctionStatus",
+    "outcomeMeta",
+    "maxMarketOrderNtls",
+    "liquidatable",
+    "vaultSummaries",
+    "validatorSummaries",
+];
+
+const TTL_STATIC: Duration = Duration::from_secs(60);
+const TTL_LIVE: Duration = Duration::from_secs(1);
+
+/// Answers one parsed `/info` body.
+pub async fn handle(state: &AppState, body: Value) -> Reply {
+    let Some(ty) = body.get("type").and_then(Value::as_str).map(str::to_owned) else {
+        return Reply::e422();
+    };
+    // `portfolio` is the one account type whose `user` is optional on mainnet.
+    if ty == "portfolio" && body.get("user").is_none() {
+        return Reply::json(&portfolio(None, state.wall_ms()));
+    }
+    let request = match serde_json::from_value::<InfoRequest>(body.clone()) {
+        Ok(r) => r,
+        Err(_) => return extra(state, &ty, &body).await,
+    };
+    match request {
+        InfoRequest::Meta { .. } | InfoRequest::PerpDexs | InfoRequest::AllPerpMetas => {
+            state.market.upstream(&body, TTL_STATIC).await.into()
+        }
+        InfoRequest::SpotMeta => {
+            let up = state.market.upstream(&body, TTL_STATIC).await;
+            if state.market.is_replay() {
+                consistent_spot_meta(up, false)
+            } else {
+                up.into()
+            }
+        }
+        InfoRequest::SpotMetaAndAssetCtxs => {
+            let up = state.market.upstream(&body, TTL_LIVE).await;
+            if state.market.is_replay() {
+                consistent_spot_meta(up, true)
+            } else {
+                up.into()
+            }
+        }
+        InfoRequest::MetaAndAssetCtxs { .. } | InfoRequest::PredictedFundings => {
+            state.market.upstream(&body, TTL_LIVE).await.into()
+        }
+        InfoRequest::CandleSnapshot { .. } | InfoRequest::FundingHistory { .. } => {
+            state.market.upstream(&body, TTL_LIVE).await.into()
+        }
+        InfoRequest::AllMids { dex } => all_mids(state, &body, dex.as_deref()).await,
+        InfoRequest::L2Book {
+            coin,
+            n_sig_figs,
+            mantissa,
+        } => l2_book(state, &body, &coin, n_sig_figs, mantissa).await,
+        InfoRequest::ExchangeStatus => Reply::json(&winfo::ExchangeStatus {
+            special_statuses: None,
+            time: state.wall_ms(),
+        }),
+        account => account_request(state, account).await,
+    }
+}
+
+/// Replay only: the captured `spotMeta` is trimmed, so some pairs name tokens that were cut
+/// from `tokens`, which strict clients (the Python SDK) index without checking. Pairs whose
+/// tokens are not all present are dropped, with their context rows when `with_ctxs`. Live
+/// responses are never touched.
+fn consistent_spot_meta(up: Upstream, with_ctxs: bool) -> Reply {
+    if up.status != 200 {
+        return up.into();
+    }
+    let Ok(mut value) = serde_json::from_slice::<Value>(&up.body) else {
+        return up.into();
+    };
+    let (meta, mut ctxs) = if with_ctxs {
+        let Some(pair) = value.as_array_mut().filter(|a| a.len() == 2) else {
+            return up.into();
+        };
+        let ctxs = pair.pop();
+        (pair.pop().unwrap_or(Value::Null), ctxs)
+    } else {
+        (value.take(), None)
+    };
+    let mut meta = meta;
+    let tokens: std::collections::BTreeSet<u64> = meta
+        .get("tokens")
+        .and_then(Value::as_array)
+        .map(|t| t.iter().filter_map(|x| x.get("index")?.as_u64()).collect())
+        .unwrap_or_default();
+    let mut kept_names = std::collections::BTreeSet::new();
+    if let Some(universe) = meta.get_mut("universe").and_then(Value::as_array_mut) {
+        universe.retain(|pair| {
+            let complete = pair
+                .get("tokens")
+                .and_then(Value::as_array)
+                .is_some_and(|t| {
+                    t.iter()
+                        .all(|i| i.as_u64().is_some_and(|i| tokens.contains(&i)))
+                });
+            if complete && let Some(name) = pair.get("name").and_then(Value::as_str) {
+                kept_names.insert(name.to_string());
+            }
+            complete
+        });
+    }
+    match ctxs.as_mut() {
+        Some(ctxs) => {
+            if let Some(rows) = ctxs.as_array_mut() {
+                rows.retain(|r| {
+                    r.get("coin")
+                        .and_then(Value::as_str)
+                        .is_some_and(|c| kept_names.contains(c))
+                });
+            }
+            Reply::json(&json!([meta, ctxs]))
+        }
+        None => Reply::json(&meta),
+    }
+}
+
+async fn extra(state: &AppState, ty: &str, body: &Value) -> Reply {
+    if EXTRA_MARKET_TYPES.contains(&ty) && body.get("user").is_none() {
+        if ty == "recentTrades"
+            && let Some(coin) = body.get("coin").and_then(Value::as_str)
+            && state.market.is_replay()
+        {
+            let mut trades = state.market.cache().recent_trades(coin);
+            trades.reverse();
+            trades.truncate(10);
+            return Reply::json(&trades);
+        }
+        return state.market.upstream(body, TTL_LIVE).await.into();
+    }
+    // Account-scoped types outside `InfoRequest` that a paper account answers with a constant.
+    let Some(user) = body
+        .get("user")
+        .and_then(Value::as_str)
+        .and_then(|u| sb_types::HexAddress::parse(u).ok())
+    else {
+        return Reply::e422();
+    };
+    state.registry().seen.insert(user.as_str().to_string());
+    match ty {
+        // Paper accounts are standard mode (ARCHITECTURE: "Accounts are standard mode").
+        "userAbstraction" => Reply::json(&"default"),
+        "userNonFundingLedgerUpdates"
+        | "userVaultEquities"
+        | "userTwapSliceFills"
+        | "delegations"
+        | "delegatorHistory"
+        | "delegatorRewards" => Reply::json(&json!([])),
+        _ => Reply::e422(),
+    }
+}
+
+async fn all_mids(state: &AppState, body: &Value, dex: Option<&str>) -> Reply {
+    if state.market.is_replay() && !state.market.dex_known(dex) {
+        // Mainnet answers an unknown dex with 200 and `null`.
+        return Reply::json(&Value::Null);
+    }
+    let upstream = state.market.upstream(body, TTL_LIVE).await;
+    if !state.market.is_replay() || upstream.status != 200 || dex.is_some_and(|d| !d.is_empty()) {
+        return upstream.into();
+    }
+    // Replay: the captured mids are overlaid with the recording's current mids so that market
+    // orders are priced against the book the engine actually holds.
+    let Ok(Value::Object(mut mids)) = serde_json::from_slice::<Value>(&upstream.body) else {
+        return upstream.into();
+    };
+    for coin in state.market.cache().coins() {
+        if coin.contains(':') {
+            continue;
+        }
+        if let Some(mid) = state.market.cache().mid(&coin) {
+            mids.insert(coin, Value::String(Num(mid).to_string()));
+        }
+    }
+    Reply::json(&Value::Object(mids))
+}
+
+async fn l2_book(
+    state: &AppState,
+    body: &Value,
+    coin: &str,
+    n_sig_figs: Option<u8>,
+    mantissa: Option<u8>,
+) -> Reply {
+    let params_valid = matches!(
+        (n_sig_figs, mantissa),
+        (None, None) | (Some(5), Some(2 | 5)) | (Some(2..=5), None)
+    );
+    if !params_valid {
+        return Reply::null_500();
+    }
+    if n_sig_figs.is_none() && state.market.perp(coin).is_some() {
+        // A perp at full precision: subscribe on first use and answer from the same book the
+        // engine fills against.
+        if state.market.ensure_coin(coin).await.is_ok()
+            && let Some(mut book) = state.market.cache().book(coin)
+        {
+            fill_order_counts(&mut book);
+            return Reply::json(&book);
+        }
+        if state.market.is_replay() {
+            return state.market.upstream(body, Duration::ZERO).await.into();
+        }
+    }
+    state.market.upstream(body, Duration::ZERO).await.into()
+}
+
+/// Diffs do not carry order counts, so a level the feed inserted or resized has `n == 0` until
+/// the next full frame. A level with size has at least one order; mainnet never shows `0`.
+pub fn fill_order_counts(book: &mut sb_types::common::L2Book) {
+    for side in &mut book.levels {
+        for level in side {
+            if level.n == 0 {
+                level.n = 1;
+            }
+        }
+    }
+}
+
+fn order_ref(oid: &OidOrCloid) -> OrderRef {
+    match oid {
+        OidOrCloid::Oid(o) => OrderRef::Oid(*o),
+        OidOrCloid::Cloid(c) => OrderRef::Cloid(c.as_str().to_string()),
+    }
+}
+
+/// Translates a wall-clock time sent by a client into exchange time. The two only differ in a
+/// replay, where exchange time is the recording's.
+fn to_exchange(replay: bool, engine_now: u64, wall_now: u64, t: u64) -> u64 {
+    if !replay {
+        return t;
+    }
+    if engine_now >= wall_now {
+        t.saturating_add(engine_now - wall_now)
+    } else {
+        t.saturating_sub(wall_now - engine_now)
+    }
+}
+
+async fn account_request(state: &AppState, request: InfoRequest) -> Reply {
+    let replay = state.market.is_replay();
+    let wall = state.wall_ms();
+    let user = match &request {
+        InfoRequest::ClearinghouseState { user, .. }
+        | InfoRequest::SpotClearinghouseState { user }
+        | InfoRequest::OpenOrders { user, .. }
+        | InfoRequest::FrontendOpenOrders { user, .. }
+        | InfoRequest::OrderStatus { user, .. }
+        | InfoRequest::HistoricalOrders { user }
+        | InfoRequest::UserFills { user, .. }
+        | InfoRequest::UserFillsByTime { user, .. }
+        | InfoRequest::UserFunding { user, .. }
+        | InfoRequest::UserFees { user }
+        | InfoRequest::UserRateLimit { user }
+        | InfoRequest::Portfolio { user }
+        | InfoRequest::ExtraAgents { user }
+        | InfoRequest::UserRole { user }
+        | InfoRequest::MaxBuilderFee { user, .. }
+        | InfoRequest::Referral { user }
+        | InfoRequest::SubAccounts { user } => user.as_str().to_string(),
+        _ => return Reply::e422(),
+    };
+    state.registry().seen.insert(user.clone());
+
+    match request {
+        InfoRequest::ClearinghouseState { dex, .. } => {
+            if !state.market.dex_known(dex.as_deref()) {
+                return Reply::null_500();
+            }
+            let first_dex = dex.as_deref().is_none_or(str::is_empty);
+            view(state, move |e| {
+                if first_dex {
+                    format::clearinghouse_state(&e.clearinghouse_state(&user))
+                } else {
+                    format::empty_clearinghouse_state(e.now())
+                }
+            })
+            .await
+        }
+        InfoRequest::SpotClearinghouseState { .. } => Reply::json(&json!({"balances": []})),
+        InfoRequest::OpenOrders { dex, .. } => {
+            if !state.market.dex_known(dex.as_deref()) {
+                return Reply::null_500();
+            }
+            view(state, move |e| {
+                orders_of_dex(e, &user, dex.as_deref())
+                    .iter()
+                    .map(format::basic_order)
+                    .collect::<Vec<_>>()
+            })
+            .await
+        }
+        InfoRequest::FrontendOpenOrders { dex, .. } => {
+            if !state.market.dex_known(dex.as_deref()) {
+                return Reply::null_500();
+            }
+            view(state, move |e| {
+                orders_of_dex(e, &user, dex.as_deref())
+                    .iter()
+                    .map(format::frontend_order)
+                    .collect::<Vec<_>>()
+            })
+            .await
+        }
+        InfoRequest::OrderStatus { oid, .. } => {
+            let target = order_ref(&oid);
+            view(state, move |e| match e.order_status(&user, &target) {
+                Some(o) => winfo::OrderStatusResponse::Order {
+                    order: Box::new(format::order_with_status(&o)),
+                },
+                None => winfo::OrderStatusResponse::UnknownOid,
+            })
+            .await
+        }
+        InfoRequest::HistoricalOrders { .. } => {
+            view(state, move |e| {
+                e.historical_orders(&user, MAX_ROWS)
+                    .iter()
+                    .map(format::order_with_status)
+                    .collect::<Vec<_>>()
+            })
+            .await
+        }
+        InfoRequest::UserFills { .. } => {
+            view(state, move |e| {
+                e.fills(&user, MAX_ROWS)
+                    .iter()
+                    .map(format::fill)
+                    .collect::<Vec<_>>()
+            })
+            .await
+        }
+        InfoRequest::UserFillsByTime {
+            start_time,
+            end_time,
+            ..
+        } => {
+            view(state, move |e| {
+                let start = to_exchange(replay, e.now(), wall, start_time);
+                let end = end_time.map(|t| to_exchange(replay, e.now(), wall, t));
+                e.fills_by_time(&user, start, end, MAX_ROWS)
+                    .iter()
+                    .map(format::fill)
+                    .collect::<Vec<_>>()
+            })
+            .await
+        }
+        InfoRequest::UserFunding {
+            start_time,
+            end_time,
+            ..
+        } => {
+            view(state, move |e| {
+                let start = to_exchange(replay, e.now(), wall, start_time.unwrap_or(0));
+                let end = end_time.map(|t| to_exchange(replay, e.now(), wall, t));
+                e.funding_history(&user, start, end, MAX_FUNDING_ROWS)
+                    .iter()
+                    .map(format::user_funding)
+                    .collect::<Vec<_>>()
+            })
+            .await
+        }
+        InfoRequest::UserFees { .. } => user_fees(state, user).await,
+        InfoRequest::UserRateLimit { .. } => {
+            view(state, move |e| format::rate_limit(&e.rate_limit(&user))).await
+        }
+        InfoRequest::Portfolio { .. } => {
+            let account = state
+                .rt
+                .view(move |e| {
+                    e.account(&user).map(|a| {
+                        (
+                            e.clearinghouse_state(&user).margin_summary.account_value,
+                            a.cum_vlm,
+                        )
+                    })
+                })
+                .await;
+            match account {
+                Ok(account) => Reply::json(&portfolio(account, wall)),
+                Err(_) => Reply::null_500(),
+            }
+        }
+        InfoRequest::ExtraAgents { .. } => {
+            let agents: Vec<winfo::ExtraAgent> = state
+                .registry()
+                .agents
+                .iter()
+                .filter(|(_, a)| a.master == user)
+                .map(|(address, a)| winfo::ExtraAgent {
+                    name: a.name.clone(),
+                    address: address.clone(),
+                    valid_until: a.valid_until,
+                })
+                .collect();
+            Reply::json(&agents)
+        }
+        InfoRequest::UserRole { .. } => {
+            view(state, move |e| {
+                if e.has_account(&user) {
+                    winfo::UserRole::User
+                } else if let Some(master) = e.resolve_signer(&user) {
+                    winfo::UserRole::Agent {
+                        user: master.to_string(),
+                    }
+                } else {
+                    winfo::UserRole::Missing
+                }
+            })
+            .await
+        }
+        InfoRequest::MaxBuilderFee { builder, .. } => {
+            Reply::json(&state.registry().builder_fee(&user, builder.as_str()))
+        }
+        InfoRequest::Referral { .. } => {
+            let code = state.registry().referrers.get(&user).cloned();
+            Reply::json(&json!({
+                "referredBy": code.map(|code| json!({"referrer": ZERO_ADDRESS, "code": code})),
+                "cumVlm": "0.0",
+                "unclaimedRewards": "0.0",
+                "claimedRewards": "0.0",
+                "builderRewards": "0.0",
+                "referrerState": {"stage": "needToTrade", "data": {"required": "10000.0"}},
+                "rewardHistory": [],
+                "tokenToState": [],
+            }))
+        }
+        InfoRequest::SubAccounts { .. } => Reply::json(&Value::Null),
+        _ => Reply::e422(),
+    }
+}
+
+/// Open orders of one dex: the first dex (and everything without a dex prefix) for `None` or
+/// `""`, otherwise the coins prefixed `dex:`.
+fn orders_of_dex(e: &Engine, user: &str, dex: Option<&str>) -> Vec<sb_engine::Order> {
+    let mut orders = e.open_orders(user);
+    match dex {
+        None | Some("") => orders.retain(|o| !o.coin.contains(':')),
+        Some(d) => orders.retain(|o| o.coin.split_once(':').is_some_and(|(p, _)| p == d)),
+    }
+    orders
+}
+
+async fn view<T, F>(state: &AppState, f: F) -> Reply
+where
+    T: Serialize + Send + 'static,
+    F: FnOnce(&Engine) -> T + Send + 'static,
+{
+    match state.rt.view(f).await {
+        Ok(v) => Reply::json(&v),
+        Err(_) => Reply::null_500(),
+    }
+}
+
+/// A minimal valid `portfolio`: the eight periods, each with one sample of the current account
+/// value. Paper equity history is not sampled yet.
+fn portfolio(account: Option<(Decimal, Decimal)>, wall_ms: u64) -> Value {
+    let (value, vlm) = account.unwrap_or((Decimal::ZERO, Decimal::ZERO));
+    let value = format::usd(value).to_string();
+    let vlm = format::usd(vlm).to_string();
+    Value::Array(
+        winfo::PORTFOLIO_PERIODS
+            .iter()
+            .map(|period| {
+                json!([period, {
+                    "accountValueHistory": [[wall_ms, value]],
+                    "pnlHistory": [[wall_ms, "0.0"]],
+                    "vlm": vlm,
+                }])
+            })
+            .collect(),
+    )
+}
+
+/// `userFees`: mainnet's fee schedule and exchange volumes (fetched for the zero address, never
+/// the caller's) with the paper account's own volumes and rates.
+async fn user_fees(state: &AppState, user: String) -> Reply {
+    let template = match state.market.fixtures() {
+        Some(f) => f.named("userFees__empty"),
+        None => {
+            let req = json!({"type": "userFees", "user": ZERO_ADDRESS});
+            let up = state.market.upstream(&req, Duration::from_secs(600)).await;
+            (up.status == 200).then_some(up.body)
+        }
+    };
+    let Ok(view) = state.rt.view(move |e| e.fees(&user)).await else {
+        return Reply::null_500();
+    };
+    let zero = || Num(Decimal::ZERO);
+    let mut fees = template
+        .and_then(|b| serde_json::from_slice::<winfo::UserFees>(&b).ok())
+        .unwrap_or_else(|| winfo::UserFees {
+            daily_user_vlm: Vec::new(),
+            fee_schedule: winfo::FeeSchedule {
+                cross: Num(view.cross),
+                add: Num(view.add),
+                spot_cross: Num(Decimal::new(7, 4)),
+                spot_add: Num(Decimal::new(4, 4)),
+                tiers: winfo::FeeTiers {
+                    vip: Vec::new(),
+                    mm: Vec::new(),
+                },
+                referral_discount: Num(Decimal::new(4, 2)),
+                staking_discount_tiers: Vec::new(),
+            },
+            user_cross_rate: zero(),
+            user_add_rate: zero(),
+            user_spot_cross_rate: Num(Decimal::new(7, 4)),
+            user_spot_add_rate: Num(Decimal::new(4, 4)),
+            active_referral_discount: zero(),
+            trial: None,
+            fee_trial_escrow: zero(),
+            next_trial_available_timestamp: None,
+            staking_link: None,
+            active_staking_discount: winfo::StakingDiscount {
+                bps_of_max_supply: zero(),
+                discount: zero(),
+            },
+        });
+    fees.user_cross_rate = Num(view.user_cross_rate);
+    fees.user_add_rate = Num(view.user_add_rate);
+    for day in &view.daily_user_vlm {
+        let date = format::date_of_day(day.day);
+        match fees.daily_user_vlm.iter_mut().find(|r| r.date == date) {
+            Some(row) => {
+                row.user_cross = format::usd(day.user_cross);
+                row.user_add = format::usd(day.user_add);
+            }
+            None => fees.daily_user_vlm.push(winfo::DailyUserVlm {
+                date,
+                user_cross: format::usd(day.user_cross),
+                user_add: format::usd(day.user_add),
+                exchange: zero(),
+            }),
+        }
+    }
+    fees.daily_user_vlm.sort_by(|a, b| a.date.cmp(&b.date));
+    Reply::json(&fees)
+}
