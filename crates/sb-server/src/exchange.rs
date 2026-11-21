@@ -887,7 +887,9 @@ async fn l1_action(
             let command = eng::Command::Order {
                 orders,
                 grouping: match a.grouping {
-                    Grouping::Na => eng::Grouping::Na,
+                    // The priority fee is accepted but neither charged nor modelled: paper
+                    // orders keep their place behind every displayed order (docs/accuracy.md).
+                    Grouping::Na | Grouping::Priority(_) => eng::Grouping::Na,
                     Grouping::NormalTpsl => eng::Grouping::NormalTpsl,
                     Grouping::PositionTpsl => eng::Grouping::PositionTpsl,
                 },

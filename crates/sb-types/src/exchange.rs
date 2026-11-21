@@ -167,8 +167,7 @@ pub struct OrderWire {
 }
 
 /// How the orders of one action relate to each other.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Grouping {
     /// Independent orders.
     #[default]
@@ -177,6 +176,48 @@ pub enum Grouping {
     NormalTpsl,
     /// TP/SL orders attached to the whole position.
     PositionTpsl,
+    /// Independent orders paying a priority fee, `{"p": N}` on the wire with rate `N / 1e8`
+    /// (Hyperliquid docs, "Priority fees"). Allowed when every order is IOC or every order is a
+    /// non-reduce-only ALO.
+    Priority(u64),
+}
+
+impl Serialize for Grouping {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Na => s.serialize_str("na"),
+            Self::NormalTpsl => s.serialize_str("normalTpsl"),
+            Self::PositionTpsl => s.serialize_str("positionTpsl"),
+            Self::Priority(p) => {
+                let mut m = s.serialize_map(Some(1))?;
+                m.serialize_entry("p", p)?;
+                m.end()
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Grouping {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Wire {
+            Name(String),
+            Priority { p: u64 },
+        }
+        match Wire::deserialize(d)? {
+            Wire::Name(n) => match n.as_str() {
+                "na" => Ok(Self::Na),
+                "normalTpsl" => Ok(Self::NormalTpsl),
+                "positionTpsl" => Ok(Self::PositionTpsl),
+                other => Err(de::Error::unknown_variant(
+                    other,
+                    &["na", "normalTpsl", "positionTpsl", "{\"p\": N}"],
+                )),
+            },
+            Wire::Priority { p } => Ok(Self::Priority(p)),
+        }
+    }
 }
 
 /// A sub-builder share inside [`BuilderWire`] (docs only).
@@ -1019,5 +1060,32 @@ impl ExchangeResponse {
     /// A `cancel` response with the given per-cancel statuses.
     pub fn cancel(statuses: Vec<ActionStatus>) -> Self {
         ExchangeResponse::Ok(ExchangeOk::Cancel(Statuses { statuses }))
+    }
+}
+
+#[cfg(test)]
+mod grouping_tests {
+    use super::Grouping;
+
+    #[test]
+    fn grouping_reads_and_writes_every_wire_form() {
+        for (json, g) in [
+            (r#""na""#, Grouping::Na),
+            (r#""normalTpsl""#, Grouping::NormalTpsl),
+            (r#""positionTpsl""#, Grouping::PositionTpsl),
+            (r#"{"p":12345}"#, Grouping::Priority(12345)),
+        ] {
+            let parsed: Grouping = serde_json::from_str(json).unwrap();
+            assert_eq!(parsed, g);
+            assert_eq!(serde_json::to_string(&g).unwrap(), json);
+        }
+        assert!(serde_json::from_str::<Grouping>(r#""bogus""#).is_err());
+    }
+
+    #[test]
+    fn priority_grouping_hashes_as_a_one_key_map() {
+        // The action hash re-serialises with msgpack: fixmap(1) "p" uint16 12345.
+        let bytes = rmp_serde::to_vec_named(&Grouping::Priority(12345)).unwrap();
+        assert_eq!(bytes, [0x81, 0xa1, b'p', 0xcd, 0x30, 0x39]);
     }
 }

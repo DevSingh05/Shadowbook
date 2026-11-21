@@ -311,6 +311,10 @@ struct Sim {
     blk_lo: Decimal,
     blk_hi: Option<Decimal>,
     blk_vat: Decimal,
+    /// Debug (`SB_DEBUG_EARLY`): displayed size at placement, and volume at or through the price
+    /// seen before the real first fill.
+    dbg_shown: Option<Decimal>,
+    dbg_vol: Decimal,
 }
 
 /// Per order: the prediction, and whether the price was at or inside the touch on placement.
@@ -329,6 +333,7 @@ pub fn simulate(
         orders,
         QueueParams::with_cancel_share(cancel_share),
         late_ms,
+        false,
     )
 }
 
@@ -339,6 +344,7 @@ pub fn simulate_with(
     orders: &[RealOrder],
     params: QueueParams,
     late_ms: u64,
+    cancel_first: bool,
 ) -> Vec<SimResult> {
     let rec_end = events.last().map_or(0, MarketEvent::time_ms);
     let horizon = |o: &RealOrder| match o.fills.first() {
@@ -363,7 +369,26 @@ pub fn simulate_with(
     let mut market = Market::default();
     let mut active: Vec<Sim> = Vec::new();
     let mut next = 0usize;
+    let debug = std::env::var("SB_DEBUG_EARLY").is_ok()
+        && params.cancel_share == Decimal::new(8, 1)
+        && params.churn_share.is_zero();
     let finish = |s: &Sim, out: &mut Vec<SimResult>| {
+        let o = &orders[s.idx];
+        if debug
+            && let Some(f) = o.fills.first()
+            && s.lo_fill.is_none_or(|l| l > f.0)
+        {
+            eprintln!(
+                "EARLY oid={} shown={:?} n0={:?} vol_before={} sz={} wait_ms={} lo={:?}",
+                o.oid,
+                s.dbg_shown,
+                s.q.level_n,
+                s.dbg_vol,
+                o.orig_sz,
+                f.0 - o.t0,
+                s.lo_fill.map(|l| l as i64 - f.0 as i64)
+            );
+        }
         out[s.idx].0 = Prediction {
             window: Outcome {
                 filled_sz: s.win_sz.to_f64().unwrap_or(0.0),
@@ -374,7 +399,8 @@ pub fn simulate_with(
             hi_fill: s.hi_fill,
         };
     };
-    for ev in events {
+    let mut pre_sampled: Option<TimeMs> = None;
+    for (i, ev) in events.iter().enumerate() {
         let te = ev.time_ms();
         while next < orders.len() && orders[next].t0 <= te {
             let o = &orders[next];
@@ -397,7 +423,12 @@ pub fn simulate_with(
                 blk_lo: Decimal::ZERO,
                 blk_hi: None,
                 blk_vat: Decimal::ZERO,
+                dbg_shown: None,
+                dbg_vol: Decimal::ZERO,
             });
+            if let Some(s) = active.last_mut() {
+                s.dbg_shown = s.q.ahead;
+            }
             next += 1;
         }
         active.retain(|s| {
@@ -438,6 +469,10 @@ pub fn simulate_with(
                 aggressor,
                 ..
             } => {
+                if cancel_first && pre_sampled != Some(te) {
+                    pre_sample(&events[i..], &market, orders, &mut active, params);
+                    pre_sampled = Some(te);
+                }
                 market.apply_trade(*time_ms, *px, *sz, *aggressor);
                 let side = aggressor.opposite();
                 for s in &mut active {
@@ -446,6 +481,9 @@ pub fn simulate_with(
                         continue;
                     }
                     let through = o.px != *px;
+                    if o.fills.first().is_some_and(|f| *time_ms < f.0) {
+                        s.dbg_vol += *sz;
+                    }
                     track_bounds(s, *time_ms, *sz, through, o.end);
                     let remaining = o.orig_sz - s.filled;
                     if remaining <= Decimal::ZERO {
@@ -475,6 +513,81 @@ pub fn simulate_with(
         finish(s, &mut out);
     }
     out
+}
+
+/// Hyperliquid runs a block's cancels before the actions that can trade (order book docs,
+/// "actions are sorted within each consensus batch"). The post-block sample shows those cancels
+/// only after the block's trades have been replayed, so the queue ahead looks longer than it was
+/// when the takers arrived. Called at the first trade of a block: finds the block's post-block
+/// sample (`group` starts at that trade) and feeds each order its level as it stood after the
+/// cancels and before the trades, i.e. the post-block size plus the volume traded at the price
+/// in this block. The post-block sample then finds nothing left to explain. Orders whose price
+/// was traded through, or that the sample cannot see, are left alone.
+fn pre_sample(
+    group: &[MarketEvent],
+    market: &Market,
+    orders: &[RealOrder],
+    active: &mut [Sim],
+    params: QueueParams,
+) {
+    let t = group[0].time_ms();
+    let block: Vec<&MarketEvent> = group.iter().take_while(|e| e.time_ms() == t).collect();
+    let has_book = block.iter().any(|e| matches!(e, MarketEvent::Book { .. }));
+    let last_bbo = block.iter().rev().find_map(|e| match e {
+        MarketEvent::Bbo { bid, ask, .. } => Some((bid.clone(), ask.clone())),
+        _ => None,
+    });
+    if !has_book && last_bbo.is_none() {
+        return;
+    }
+    let mut post = market.clone();
+    for e in &block {
+        match e {
+            MarketEvent::Book {
+                time_ms,
+                bids,
+                asks,
+                ..
+            } => post.apply_book(*time_ms, bids, asks),
+            MarketEvent::Bbo { bid, ask, .. } => post.apply_bbo(bid.as_ref(), ask.as_ref()),
+            _ => {}
+        }
+    }
+    for s in active.iter_mut() {
+        let o = &orders[s.idx];
+        let side = o.side;
+        let mut at = Decimal::ZERO;
+        let mut through = false;
+        for e in &block {
+            if let MarketEvent::Trade {
+                px, sz, aggressor, ..
+            } = e
+                && aggressor.opposite() == side
+                && !better(side, *px, o.px)
+            {
+                if *px == o.px {
+                    at += *sz;
+                } else {
+                    through = true;
+                }
+            }
+        }
+        if through || at.is_zero() {
+            continue;
+        }
+        let shown = if has_book {
+            post.displayed_n(side, o.px, VISIBLE_LEVELS)
+        } else {
+            let (bid, ask) = last_bbo.as_ref().expect("checked above");
+            match bbo_displayed(side, o.px, bid.as_ref(), ask.as_ref()) {
+                Some(x) => x,
+                None => continue,
+            }
+        };
+        let Some((sz, n)) = shown else { continue };
+        let (d, n) = o.sample(Some((sz + at, n)), t);
+        s.q.on_sample_n(d, n, params);
+    }
 }
 
 /// `Engine::sample_bbo`: the touch is sampled exactly (size and order count) and every better
@@ -597,6 +710,11 @@ pub fn grid() -> Vec<QueueParams> {
         .collect()
 }
 
+/// `SB_CANCEL_FIRST=1` replays each block's cancels before its trades ([`pre_sample`]).
+fn cancel_first() -> bool {
+    std::env::var("SB_CANCEL_FIRST").is_ok_and(|v| v == "1")
+}
+
 /// Runs every grid point, a few at a time.
 fn run_grid(events: &[MarketEvent], orders: &[RealOrder], late_ms: u64) -> Vec<Vec<SimResult>> {
     let points = grid();
@@ -606,7 +724,9 @@ fn run_grid(events: &[MarketEvent], orders: &[RealOrder], late_ms: u64) -> Vec<V
         let part: Vec<Vec<SimResult>> = std::thread::scope(|scope| {
             let handles: Vec<_> = chunk
                 .iter()
-                .map(|&p| scope.spawn(move || simulate_with(events, orders, p, late_ms)))
+                .map(|&p| {
+                    scope.spawn(move || simulate_with(events, orders, p, late_ms, cancel_first()))
+                })
                 .collect();
             handles
                 .into_iter()
@@ -913,11 +1033,11 @@ mod tests {
             churn_share: h,
         };
         // Share 0: ahead stays 10, 7 trade, no fill. The optimistic bound (10 - 6 = 4) fills.
-        let r0 = simulate_with(&ev, &o, p(dec!(0)), 0)[0].0;
+        let r0 = simulate_with(&ev, &o, p(dec!(0)), 0, false)[0].0;
         assert_eq!(r0.window.filled_sz, 0.0);
         assert_eq!((r0.lo_fill, r0.hi_fill), (Some(40), None));
         // Share 1: ahead 4, 7 trade: the 1-lot twin fills.
-        let r1 = simulate_with(&ev, &o, p(dec!(1)), 0)[0].0;
+        let r1 = simulate_with(&ev, &o, p(dec!(1)), 0, false)[0].0;
         assert_eq!(r1.window.filled_sz, 1.0);
     }
 

@@ -173,12 +173,31 @@ The calibration above places each twin at the real order's own block time, so it
 - **Races.** Cancels and modifies use the same model as orders. A cancel sent while a fill is printing loses if the trade's block time is before the cancel's arrival, as on mainnet (`crates/sb-engine/tests/latency.rs`). Because the jitter comes from the request's hash, not a clock, the same recorded session gives the same race outcome every time.
 - **Not calibrated.** No real order's end-to-end delay has been compared with the model; that would need signed orders on mainnet, which Shadowbook never sends.
 
+## Priority fees: the calibration wallets jump the queue (2026-11-21)
+
+A fresh 2-hour recording (5 makers per coin, BTC 35,098 orders, SOL 58,675) was scored without any tuning. The shipped settings give an error rate of 8.75% on BTC and 1.85% on SOL. SOL's predicted fill rate matches the real one (3.4% vs 3.4%). On BTC at the touch it does not: 6% predicted, 22% real, and 1,345 real first fills arrived earlier than even the optimistic bound.
+
+The early fills are not a queue-model miss. For 1,281 of those 1,345 orders, nothing traded at or through the order's price between placement and its first fill. The median wait was 70 ms, about one block. Two typical cases:
+
+- An ask joins 58190 behind 12.16 BTC across 35 orders. 330 ms later a 0.00021 BTC buy at 58190 fills it, and only it.
+- Two asks placed at 58168 in the same block as a 0.49 BTC sweep fill first, ahead of 8.6 BTC that was already resting.
+
+Strict price-time priority cannot produce either. Hyperliquid's ALO priority fee can ([docs](https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/priority-fees)): the tail of each level, meaning orders placed within the past 400 ms, is sorted by fee rate instead of arrival. BTC's top makers live about 0.4 s, so most of the touch is inside that tail, and a fee payer goes to its front. All five BTC wallets do this: 20%, 31%, 41%, 44% and 47% of their maker-filled orders were filled in a way FIFO rules out. The fee is not visible in any public feed, so these wallets cannot be filtered out up front.
+
+What it means:
+
+- **The calibration target is biased early at a busy touch.** It measures fee-paying makers. A paper order pays no fee, so on mainnet it would sit behind the whole tail, plus any fee payer arriving within 400 ms after it. The estimator's "pessimism" at BTC's touch is mostly the right answer for a fee-less bot. SOL, whose level turns over more slowly, shows no such gap.
+- **Fee-paying bots are under-served.** Shadowbook accepts `"grouping": {"p": N}` (it used to reject the request), but does not charge the fee or move the order forward. Modelling it would need each level's age profile over the last 400 ms. See issue #39.
+- **In-block ordering, checked separately.** Hyperliquid runs a block's cancels before its GTC and IOC orders (order book docs). Replaying each block's cancels before its trades (`SB_CANCEL_FIRST=1 sb-calibrate evaluate`) moves 259 of the 1,345 early BTC fills into the bounds, but changes the point error by under 0.01 points, so it stays an evaluation option, not an engine change.
+- **Churn setting.** On this session the best BTC cell is `churn_share` 0.6 (8.40% vs 8.75%) and the best SOL cell is 0 (1.84%). Given the bias above, the shipped values are left alone.
+
 ## Limitations
 
 - **Short and narrow.** One 31-minute window per coin on one Saturday morning (UTC), and 5 wallets per coin. All of them are high-frequency market makers with sub-second order lifetimes. The per-coin best values could move with a different session or different wallets. No confidence intervals were computed. Differences under about 0.3 points of error rate should be treated as noise.
 - **Wallet mix not broken down.** `orderUpdates` frames do not name the wallet, so results are not split per maker. One wallet may dominate the order count.
 - **Fills are not rounded to lots** and paper orders do not compete with one another. The engine does both. The effect on these metrics is small, but it is not zero.
-- **Intra-block order is unknown.** The twin is placed before the trades of its own block (failure mode 7), so a real order placed and hit in the same block can be credited or missed wrongly.
+- **Intra-block order is approximated.** The twin is placed before the trades of its own block (failure mode 7), so a real order placed and hit in the same block can be credited or missed wrongly. `SB_CANCEL_FIRST=1` applies the documented cancels-before-takers order.
+- **Priority fees are invisible.** Wallets paying the ALO priority fee get filled earlier than any fee-less order could, which biases the real side of the comparison (see above).
 - **Selection.** The wallets were chosen because they get filled. Their unfilled orders are kept, but the sample still says nothing about bots that rest orders far from the touch for minutes.
 - **The bounds-coverage test is a timing test.** The real queue position is never observed. Coverage means the real first fill fell between the moments the two bounds would have filled. It is not a check of the size ahead.
 - **Censoring.** 18 BTC and 9 ETH orders were still open at the end and are scored up to the last event. Paper fills after a real cancel are ignored for fill/no-fill, which is the right comparison, but it hides what a paper order would have done had it stayed.
