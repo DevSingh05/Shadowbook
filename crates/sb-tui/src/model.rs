@@ -269,7 +269,11 @@ impl Model {
             *fill_count.entry(f.account.as_str()).or_default() += 1;
         }
         let mut accounts: Vec<String> = self.equity.keys().cloned().collect();
-        accounts.sort_by_key(|a| std::cmp::Reverse(fill_count.get(a.as_str()).copied()));
+        // Accounts that acted in the session first, then by fills; idle accounts carried over in
+        // the starting state last.
+        accounts.sort_by_key(|a| {
+            std::cmp::Reverse((self.active.contains(a), fill_count.get(a.as_str()).copied()))
+        });
         self.accounts = accounts;
         let mut coins: Vec<(&String, &u64)> = self.coin_events.iter().collect();
         coins.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
