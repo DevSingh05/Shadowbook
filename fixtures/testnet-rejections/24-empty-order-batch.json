@@ -1,0 +1,21 @@
+{
+  "case": "24-empty-order-batch",
+  "request_action": {
+    "action": {
+      "type": "order",
+      "orders": [],
+      "grouping": "na"
+    },
+    "nonce": 1795235543599,
+    "vaultAddress": null
+  },
+  "signature_removed": true,
+  "response": {
+    "status": "err",
+    "response": "User or API Wallet 0x3ea062171b57713acbbf933359f2735e23612dfd does not exist."
+  },
+  "http_status": 200,
+  "content_type": "application/json",
+  "captured_at": "2026-11-21T04:32:23+00:00",
+  "endpoint": "https://api.hyperliquid-testnet.xyz/exchange"
+}

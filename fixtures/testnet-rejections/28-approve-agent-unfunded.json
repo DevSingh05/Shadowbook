@@ -1,0 +1,23 @@
+{
+  "case": "28-approve-agent-unfunded",
+  "request_action": {
+    "action": {
+      "type": "approveAgent",
+      "agentAddress": "0x000000000000000000000000000000000000dead",
+      "agentName": "shadowbook",
+      "nonce": 1795235550380,
+      "signatureChainId": "0x66eee",
+      "hyperliquidChain": "Testnet"
+    },
+    "nonce": 1795235550380
+  },
+  "signature_removed": true,
+  "response": {
+    "status": "err",
+    "response": "Must deposit before performing actions. User: 0x3ea062171b57713acbbf933359f2735e23612dfd"
+  },
+  "http_status": 200,
+  "content_type": "application/json",
+  "captured_at": "2026-11-21T04:32:30+00:00",
+  "endpoint": "https://api.hyperliquid-testnet.xyz/exchange"
+}

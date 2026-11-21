@@ -1,0 +1,23 @@
+{
+  "case": "30-user-signed-mainnet-chain-on-testnet",
+  "request_action": {
+    "action": {
+      "type": "usdClassTransfer",
+      "amount": "1",
+      "toPerp": true,
+      "nonce": 1795235553792,
+      "signatureChainId": "0x66eee",
+      "hyperliquidChain": "Mainnet"
+    },
+    "nonce": 1795235553792
+  },
+  "signature_removed": true,
+  "response": {
+    "status": "err",
+    "response": "Mainnet and testnet require different signature."
+  },
+  "http_status": 200,
+  "content_type": "application/json",
+  "captured_at": "2026-11-21T04:32:34+00:00",
+  "endpoint": "https://api.hyperliquid-testnet.xyz/exchange"
+}

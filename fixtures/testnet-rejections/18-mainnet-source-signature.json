@@ -1,0 +1,34 @@
+{
+  "case": "18-mainnet-source-signature",
+  "request_action": {
+    "action": {
+      "type": "order",
+      "orders": [
+        {
+          "a": 3,
+          "b": true,
+          "p": "50000",
+          "s": "0.001",
+          "r": false,
+          "t": {
+            "limit": {
+              "tif": "Gtc"
+            }
+          }
+        }
+      ],
+      "grouping": "na"
+    },
+    "nonce": 1795235533372,
+    "vaultAddress": null
+  },
+  "signature_removed": true,
+  "response": {
+    "status": "err",
+    "response": "User or API Wallet 0x56f00a672d4b3fb0f2cbb5b58c9fab247daaa610 does not exist."
+  },
+  "http_status": 200,
+  "content_type": "application/json",
+  "captured_at": "2026-11-21T04:32:13+00:00",
+  "endpoint": "https://api.hyperliquid-testnet.xyz/exchange"
+}

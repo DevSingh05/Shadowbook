@@ -1,0 +1,31 @@
+{
+  "case": "07-invalid-tif",
+  "request_action": {
+    "action": {
+      "type": "order",
+      "orders": [
+        {
+          "a": 3,
+          "b": true,
+          "p": "50000",
+          "s": "0.001",
+          "r": false,
+          "t": {
+            "limit": {
+              "tif": "Foo"
+            }
+          }
+        }
+      ],
+      "grouping": "na"
+    },
+    "nonce": 1795235514338,
+    "vaultAddress": null
+  },
+  "signature_removed": true,
+  "response": "Failed to deserialize the JSON body into the target type",
+  "http_status": 422,
+  "content_type": "text/plain; charset=utf-8",
+  "captured_at": "2026-11-21T04:31:54+00:00",
+  "endpoint": "https://api.hyperliquid-testnet.xyz/exchange"
+}

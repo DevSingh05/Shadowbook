@@ -1,0 +1,22 @@
+diff --git a/trader/hyperliquid/trader.go b/trader/hyperliquid/trader.go
+index 0641b759..716101eb 100644
+--- a/trader/hyperliquid/trader.go
++++ b/trader/hyperliquid/trader.go
+@@ -7,6 +7,7 @@ import (
+ 	"math"
+ 	"nofx/logger"
+ 	hlprovider "nofx/provider/hyperliquid"
++	"os"
+ 	"strconv"
+ 	"strings"
+ 	"sync"
+@@ -113,6 +114,9 @@ func NewHyperliquidTrader(privateKeyHex string, walletAddr string, testnet bool,
+ 	if testnet {
+ 		apiURL = hyperliquid.TestnetAPIURL
+ 	}
++	if override := os.Getenv("NOFX_HYPERLIQUID_API_URL"); override != "" {
++		apiURL = strings.TrimSuffix(override, "/")
++	}
+ 
+ 	// Security enhancement: Implement Agent Wallet best practices
+ 	// Reference: https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/nonces-and-api-wallets

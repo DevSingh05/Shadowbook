@@ -1,0 +1,34 @@
+{
+  "case": "01-valid-order-unfunded",
+  "request_action": {
+    "action": {
+      "type": "order",
+      "orders": [
+        {
+          "a": 3,
+          "b": true,
+          "p": "50000",
+          "s": "0.001",
+          "r": false,
+          "t": {
+            "limit": {
+              "tif": "Gtc"
+            }
+          }
+        }
+      ],
+      "grouping": "na"
+    },
+    "nonce": 1795235504004,
+    "vaultAddress": null
+  },
+  "signature_removed": true,
+  "response": {
+    "status": "err",
+    "response": "User or API Wallet 0x3ea062171b57713acbbf933359f2735e23612dfd does not exist."
+  },
+  "http_status": 200,
+  "content_type": "application/json",
+  "captured_at": "2026-11-21T04:31:44+00:00",
+  "endpoint": "https://api.hyperliquid-testnet.xyz/exchange"
+}

@@ -1,0 +1,75 @@
+# nofx against Shadowbook. Used by run.sh; see docs/compat/nofx.md.
+#
+# Shadowbook runs on the host (127.0.0.1:3001). Inside Docker:
+#   nofx         patched nofx backend (NOFX_HYPERLIQUID_API_URL=http://hlproxy:3001)
+#   nofx-frontend  stock nofx web UI (its nginx proxies /api to http://nofx:8080)
+#   hlproxy      capture proxy -> host.docker.internal:3001, logs every request/response
+#   mockllm      scripted OpenAI-compatible LLM (no real model, no key)
+#
+# The network uses 198.18.0.0/24 (benchmarking range) on purpose: nofx's SSRF guard
+# refuses AI URLs that resolve to RFC1918/loopback addresses, and this range is not
+# on its list, so the mock LLM at 198.18.0.10 is accepted without patching nofx.
+
+services:
+  nofx:
+    image: ${NOFX_BACKEND_IMAGE:-shadowbook-compat/nofx-backend:65e9037-sburl}
+    container_name: sbnofx-backend
+    ports:
+      - "127.0.0.1:${NOFX_BACKEND_PORT:-18080}:8080"
+    volumes:
+      - ${NOFX_WORKDIR:?set NOFX_WORKDIR}/data:/app/data
+    env_file:
+      - ${NOFX_WORKDIR}/.env
+    environment:
+      - NOFX_API_BIND_ADDRESS=0.0.0.0
+      - TZ=UTC
+      - AI_MAX_TOKENS=4000
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks: [sbnet]
+    depends_on: [hlproxy, mockllm]
+
+  nofx-frontend:
+    image: ghcr.io/nofxaios/nofx/nofx-frontend:latest
+    container_name: sbnofx-frontend
+    ports:
+      - "127.0.0.1:${NOFX_FRONTEND_PORT:-13000}:80"
+    networks: [sbnet]
+    depends_on: [nofx]
+
+  hlproxy:
+    image: python:3.12-alpine
+    container_name: sbnofx-hlproxy
+    command: ["python", "-u", "/tools/capture_proxy.py"]
+    environment:
+      - UPSTREAM=http://host.docker.internal:3001
+      - OUT=/data/hl_capture.jsonl
+    volumes:
+      - ./:/tools:ro
+      - ${NOFX_WORKDIR}/capture:/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks: [sbnet]
+
+  mockllm:
+    image: python:3.12-alpine
+    container_name: sbnofx-mockllm
+    command: ["python", "-u", "/tools/mock_llm.py"]
+    environment:
+      - HL_URL=http://host.docker.internal:3001
+      - LOG_DIR=/data
+      - SCRIPT=${MOCK_SCRIPT:-open_long,close_long}
+    volumes:
+      - ./:/tools:ro
+      - ${NOFX_WORKDIR}/capture:/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      sbnet:
+        ipv4_address: 198.18.0.10
+
+networks:
+  sbnet:
+    ipam:
+      config:
+        - subnet: 198.18.0.0/24

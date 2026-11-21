@@ -1,0 +1,33 @@
+{
+  "case": "34-missing-grouping",
+  "request_action": {
+    "action": {
+      "type": "order",
+      "orders": [
+        {
+          "a": 3,
+          "b": true,
+          "p": "50000",
+          "s": "0.001",
+          "r": false,
+          "t": {
+            "limit": {
+              "tif": "Gtc"
+            }
+          }
+        }
+      ]
+    },
+    "nonce": 1795235583945,
+    "vaultAddress": null
+  },
+  "signature_removed": true,
+  "response": {
+    "status": "err",
+    "response": "User or API Wallet 0x8b374d39c3cb6a1dea351442a6c0ad569e1f7030 does not exist."
+  },
+  "http_status": 200,
+  "content_type": "application/json",
+  "captured_at": "2026-11-21T04:33:04+00:00",
+  "endpoint": "https://api.hyperliquid-testnet.xyz/exchange"
+}
