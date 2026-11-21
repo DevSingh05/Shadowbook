@@ -1,9 +1,9 @@
 name: CI
 
+# Manual only: the repo is private, so Actions minutes are limited. Run the
+# same checks locally before pushing with tools/check.sh.
 on:
-  push:
-    branches: [main]
-  pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
