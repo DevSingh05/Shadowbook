@@ -7,6 +7,16 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+rust_decimal = "1.43.0"
+sb-core = { version = "0.1.0", path = "../sb-core" }
+sb-engine = { version = "0.1.0", path = "../sb-engine" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["raw_value"] }
+thiserror = "2.0.21"
+tracing = "0.1.44"
+
+[dev-dependencies]
+rust_decimal_macros = "1.40.0"
 
 [lints]
 workspace = true

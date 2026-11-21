@@ -296,29 +296,11 @@ impl AppState {
     /// and builder approvals) to the address `to`. Used when an account was opened on the wrong
     /// candidate of an unknown signer. Refused (false) when `to` already has an account.
     pub async fn move_account(&self, from: &str, to: &str) -> bool {
-        let (f, t) = (from.to_string(), to.to_string());
         let moved = self
             .rt
-            .mutate(move |e| {
-                if e.has_account(&t) || !e.has_account(&f) {
-                    return (false, Vec::new());
-                }
-                let result = serde_json::to_value(&*e)
-                    .map(|mut v| {
-                        rename_address(&mut v, &f, &t);
-                        v
-                    })
-                    .and_then(serde_json::from_value::<sb_engine::Engine>);
-                match result {
-                    Ok(renamed) => {
-                        *e = renamed;
-                        (true, Vec::new())
-                    }
-                    Err(err) => {
-                        tracing::warn!(error = %err, "moving an account failed");
-                        (false, Vec::new())
-                    }
-                }
+            .apply(sb_recorder::Input::MoveAccount {
+                from: from.to_string(),
+                to: to.to_string(),
             })
             .await
             .unwrap_or(false);
@@ -360,23 +342,6 @@ impl AppState {
     /// How long a request may wait for market data or the engine.
     pub fn timeout(&self) -> std::time::Duration {
         std::time::Duration::from_millis(self.cfg.request_timeout_ms)
-    }
-}
-
-/// Replaces every string (map keys included) equal to `from` with `to`. Addresses are 42
-/// character hex strings, so nothing else in the engine state can be equal to one.
-fn rename_address(v: &mut serde_json::Value, from: &str, to: &str) {
-    use serde_json::Value;
-    match v {
-        Value::String(s) if s == from => *s = to.to_string(),
-        Value::Array(items) => items.iter_mut().for_each(|i| rename_address(i, from, to)),
-        Value::Object(map) => {
-            if let Some(inner) = map.remove(from) {
-                map.insert(to.to_string(), inner);
-            }
-            map.values_mut().for_each(|i| rename_address(i, from, to));
-        }
-        _ => {}
     }
 }
 

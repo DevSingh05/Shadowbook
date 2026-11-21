@@ -68,6 +68,9 @@ pub enum ServerError {
     /// The engine task is gone.
     #[error("runtime: {0}")]
     Runtime(#[from] runtime::RuntimeError),
+    /// The Flight Recorder could not start.
+    #[error("recorder: {0}")]
+    Recorder(String),
 }
 
 fn io(context: impl Into<String>) -> impl FnOnce(std::io::Error) -> ServerError {
@@ -181,7 +184,21 @@ impl Server {
             }
         };
 
-        let rt = Runtime::spawn(engine, events, cfg.latency_ms);
+        let recorder = match cfg.recording_dir() {
+            Some(dir) => {
+                let rcfg = sb_recorder::RecorderConfig {
+                    segment_bytes: cfg.record_segment_mb.max(1) * 1024 * 1024,
+                    checkpoint_every_ms: cfg.record_checkpoint_secs.max(1) * 1000,
+                    ..sb_recorder::RecorderConfig::new(dir)
+                };
+                let r = sb_recorder::Recorder::create(rcfg, &engine, sb_feed::live::now_ms())
+                    .map_err(|e| ServerError::Recorder(e.to_string()))?;
+                tracing::info!(session = %r.dir().display(), "recording");
+                Some(r)
+            }
+            None => None,
+        };
+        let rt = Runtime::spawn(engine, events, cfg.latency_ms, recorder);
         let state: Shared = Arc::new(AppState {
             rt,
             market,
@@ -276,6 +293,13 @@ impl Server {
         let _ = self.stop.send(true);
         if let Some(task) = self.snapshots {
             let _ = task.await;
+        }
+        match self.state.rt.finish_recording().await {
+            Ok(Some(meta)) => {
+                tracing::info!(session = %meta.session, steps = meta.steps, "recording closed")
+            }
+            Ok(None) => {}
+            Err(e) => tracing::warn!(error = %e, "closing the recording failed"),
         }
         let saved = match &self.data_dir {
             Some(dir) => save_snapshot(&self.state, dir).await,

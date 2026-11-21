@@ -1,0 +1,20 @@
+[package]
+name = "sb-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+crossterm = "0.29.0"
+ratatui = "0.30.2"
+rust_decimal = "1.43.0"
+sb-core = { version = "0.1.0", path = "../sb-core" }
+sb-engine = { version = "0.1.0", path = "../sb-engine" }
+sb-recorder = { version = "0.1.0", path = "../sb-recorder" }
+serde_json = "1.0.154"
+unicode-width = "0.2.3"
+
+[lints]
+workspace = true

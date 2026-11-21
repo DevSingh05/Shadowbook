@@ -95,6 +95,16 @@ pub struct ServerConfig {
     pub data_dir: Option<PathBuf>,
     /// Seconds between periodic snapshots.
     pub snapshot_interval_secs: u64,
+    /// Record every run with the Flight Recorder when a directory for it is known
+    /// ([`ServerConfig::recording_dir`]).
+    pub record: bool,
+    /// Where sessions are recorded. Defaults to `<data_dir>/recordings`; with neither set,
+    /// nothing is recorded.
+    pub record_dir: Option<PathBuf>,
+    /// Start a new segment file of the recording past this many MiB.
+    pub record_segment_mb: u64,
+    /// Seconds of exchange time between recording checkpoints (what seeking starts from).
+    pub record_checkpoint_secs: u64,
     /// Replay a recording instead of connecting to mainnet.
     pub replay: Option<ReplayConfig>,
     /// A coin with no upstream frame for this long is stale: orders in it are refused.
@@ -142,6 +152,10 @@ impl Default for ServerConfig {
             default_source: DefaultSource::Testnet,
             data_dir: None,
             snapshot_interval_secs: 60,
+            record: true,
+            record_dir: None,
+            record_segment_mb: 256,
+            record_checkpoint_secs: 60,
             replay: None,
             stale_after_ms: 10_000,
             max_coins: 50,
@@ -155,5 +169,18 @@ impl Default for ServerConfig {
             ip_rate_limit: true,
             admin_token: None,
         }
+    }
+}
+
+impl ServerConfig {
+    /// The directory sessions are recorded in: `record_dir`, else `<data_dir>/recordings`;
+    /// `None` when `record` is off or neither is set.
+    pub fn recording_dir(&self) -> Option<PathBuf> {
+        if !self.record {
+            return None;
+        }
+        self.record_dir
+            .clone()
+            .or_else(|| self.data_dir.as_ref().map(|d| d.join("recordings")))
     }
 }

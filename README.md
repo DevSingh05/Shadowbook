@@ -83,9 +83,79 @@ cargo run -p shadowbook -- serve --replay fixtures/ws/BTC.all.jsonl --replay-pac
 
 ## Flight Recorder
 
-Every run is logged as a stream of events: what the market did, what the bot asked for, what filled. The simulation core is deterministic, so a recording replays to exactly the same result.
+Every run is logged: what the market did, what the bot asked for, what filled. The engine is deterministic, so a recording replays to exactly the same state.
 
-The plan is a terminal UI that scrubs through a session like race telemetry, so you can stop on the exact tick where a strategy went wrong and see the book, the position and the decision side by side.
+```sh
+cargo run -p shadowbook -- serve --record rec/      # live runs record to ./data/recordings by default
+cargo run -p shadowbook -- sessions --dir rec/
+cargo run -p shadowbook -- replay latest --dir rec/ # re-runs the log; exits 1 at the first divergence
+```
+
+Bots can pin their reasoning to the tape. A note with a `cloid` is linked to the order carrying it (at once if that order is already placed); without one, to the next order request the address sends after the note:
+
+```sh
+curl -s localhost:3001/shadowbook/annotate -H 'content-type: application/json' -d '{
+  "user": "0xYourAddress", "kind": "decision", "text": "bid 0.001 BTC at 95000",
+  "data": {"rsi": 28}, "tags": ["llm"], "cloid": "0x000000000000000000000000000000ab"}'
+```
+
+```python
+requests.post(f"{base_url}/shadowbook/annotate", json={
+    "user": wallet.address, "kind": "prompt", "text": prompt, "decisionId": "d-17"})
+```
+
+`kind` is `observation`, `prompt`, `response`, `decision` or `note`; `time` defaults to engine time. Over the websocket, send a `post` request of type `annotate` with the same payload. `tools/annotate_order.py` places an order with the Python SDK and annotates it.
+
+## Scope
+
+`shadowbook scope` scrubs through a session like race telemetry: the equity trace with fills marked on it, positions, open orders, fills with where their liquidity came from, the mirrored book at the cursor, and the agent's notes up to it. The timeline along the bottom marks decisions, fills and liquidations like laps over the density of the tape.
+
+```sh
+cargo run -p shadowbook -- scope fixtures/sessions/demo   # the demo session in this repository
+cargo run -p shadowbook -- scope latest --dir rec/
+cargo run -p shadowbook -- scope --live                   # follow what a local server is recording
+```
+
+```text
+ ◣ SHADOWBOOK SCOPE │ BTC │ T+2:20.0 / 3:10.1 │ ❚❚ 1× │ 23:05:47.2Z │ demo           EQUITY 9,976.26  PnL -23.74 -0.24%
+▌ EQUITY  0x4d9b…2366 ─────────────────── high 10,000.34  low 9,974.26 ─  POSITIONS ──────────────────────────────── 1 ─
+ 10,002.43┤                                            │                  COIN       SIZE     ENTRY      uPnL       LIQ
+ 10,000.00┤▲┄┄┄┄┄┄┄┄┄┄┄┄⢀⣀⣀⡀▼▼⢦⣀⣀⣶⡀┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄│┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄   BTC    -0.20000  59,175.0     +1.90 107,700.6
+          ┤             ⢸  ⢹⡇     ⢧⣰⣆                  │
+          ┤            ⢀⡞  ⠈⠁       ⠘⠒⡆                │                  ORDERS ─────────────────────────────────── 1 ─
+          ┤⢀⡼⠉⠉⢳⢀⣀  ⢀⣀⣸⠉              ⠓⠒⢲              │                  SIDE TYPE         PRICE     SIZE    AHEAD~
+          ┤    ⠸⠼⠸⡄ ⡼ ⠉                 ⠸⠤⠤⠤⠤⡄         │                  BUY  LIMIT     59,100.0  0.20000         ? RO
+          ┤       ⠉⠉⠁                        ⠳⢤        │       ⢀▲⣀⣀⣀⣀⣀⣀
+          ┤                                   ⢸        │       ⣸
+          ┤                                   ⢸        │      ⡏⠁          BOOK  BTC ──────────────────── mark 59,165.5 ─
+          ┤                                   ⢸        │     ⢀⡇              59,168.0   0.33802 █▋
+          ┤                                   ▼⠒⠒⠒▼⡆   │    ⢸⠉               59,167.0   0.28907 █▍
+          ┤                                        ⡇ ⡞⠉⡇  9,976.26           59,166.0   1.83801 ████████▊
+          ┤                                        ⠉⠉⠁ ⠉⠉⠹⣄⡏             ┈┈ 59,165.50  spread 1.0 · 0.17 bp ┈┈┈┈┈┈┈┈┈┈┈┈
+  9,972.18┤                                            │                     59,165.0   4.80852 ███████████████████████
+ FILLS ───────────────────────────────── 7/8  ~ = estimated queue fill ─     59,164.0   0.59166 ██▉
+        T+ SIDE     PRICE     SIZE SOURCE      PnL    FEE DIR                59,163.0   1.26805 ██████▏
+▸   2:06.5 SELL  59,175.0  0.20000 TAKER         —   5.33 Open Short
+    1:53.4 SELL  59,191.0  0.20000 TAKER     -8.80   5.33 Close Long      AGENT ────────────────────────────────── 9/9 ─
+    0:58.7 SELL  59,262.0  0.03949 QUEUE~    +1.07   0.35 Close Long     ▌◆ DECISION T+2:06.3 d-3                → oid 6
+    0:55.4 SELL  59,262.0  0.01533 QUEUE~    +0.41   0.14 Close Long     ▌ SELL 0.2 BTC IOC; resting bid 0.2 at 59,100
+    0:55.2 SELL  59,262.0  0.00017 QUEUE~     0.00   0.00 Close Long     ▌ to cover.
+    0:54.5 SELL  59,262.0  0.04501 QUEUE~    +1.22   0.40 Close Long     ▌ cover 59100 · side sell · size 0.2
+    0:02.3 BUY   59,235.0  0.30000 TAKER         —   8.00 Open Long
+                                                                         ▌‹ RESPONSE T+2:06.3 d-3                → oid 6
+                                                                         ▌ Short 0.2 into the breakdown; cover
+                                                                         ▌ passively at 59,100.
+                                                                         ▌ confidence 0.64 · model demo-llm
+
+ TIMELINE ───────────────────────────────────────────────────────────────── ◆ decision  ‹› llm  ▲▼ fill  ✕ liquidation ─
+ AGENT  ◆                                ·                        ◆              ◆       │
+ FILLS ─▲──────────────────────────────▼─▼───────────────────────────────▼───────▼───────│────────────────▲────────────
+ TAPE  ▆▅▆▆▅▄▅▄▆▆▆▅▆▆▅▅▅█▆▇▆▅▅▆██▅▆▅▅▇▇▇▅▆▆▇▄▅▇▄▆▆▆▆▆▆▆▇▅▆▆▆▄▅▇▆▆▅▆▅▅▆▆▇▅▆▆▆▆▆▅▅▅▅▆▆▅▆▆▅▅▇▅▅▅▆▇▆▆▆▄█▆▆▇▆█▆▇▆▅▅▅█▆▇▆▆▇▆▆
+       ╵0:00            ╵0:30             ╵1:00             ╵1:30            ╵2:00       ▲ 2:20.0                ╵3:00
+ acct 0x4d9b…2366 (1/2) · 8 fills · 9 notes    ␣ play  ←→ step  ⇧←→ jump  [ ] speed  tab panel  a acct  ? help  q quit
+```
+
+The demo above: the bot asks a model, buys 0.3 BTC as taker, rests a stop below and a take-profit offer above. The offer fills from the estimated queue (`QUEUE~`: modelled from the mirrored book, not observed), the stop fires on the way down, and the bot shorts the breakdown. PnL is coloured like timing sectors: purple for the best so far, green when up, yellow when down. Keys: space plays, arrows step, shift+arrows jump between fills and notes, `[` `]` set the speed, `/` jumps to a time, `?` lists the rest. Below 80x24 the side panels fold away.
 
 ## Honest limits
 

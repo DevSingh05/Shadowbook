@@ -30,6 +30,85 @@ enum Cmd {
     /// Settings come from built-in defaults, then the config file, then flags.
     #[command(after_long_help = EXAMPLES)]
     Serve(Box<ServeArgs>),
+
+    /// Replay a Flight Recorder session and check it is deterministic.
+    ///
+    /// Re-applies every recorded engine input to the session's starting state and compares
+    /// each step's effects, every checkpoint and the final state (byte for byte) with the
+    /// recording. Exits with status 1 and reports the first divergence if anything differs.
+    #[command(after_long_help = REPLAY_EXAMPLES)]
+    Replay(ReplayArgs),
+
+    /// Scrub through a recorded session like race telemetry (terminal UI).
+    ///
+    /// Equity curve with fills, positions, open orders, fills with their liquidity source,
+    /// the mirrored book and the agent's annotations at the cursor, over a timeline of the
+    /// session. Press ? inside for the keys.
+    #[command(after_long_help = SCOPE_EXAMPLES)]
+    Scope(ScopeArgs),
+
+    /// List the recorded sessions in a directory.
+    Sessions {
+        /// Recording directory.
+        #[arg(long, value_name = "DIR", default_value = "data/recordings")]
+        dir: PathBuf,
+    },
+}
+
+const REPLAY_EXAMPLES: &str = "\
+Examples:
+  shadowbook replay 20261121T030800Z           a session under ./data/recordings
+  shadowbook replay data/recordings/20261121T030800Z --json
+  shadowbook replay latest --dir /tmp/rec";
+
+const SCOPE_EXAMPLES: &str = "\
+Examples:
+  shadowbook scope fixtures/sessions/demo      the demo session in this repository
+  shadowbook scope latest                      the newest session under ./data/recordings
+  shadowbook scope --live                      the session a local server is recording now
+  shadowbook scope --live --url http://127.0.0.1:3001";
+
+#[derive(Args)]
+struct ScopeArgs {
+    /// Session: a directory, a session name under --dir, or `latest`.
+    #[arg(required_unless_present = "live")]
+    session: Option<String>,
+
+    /// Directory that holds sessions by name.
+    #[arg(long, value_name = "DIR", default_value = "data/recordings")]
+    dir: PathBuf,
+
+    /// Attach to the session a running server is recording (asks its admin API), and follow
+    /// it as it grows.
+    #[arg(long, action = ArgAction::SetTrue, conflicts_with = "session")]
+    live: bool,
+
+    /// The server's base URL, for --live.
+    #[arg(long, value_name = "URL", default_value = "http://127.0.0.1:3001")]
+    url: String,
+
+    /// Admin token, when the server requires one (also read from SHADOWBOOK_ADMIN_TOKEN).
+    #[arg(
+        long,
+        value_name = "TOKEN",
+        env = "SHADOWBOOK_ADMIN_TOKEN",
+        hide_env_values = true
+    )]
+    admin_token: Option<String>,
+}
+
+#[derive(Args)]
+struct ReplayArgs {
+    /// Session: a directory, a session name under --dir, or `latest`.
+    session: String,
+
+    /// Directory that holds sessions by name.
+    #[arg(long, value_name = "DIR", default_value = "data/recordings")]
+    dir: PathBuf,
+
+    /// Print the report as JSON.
+    #[arg(long, action = ArgAction::SetTrue)]
+    json: bool,
 }
 
 const EXAMPLES: &str = "\
@@ -54,6 +133,10 @@ Config file (TOML), every key optional:
   default_source = \"testnet\"      # chain clients sign for: testnet | mainnet (also the
                                    # hyperliquidChain user-signed actions must carry)
   data_dir = \"data\"
+  record = true                    # Flight Recorder on whenever a directory is known
+  record_dir = \"data/recordings\"  # default: <data_dir>/recordings
+  record_segment_mb = 256          # new segment file past this size
+  record_checkpoint_secs = 60      # exchange time between checkpoints (seek granularity)
   liquidations = true              # liquidate below maintenance margin on mark updates
   liquidation_partial_threshold = \"100000\"   # notional above which 20% goes at a time
   ip_rate_limit = true             # mainnet's 1200 weight/min per IP, 429 + null past it
@@ -67,7 +150,9 @@ Admin API (loopback callers only, unless admin_token is set; then the token is r
   GET  /shadowbook/accounts                    POST /shadowbook/accounts/<addr>/fund {amount}
   GET  /shadowbook/config                      POST /shadowbook/accounts/<addr>/reset {balance?}
   GET  /shadowbook/events (NDJSON stream)      POST /shadowbook/agents {master, agent, name?}
-  DELETE /shadowbook/agents/<addr>             POST /shadowbook/mark {coin, markPx}";
+  DELETE /shadowbook/agents/<addr>             POST /shadowbook/mark {coin, markPx}
+  GET  /shadowbook/recordings                  POST /shadowbook/annotate {user, kind, text, ...}
+                                               (annotate is open to any caller)";
 
 #[derive(Clone, Copy, ValueEnum)]
 enum PaceArg {
@@ -146,9 +231,19 @@ struct ServeArgs {
     #[arg(long, value_name = "DIR")]
     data_dir: Option<PathBuf>,
 
-    /// Keep nothing on disk.
+    /// Keep nothing on disk (no snapshots; no recording unless --record is given).
     #[arg(long, action = ArgAction::SetTrue, conflicts_with = "data_dir")]
     no_persist: bool,
+
+    /// Record the run with the Flight Recorder into DIR (one sub-directory per run).
+    /// [default: <data dir>/recordings, so live runs record to ./data/recordings; replays
+    /// record only when asked]
+    #[arg(long, value_name = "DIR")]
+    record: Option<PathBuf>,
+
+    /// Do not record the run.
+    #[arg(long, action = ArgAction::SetTrue, conflicts_with = "record")]
+    no_record: bool,
 
     /// Run against a recording (fixtures/ws/*.all.jsonl format) instead of mainnet.
     #[arg(long, value_name = "RECORDING")]
@@ -297,6 +392,12 @@ fn build_config(args: &ServeArgs) -> anyhow::Result<ServerConfig> {
         // unless asked for.
         cfg.data_dir = Some(PathBuf::from("data"));
     }
+    if let Some(dir) = &args.record {
+        cfg.record = true;
+        cfg.record_dir = Some(dir.clone());
+    } else if args.no_record {
+        cfg.record = false;
+    }
     anyhow::ensure!(
         cfg.cancel_share >= Decimal::ZERO && cfg.cancel_share <= Decimal::ONE,
         "cancel_share must be between 0 and 1"
@@ -322,6 +423,10 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         "  paper accounts start with {} USDC; admin API at http://{addr}/shadowbook/health",
         cfg.starting_balance
     );
+    match server.state().rt.recording() {
+        Some(r) => eprintln!("  recording to {}", r.dir.display()),
+        None => eprintln!("  not recording (--record <dir> to record)"),
+    }
     if !addr.ip().is_loopback() && cfg.admin_token.is_none() {
         eprintln!(
             "  note: listening on {addr}; the admin API refuses non-loopback callers (set --admin-token to allow them)"
@@ -343,5 +448,160 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
 async fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
         Cmd::Serve(args) => serve(*args).await,
+        Cmd::Replay(args) => replay(&args),
+        Cmd::Scope(args) => scope(&args),
+        Cmd::Sessions { dir } => sessions(&dir),
     }
+}
+
+fn scope(args: &ScopeArgs) -> anyhow::Result<()> {
+    let path = if args.live {
+        live_session(&args.url, args.admin_token.as_deref())?
+    } else {
+        let name = args
+            .session
+            .as_deref()
+            .context("name a session, or pass --live")?;
+        resolve_session(name, &args.dir)?
+    };
+    sb_tui::run(&path, args.live)
+        .map_err(|e| anyhow::anyhow!("{e}"))
+        .with_context(|| format!("scope of {}", path.display()))
+}
+
+/// Asks a running server (`GET /shadowbook/recordings`) which session it is recording.
+fn live_session(url: &str, token: Option<&str>) -> anyhow::Result<PathBuf> {
+    let listing = http_get_json(url, "/shadowbook/recordings", token)?;
+    let current = listing["current"]
+        .as_str()
+        .with_context(|| format!("{url} is not recording (start it with --record <dir>)"))?;
+    let dir = listing["dir"]
+        .as_str()
+        .context("the server did not say where it records")?;
+    let path = PathBuf::from(dir).join(current);
+    anyhow::ensure!(
+        path.is_dir(),
+        "the server records to {}, which is not visible from here (a relative directory is \
+         relative to where the server was started)",
+        path.display()
+    );
+    Ok(path)
+}
+
+/// A minimal HTTP/1.0 GET of a JSON document from a plain `http://` server, enough for the
+/// local admin API without pulling an HTTP client into the binary.
+fn http_get_json(base: &str, path: &str, token: Option<&str>) -> anyhow::Result<serde_json::Value> {
+    use std::io::{Read, Write};
+    let rest = base
+        .strip_prefix("http://")
+        .with_context(|| format!("{base}: only http:// URLs are supported for --live"))?;
+    let authority = rest.split('/').next().unwrap_or(rest);
+    let host_port = if authority.contains(':') {
+        authority.to_string()
+    } else {
+        format!("{authority}:80")
+    };
+    let mut stream = std::net::TcpStream::connect(&host_port)
+        .with_context(|| format!("connecting to {host_port}; is `shadowbook serve` running?"))?;
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+    let auth = token.map_or(String::new(), |t| format!("Authorization: Bearer {t}\r\n"));
+    write!(
+        stream,
+        "GET {path} HTTP/1.0\r\nHost: {authority}\r\nAccept: application/json\r\n{auth}\r\n"
+    )?;
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw)?;
+    let text = String::from_utf8_lossy(&raw);
+    let (head, body) = text
+        .split_once("\r\n\r\n")
+        .context("malformed HTTP response")?;
+    let status = head.split_whitespace().nth(1).unwrap_or("");
+    anyhow::ensure!(
+        status == "200",
+        "GET {path}: HTTP {status}: {}",
+        body.trim()
+    );
+    serde_json::from_str(body).with_context(|| format!("GET {path}: not JSON"))
+}
+
+fn resolve_session(name: &str, dir: &std::path::Path) -> anyhow::Result<PathBuf> {
+    let direct = PathBuf::from(name);
+    if direct.is_dir() {
+        return Ok(direct);
+    }
+    if name == "latest" {
+        let sessions = sb_recorder::list_sessions(dir)?;
+        return sessions
+            .last()
+            .map(|s| s.path.clone())
+            .with_context(|| format!("no sessions in {}", dir.display()));
+    }
+    let named = dir.join(name);
+    anyhow::ensure!(
+        named.is_dir(),
+        "no session {name:?} (neither a directory nor a session in {})",
+        dir.display()
+    );
+    Ok(named)
+}
+
+fn replay(args: &ReplayArgs) -> anyhow::Result<()> {
+    let path = resolve_session(&args.session, &args.dir)?;
+    let session =
+        sb_recorder::Session::open(&path).with_context(|| format!("opening {}", path.display()))?;
+    for w in session.warnings() {
+        eprintln!("warning: {w}");
+    }
+    let started = std::time::Instant::now();
+    let report = session.replay()?;
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!("session     {}", report.session);
+        println!(
+            "steps       {} replayed, {} checkpoints matched, in {:.2?}",
+            report.steps,
+            report.checkpoints_checked,
+            started.elapsed()
+        );
+        println!("annotations {}", session.annotations().len());
+        let final_state = match (report.closed, report.final_state_matched) {
+            (true, true) => "identical (byte for byte)",
+            (true, false) => "NOT checked: replay stopped first",
+            (false, _) => "not recorded (the session was not closed cleanly)",
+        };
+        println!("final state {final_state}");
+        match &report.divergence {
+            None => println!("result      deterministic"),
+            Some(d) => {
+                println!("result      DIVERGED after step {} ({})", d.seq, d.what);
+                println!("  at        {}", d.at);
+                println!("  first     {}", d.detail);
+            }
+        }
+    }
+    if !report.ok() {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+fn sessions(dir: &std::path::Path) -> anyhow::Result<()> {
+    let sessions = sb_recorder::list_sessions(dir)?;
+    if sessions.is_empty() {
+        println!("no sessions in {}", dir.display());
+    }
+    for s in sessions {
+        let state = match &s.meta {
+            Some(m) => format!("closed, {} steps, {} annotations", m.steps, m.annotations),
+            None => "open or interrupted".to_string(),
+        };
+        println!(
+            "{}  {} segment(s), {:.1} MiB, {state}",
+            s.session,
+            s.segments,
+            s.bytes as f64 / 1_048_576.0
+        );
+    }
+    Ok(())
 }

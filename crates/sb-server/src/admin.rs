@@ -14,6 +14,8 @@
 //! | `DELETE /shadowbook/agents/{agent}` | Deregister an agent wallet |
 //! | `POST /shadowbook/mark` `{coin, markPx}` | Override a mark price; runs triggers and liquidations |
 //! | `GET /shadowbook/events` | Engine effects as newline-delimited JSON, live |
+//! | `GET /shadowbook/recordings` | Flight Recorder sessions on disk, and the one being recorded |
+//! | `POST /shadowbook/annotate` `{user, kind, text?, time?, data?, tags?, cloid?, decisionId?}` | Attach a note to the recording (open to any caller, like `/exchange`) |
 
 use std::net::SocketAddr;
 
@@ -31,7 +33,10 @@ use sb_types::HexAddress;
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
+use sb_recorder::{AnnotationKind, AnnotationRequest, Input};
+
 use crate::format;
+use crate::runtime::RuntimeError;
 use crate::state::{AGENT_DEFAULT_LIFETIME_MS, AgentInfo, Shared};
 
 /// The admin routes, to be nested under `/shadowbook`.
@@ -46,7 +51,10 @@ pub fn router(state: Shared) -> Router<Shared> {
         .route("/agents/{agent}", delete(remove_agent))
         .route("/mark", post(set_mark))
         .route("/events", get(events))
+        .route("/recordings", get(recordings))
         .layer(axum::middleware::from_fn_with_state(state, guard))
+        // Bots annotate from wherever they trade, so this one is not behind the admin guard.
+        .route("/annotate", post(annotate_route))
 }
 
 /// Admits loopback callers when no admin token is configured, and only requests carrying the
@@ -288,12 +296,11 @@ async fn reset(
             _ => return bad("\"balance\" must be a non-negative decimal"),
         },
     };
-    let a = addr.clone();
-    if let Err(e) = state
-        .rt
-        .mutate(move |e| ((), e.reset_account(&a, balance)))
-        .await
-    {
+    let input = Input::ResetAccount {
+        address: addr.clone(),
+        balance,
+    };
+    if let Err(e) = state.rt.apply(input).await {
         return unavailable(e);
     }
     match account_row(&state, addr).await {
@@ -313,14 +320,11 @@ async fn set_mark(State(state): State<Shared>, Json(body): Json<Value>) -> Respo
         Some(d) if d > Decimal::ZERO => d,
         _ => return bad("\"markPx\" must be a positive decimal"),
     };
-    let c = coin.clone();
     let result = state
         .rt
-        .mutate(move |e| {
-            if e.asset(&c).is_none() {
-                return (false, Vec::new());
-            }
-            (true, e.set_mark(&c, mark_px))
+        .apply(Input::SetMark {
+            coin: coin.clone(),
+            mark_px,
         })
         .await;
     match result {
@@ -414,6 +418,114 @@ async fn events(State(state): State<Shared>) -> Response {
         axum::http::HeaderValue::from_static("application/x-ndjson"),
     );
     r
+}
+
+/// `GET /shadowbook/recordings`: the sessions in the recording directory, oldest first, and the
+/// name of the one being written.
+async fn recordings(State(state): State<Shared>) -> Response {
+    let current = state.rt.recording().map(|r| r.session.clone());
+    let Some(dir) = state.cfg.recording_dir() else {
+        return Json(json!({"dir": null, "current": current, "sessions": []})).into_response();
+    };
+    let listed = tokio::task::spawn_blocking({
+        let dir = dir.clone();
+        move || sb_recorder::list_sessions(&dir)
+    })
+    .await;
+    match listed {
+        Ok(Ok(sessions)) => {
+            let rows: Vec<Value> = sessions
+                .into_iter()
+                .map(|s| {
+                    let recording = current.as_deref() == Some(s.session.as_str());
+                    json!({
+                        "session": s.session,
+                        "path": s.path,
+                        "segments": s.segments,
+                        "bytes": s.bytes,
+                        "recording": recording,
+                        "closed": s.meta.as_ref().is_some_and(|m| m.closed),
+                        "meta": s.meta,
+                    })
+                })
+                .collect();
+            Json(json!({"dir": dir, "current": current, "sessions": rows})).into_response()
+        }
+        Ok(Err(e)) => unavailable(e),
+        Err(e) => unavailable(e),
+    }
+}
+
+async fn annotate_route(State(state): State<Shared>, body: axum::body::Bytes) -> Response {
+    let body: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(e) => return bad(format!("body is not JSON: {e}")),
+    };
+    match annotate(&state, &body).await {
+        Ok(v) => Json(v).into_response(),
+        Err((status, message)) => (status, Json(json!({"error": message}))).into_response(),
+    }
+}
+
+/// Parses an annotation body and stores it. Shared by `POST /shadowbook/annotate` and the
+/// websocket `post` request of type `annotate`. The answer is the stored annotation.
+pub async fn annotate(state: &Shared, body: &Value) -> Result<Value, (StatusCode, String)> {
+    let request = annotation_request(body).map_err(|m| (StatusCode::BAD_REQUEST, m))?;
+    match state.rt.annotate(request).await {
+        Ok(a) => {
+            serde_json::to_value(a).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+        }
+        Err(e @ RuntimeError::NotRecording) => Err((StatusCode::CONFLICT, e.to_string())),
+        Err(e) => Err((StatusCode::SERVICE_UNAVAILABLE, e.to_string())),
+    }
+}
+
+fn annotation_request(body: &Value) -> Result<AnnotationRequest, String> {
+    let text_field = |name: &str| -> Result<Option<String>, String> {
+        match body.get(name) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s.clone())),
+            Some(_) => Err(format!("\"{name}\" must be a string")),
+        }
+    };
+    let user = text_field("user")?.ok_or("missing \"user\"")?;
+    let user = HexAddress::parse(&user)
+        .map(|a| a.as_str().to_string())
+        .map_err(|_| format!("invalid address {user:?}"))?;
+    let kind = text_field("kind")?.ok_or("missing \"kind\"")?;
+    let kind = AnnotationKind::parse(&kind).ok_or_else(|| {
+        format!("\"kind\" must be observation, prompt, response, decision or note, not {kind:?}")
+    })?;
+    let time = match body.get("time") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_u64()
+                .ok_or("\"time\" must be milliseconds since the epoch")?,
+        ),
+    };
+    let tags = match body.get("tags") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|t| t.as_str().map(str::to_string))
+            .collect::<Option<Vec<_>>>()
+            .ok_or("\"tags\" must be a list of strings")?,
+        Some(_) => return Err("\"tags\" must be a list of strings".into()),
+    };
+    let decision_id = match text_field("decisionId")? {
+        Some(d) => Some(d),
+        None => text_field("decision_id")?,
+    };
+    Ok(AnnotationRequest {
+        user,
+        time,
+        kind,
+        text: text_field("text")?.unwrap_or_default(),
+        data: body.get("data").cloned().unwrap_or(Value::Null),
+        tags,
+        cloid: text_field("cloid")?,
+        decision_id,
+    })
 }
 
 #[cfg(test)]

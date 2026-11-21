@@ -1,0 +1,422 @@
+//! The scope on the recorded demo session (`fixtures/sessions/demo`): what the main screen
+//! shows at several cursor positions, every terminal size, the overlays, and the keys.
+//!
+//! `docs/img/scope.txt` is the main screen at 120x36 and is checked here as a snapshot; after
+//! a deliberate change to the drawing, rewrite it with
+//! `SB_WRITE_SCOPE=1 cargo test -p sb-tui --test scope`.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use sb_tui::{App, Liquidity, Model, Overlay, Panel, Theme, ui};
+
+fn repo() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn demo() -> App {
+    let model = Model::open(repo().join("fixtures/sessions/demo")).expect("demo session opens");
+    App::new(model, Theme::carbon())
+}
+
+fn render(app: &mut App, w: u16, h: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+    terminal.draw(|f| ui::draw(app, f)).unwrap();
+    ui::buffer_text(terminal.backend().buffer())
+}
+
+fn key(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+fn shift(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::SHIFT)
+}
+
+/// The cursor `secs` into the session.
+fn at(app: &mut App, secs: u64) {
+    let t = app.model.start_ms + secs * 1000;
+    app.set_cursor(t);
+}
+
+#[test]
+fn the_demo_session_loads_with_its_trades_and_notes() {
+    let app = demo();
+    let m = &app.model;
+    assert_eq!(m.session.id(), "demo");
+    assert!(m.session.is_closed());
+    assert_eq!(m.coins, ["BTC"]);
+    assert_eq!(m.accounts.len(), 2, "the bot and a second account");
+    let span = m.end_ms - m.start_ms;
+    assert!(
+        (180_000..200_000).contains(&span),
+        "about 190 s, got {span}"
+    );
+    assert_eq!(m.step_times.len() as u64, m.session.steps());
+
+    // The bot is the busiest account, so it is selected first.
+    let bot = app.account().unwrap().to_string();
+    let fills: Vec<_> = m.fills_of(&bot).collect();
+    assert!(
+        fills
+            .iter()
+            .any(|f| f.liquidity == Liquidity::Taker && f.buy)
+    );
+    assert!(fills.iter().any(|f| f.liquidity == Liquidity::Queue));
+    // The stop fired: a taker sell of the rest of the long at a loss.
+    assert!(
+        fills
+            .iter()
+            .any(|f| !f.buy && f.liquidity == Liquidity::Taker && f.closed_pnl.is_sign_negative())
+    );
+    // Fills of one order at one moment are merged into a row.
+    assert!(fills.iter().any(|f| f.pieces > 1));
+    assert_eq!(m.annotations_of(&bot).count(), 9);
+    assert_eq!(m.session.annotations().len(), 10);
+
+    // Equity starts at the starting balance and ends where the engine does.
+    assert_eq!(m.starting_equity(&bot), Some(10_000.0));
+    let end = m.session.state_at(m.end_ms).unwrap();
+    let last = end
+        .account(&bot)
+        .unwrap()
+        .equity
+        .to_string()
+        .parse::<f64>()
+        .unwrap();
+    assert!((m.equity_at(&bot, m.end_ms).unwrap() - last).abs() < 1e-6);
+}
+
+#[test]
+fn the_main_screen_at_the_start() {
+    let mut app = demo();
+    let screen = render(&mut app, 120, 36);
+    for want in [
+        "SHADOWBOOK",
+        "BTC",
+        "T+0:00.0 / 3:10.1",
+        "❚❚ 1×",
+        "EQUITY  0x",
+        "POSITIONS",
+        "flat",
+        "no open orders",
+        "no fills yet",
+        "BOOK  BTC",
+        "no annotations yet at this moment",
+        "TIMELINE",
+        "TAPE",
+        "q quit",
+    ] {
+        assert!(screen.contains(want), "{want:?} missing:\n{screen}");
+    }
+}
+
+#[test]
+fn the_main_screen_after_the_entry() {
+    let mut app = demo();
+    at(&mut app, 10);
+    let screen = render(&mut app, 120, 36);
+    for want in [
+        "T+0:10.0",
+        "+0.30000",
+        "59,235.0",
+        "STOP MKT",
+        "59,195.0",
+        "ALO",
+        "59,262.0",
+        "spread 1.0",
+        "TAKER",
+        "Open Long",
+        "DECISION",
+        "BUY 0.3 BTC IOC, stop 59,195",
+        "RESPONSE",
+        "→ oid 1",
+        "1/8",
+    ] {
+        assert!(screen.contains(want), "{want:?} missing:\n{screen}");
+    }
+    // The stop has not fired yet, and the short is still to come.
+    assert!(!screen.contains("Open Short"), "{screen}");
+}
+
+#[test]
+fn the_main_screen_at_the_end() {
+    let mut app = demo();
+    app.handle_key(key(KeyCode::Char('G')));
+    let screen = render(&mut app, 120, 36);
+    for want in [
+        "T+3:10.1 / 3:10.1",
+        "flat",
+        "no open orders",
+        "Close Short",
+        "QUEUE~",
+        "+15.00",
+        "8/8",
+        "9/9",
+    ] {
+        assert!(screen.contains(want), "{want:?} missing:\n{screen}");
+    }
+}
+
+#[test]
+fn the_main_screen_matches_the_readme_snapshot() {
+    let mut app = demo();
+    at(&mut app, 140);
+    let screen = render(&mut app, 120, 36);
+    let path = repo().join("docs/img/scope.txt");
+    if std::env::var_os("SB_WRITE_SCOPE").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &screen).unwrap();
+    }
+    let saved = std::fs::read_to_string(&path).expect("docs/img/scope.txt exists");
+    assert_eq!(
+        screen, saved,
+        "the main screen changed; see the module docs"
+    );
+}
+
+#[test]
+fn every_terminal_size_draws_without_panicking() {
+    let mut app = demo();
+    at(&mut app, 100);
+    for w in [
+        0u16, 1, 2, 10, 39, 40, 41, 60, 79, 80, 81, 100, 120, 200, 300,
+    ] {
+        for h in [0u16, 1, 2, 5, 11, 12, 13, 20, 23, 24, 25, 36, 60, 100] {
+            render(&mut app, w, h);
+            app.overlay = Some(Overlay::Help);
+            render(&mut app, w, h);
+            app.overlay = Some(Overlay::Accounts { selected: 1 });
+            render(&mut app, w, h);
+            app.overlay = None;
+        }
+    }
+    let tiny = render(&mut app, 39, 11);
+    assert!(tiny.contains("Terminal too small"), "{tiny}");
+    let compact = render(&mut app, 79, 23);
+    assert!(compact.contains("EQUITY"), "{compact}");
+    assert!(compact.contains("FILLS"), "the timeline still shows");
+    assert!(!compact.contains("POSITIONS"), "{compact}");
+    assert!(compact.contains("80x24 shows every panel"), "{compact}");
+    let full = render(&mut app, 80, 24);
+    assert!(
+        full.contains("POSITIONS") && full.contains("AGENT"),
+        "{full}"
+    );
+}
+
+#[test]
+fn overlays_draw_over_the_panels() {
+    let mut app = demo();
+    app.handle_key(key(KeyCode::Char('?')));
+    let help = render(&mut app, 120, 36);
+    assert!(help.contains("keys and colours"), "{help}");
+    assert!(help.contains("QUEUE~ CHURN~ fills are modelled"), "{help}");
+    app.handle_key(key(KeyCode::Esc));
+    assert_eq!(app.overlay, None);
+
+    app.handle_key(key(KeyCode::Char('a')));
+    let accounts = render(&mut app, 120, 36);
+    assert!(accounts.contains("ACCOUNT"), "{accounts}");
+    assert!(accounts.contains("8 fills"), "{accounts}");
+    app.handle_key(key(KeyCode::Esc));
+
+    app.handle_key(key(KeyCode::Char('/')));
+    for c in "soon".chars() {
+        app.handle_key(key(KeyCode::Char(c)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    let jump = render(&mut app, 120, 36);
+    assert!(
+        jump.contains("JUMP TO") && jump.contains("not a time"),
+        "{jump}"
+    );
+}
+
+#[test]
+fn keys_play_step_jump_and_choose() {
+    let mut app = demo();
+    let start = app.model.start_ms;
+
+    // Space plays; time advances at the playback speed; ] and [ change it.
+    app.handle_key(key(KeyCode::Char(' ')));
+    assert!(app.playing);
+    app.tick(Duration::from_millis(500));
+    assert_eq!(app.cursor_ms, start + 500);
+    app.handle_key(key(KeyCode::Char(']')));
+    app.handle_key(key(KeyCode::Char(']')));
+    assert_eq!(app.speed(), 5.0);
+    app.tick(Duration::from_secs(1));
+    assert_eq!(app.cursor_ms, start + 5_500);
+    app.handle_key(key(KeyCode::Char('[')));
+    assert_eq!(app.speed(), 2.0);
+    app.handle_key(key(KeyCode::Char(' ')));
+    assert!(!app.playing);
+    app.tick(Duration::from_secs(1));
+    assert_eq!(app.cursor_ms, start + 5_500, "paused");
+
+    // Arrows step; g and G go to the ends.
+    let step = app.step_ms();
+    app.handle_key(key(KeyCode::Right));
+    assert_eq!(app.cursor_ms, start + 5_500 + step);
+    app.handle_key(key(KeyCode::Left));
+    app.handle_key(key(KeyCode::Left));
+    assert_eq!(app.cursor_ms, start + 5_500 - step);
+    app.handle_key(key(KeyCode::Char('G')));
+    assert_eq!(app.cursor_ms, app.model.end_ms);
+    app.handle_key(key(KeyCode::Right));
+    assert_eq!(app.cursor_ms, app.model.end_ms, "clamped");
+    app.handle_key(key(KeyCode::Char('g')));
+    assert_eq!(app.cursor_ms, start);
+
+    // Shift+arrows jump between the selected account's fills and annotations.
+    let marks = app.mark_times();
+    assert!(marks.len() >= 10);
+    app.handle_key(shift(KeyCode::Right));
+    assert_eq!(app.cursor_ms, marks[0]);
+    app.handle_key(shift(KeyCode::Right));
+    assert_eq!(app.cursor_ms, marks[1]);
+    app.handle_key(shift(KeyCode::Left));
+    assert_eq!(app.cursor_ms, marks[0]);
+    app.handle_key(shift(KeyCode::Left));
+    assert_eq!(app.cursor_ms, marks[0], "nothing earlier");
+    assert!(app.message.as_deref().unwrap().contains("no earlier"));
+    app.handle_key(key(KeyCode::Char('n')));
+    assert_eq!(app.cursor_ms, marks[1]);
+
+    // Playing from the end starts over; playback stops at the end.
+    app.handle_key(key(KeyCode::Char('G')));
+    app.handle_key(key(KeyCode::Char(' ')));
+    assert_eq!(app.cursor_ms, start);
+    app.tick(Duration::from_secs(10_000));
+    assert_eq!(app.cursor_ms, app.model.end_ms);
+    assert!(!app.playing);
+
+    // Tab cycles the panels both ways.
+    assert_eq!(app.focus, Panel::Equity);
+    app.handle_key(key(KeyCode::Tab));
+    assert_eq!(app.focus, Panel::Positions);
+    app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+    app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+    assert_eq!(app.focus, Panel::Agent);
+    app.handle_key(key(KeyCode::Down));
+    assert_eq!(app.notes_scroll, 1);
+
+    // a chooses the account, c the coin.
+    let first = app.account().unwrap().to_string();
+    app.handle_key(key(KeyCode::Char('a')));
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Down));
+    assert_eq!(
+        app.overlay,
+        Some(Overlay::Accounts { selected: 1 }),
+        "clamped"
+    );
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.overlay, None);
+    assert_ne!(app.account().unwrap(), first);
+    app.handle_key(key(KeyCode::Char('c')));
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.coin(), Some("BTC"));
+
+    // / jumps to a typed time.
+    app.handle_key(key(KeyCode::Char('/')));
+    for c in "1:00".chars() {
+        app.handle_key(key(KeyCode::Char(c)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.cursor_ms, start + 60_000);
+
+    // ? opens help, any key closes it, q quits.
+    app.handle_key(key(KeyCode::Char('?')));
+    assert_eq!(app.overlay, Some(Overlay::Help));
+    app.handle_key(key(KeyCode::Char('x')));
+    assert_eq!(app.overlay, None);
+    assert!(!app.quit);
+    app.handle_key(key(KeyCode::Char('q')));
+    assert!(app.quit);
+}
+
+#[test]
+fn scrolling_stops_at_the_last_row_so_up_moves_at_once() {
+    let mut app = demo();
+    app.set_cursor(app.model.end_ms);
+    let acct = app.account().unwrap().to_string();
+    let fills = app.model.fills_of(&acct).count();
+    let notes = app.model.annotations_of(&acct).count();
+    assert!(fills > 1 && notes > 1);
+
+    while app.focus != Panel::Fills {
+        app.handle_key(key(KeyCode::Tab));
+    }
+    for _ in 0..100 {
+        app.handle_key(key(KeyCode::Down));
+    }
+    assert_eq!(app.fills_scroll, fills - 1);
+    app.handle_key(key(KeyCode::Up));
+    assert_eq!(app.fills_scroll, fills - 2, "one press up moves the list");
+
+    while app.focus != Panel::Agent {
+        app.handle_key(key(KeyCode::Tab));
+    }
+    for _ in 0..100 {
+        app.handle_key(key(KeyCode::Down));
+    }
+    assert_eq!(app.notes_scroll, notes - 1);
+    app.handle_key(key(KeyCode::Up));
+    assert_eq!(app.notes_scroll, notes - 2);
+}
+
+#[test]
+fn tape_density_counts_every_step_once() {
+    let app = demo();
+    let m = &app.model;
+    for buckets in [1usize, 2, 7, 33, 113, 500, 4000] {
+        let mut naive = vec![0u32; buckets];
+        for t in &m.step_times {
+            if let Some(b) = m.bucket(*t, buckets) {
+                naive[b] += 1;
+            }
+        }
+        assert_eq!(m.density(buckets), naive, "{buckets} buckets");
+    }
+    assert!(m.density(0).is_empty());
+}
+
+#[test]
+fn the_compact_status_bar_keeps_a_gap_before_the_keys() {
+    let mut app = demo();
+    let screen = render(&mut app, 40, 12);
+    let status = screen.lines().nth(11).unwrap();
+    assert!(
+        !status.contains("panel?"),
+        "message runs into the keys: {status:?}"
+    );
+}
+
+#[test]
+fn the_cursor_label_on_the_axis_is_not_glued_to_a_cut_tick_label() {
+    let mut app = demo();
+    let span = app.model.end_ms - app.model.start_ms;
+    // Compact screens (14 rows) keep this cheap; the timeline is drawn the same way.
+    for w in (40u16..=260).step_by(3) {
+        for frac in [0u64, 50, 97, 100] {
+            app.set_cursor(app.model.start_ms + span * frac / 100);
+            let screen = render(&mut app, w, 14);
+            let axis = screen.lines().nth(12).unwrap();
+            let label = format!(
+                " {}",
+                sb_tui::fmt::offset(app.cursor_ms - app.model.start_ms)
+            );
+            let at = axis
+                .find(&label)
+                .unwrap_or_else(|| panic!("{w} wide at {frac}%: no {label:?} in {axis:?}"));
+            // A whole tick label such as `0:16` may stand before it; a cut one (`0:`) may not.
+            let before = axis[..at].trim_end_matches(' ');
+            assert!(!before.ends_with(':'), "{w} wide at {frac}%: {axis:?}");
+        }
+    }
+}

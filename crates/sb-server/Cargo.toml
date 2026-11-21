@@ -14,6 +14,7 @@ rust_decimal = "1.43.0"
 sb-core = { version = "0.1.0", path = "../sb-core" }
 sb-engine = { version = "0.1.0", path = "../sb-engine" }
 sb-feed = { version = "0.1.0", path = "../sb-feed" }
+sb-recorder = { version = "0.1.0", path = "../sb-recorder" }
 sb-signing = { version = "0.1.0", path = "../sb-signing" }
 sb-types = { version = "0.1.0", path = "../sb-types" }
 serde = { version = "1.0.229", features = ["derive"] }

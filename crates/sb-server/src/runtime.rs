@@ -13,6 +13,13 @@
 //! sees the book as of its modelled arrival, and only then is the caller answered. Nothing is
 //! ever decided on a book older than the command.
 //!
+//! # Recording
+//!
+//! With a [`Recorder`] the task logs every engine input it applies, in order, with the effects
+//! it returned (the Flight Recorder, `sb-recorder`). Every way into the engine goes through
+//! the task as a typed [`Input`], so the log replays to the same state; views get read-only
+//! access.
+//!
 //! When the feed's stream ends (a replay ran out of recording) the task keeps exchange time
 //! moving with a synthetic clock that follows the wall clock, so commands still land, against
 //! the last book of the recording.
@@ -22,8 +29,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use std::path::PathBuf;
+
 use sb_core::MarketEvent;
 use sb_engine::{Command, CommandOutcome, Effect, Engine, Submission};
+use sb_recorder::{Annotation, AnnotationRequest, Input, Recorder, SessionMeta};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 /// Effects of one engine step, with the exchange time they happened at.
@@ -57,9 +67,24 @@ pub enum RuntimeError {
     /// The feed did not move past the command's arrival time in time.
     #[error("timed out waiting for market data to pass the order's arrival time")]
     Timeout,
+    /// Annotations need a recording.
+    #[error("recording is off: start the server with --record <dir> or a data directory")]
+    NotRecording,
+    /// The recorder could not write.
+    #[error("recorder: {0}")]
+    Recorder(String),
 }
 
-type EngineFn = Box<dyn FnOnce(&mut Engine) -> Vec<Effect> + Send>;
+type ViewFn = Box<dyn FnOnce(&Engine) + Send>;
+
+/// The session being recorded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordingInfo {
+    /// Session name.
+    pub session: String,
+    /// Session directory.
+    pub dir: PathBuf,
+}
 
 enum Msg {
     Submit {
@@ -69,7 +94,18 @@ enum Msg {
         immediate: bool,
         reply: oneshot::Sender<CommandOutcome>,
     },
-    With(EngineFn),
+    View(ViewFn),
+    Apply {
+        input: Input,
+        reply: oneshot::Sender<bool>,
+    },
+    Annotate {
+        request: AnnotationRequest,
+        reply: oneshot::Sender<Result<Annotation, RuntimeError>>,
+    },
+    Finish {
+        reply: oneshot::Sender<Option<SessionMeta>>,
+    },
 }
 
 /// A cheap handle on the engine task.
@@ -79,16 +115,28 @@ pub struct Runtime {
     effects: broadcast::Sender<Arc<EffectBatch>>,
     notes: broadcast::Sender<MarketNote>,
     feed_ended: Arc<AtomicBool>,
+    recording: Option<RecordingInfo>,
 }
 
 impl Runtime {
-    /// Starts the engine task. `events` is the feed's stream; `latency_ms` the modelled delay.
-    pub fn spawn(engine: Engine, events: mpsc::Receiver<MarketEvent>, latency_ms: u64) -> Self {
+    /// Starts the engine task. `events` is the feed's stream; `latency_ms` the modelled delay;
+    /// `recorder` logs every input when given.
+    pub fn spawn(
+        engine: Engine,
+        events: mpsc::Receiver<MarketEvent>,
+        latency_ms: u64,
+        recorder: Option<Recorder>,
+    ) -> Self {
         let (tx, rx) = mpsc::channel(1024);
         let (effects, _) = broadcast::channel(4096);
         let (notes, _) = broadcast::channel(8192);
         let feed_ended = Arc::new(AtomicBool::new(false));
+        let recording = recorder.as_ref().map(|r| RecordingInfo {
+            session: r.session_id().to_string(),
+            dir: r.dir().to_path_buf(),
+        });
         let task = Task {
+            recorder,
             feed_ended: feed_ended.clone(),
             synthetic_since: None,
             engine,
@@ -104,7 +152,13 @@ impl Runtime {
             effects,
             notes,
             feed_ended,
+            recording,
         }
+    }
+
+    /// The session being recorded, if any.
+    pub fn recording(&self) -> Option<&RecordingInfo> {
+        self.recording.as_ref()
     }
 
     /// True once the market event stream has ended (a replay ran out of recording) and exchange
@@ -177,23 +231,44 @@ impl Runtime {
         T: Send + 'static,
         F: FnOnce(&Engine) -> T + Send + 'static,
     {
-        self.mutate(move |e| (f(e), Vec::new())).await
-    }
-
-    /// Runs `f` with mutable access; the effects it returns are published like any others.
-    pub async fn mutate<T, F>(&self, f: F) -> Result<T, RuntimeError>
-    where
-        T: Send + 'static,
-        F: FnOnce(&mut Engine) -> (T, Vec<Effect>) + Send + 'static,
-    {
         let (reply, rx) = oneshot::channel();
-        let boxed: EngineFn = Box::new(move |e| {
-            let (value, fx) = f(e);
-            let _ = reply.send(value);
-            fx
+        let boxed: ViewFn = Box::new(move |e| {
+            let _ = reply.send(f(e));
         });
         self.tx
-            .send(Msg::With(boxed))
+            .send(Msg::View(boxed))
+            .await
+            .map_err(|_| RuntimeError::Closed)?;
+        rx.await.map_err(|_| RuntimeError::Closed)
+    }
+
+    /// Applies an input at once (admin changes) and records it. Returns whether it changed
+    /// anything; its effects are published like any others.
+    pub async fn apply(&self, input: Input) -> Result<bool, RuntimeError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Msg::Apply { input, reply })
+            .await
+            .map_err(|_| RuntimeError::Closed)?;
+        rx.await.map_err(|_| RuntimeError::Closed)
+    }
+
+    /// Stores an annotation in the recording, at the engine's current position in the log.
+    pub async fn annotate(&self, request: AnnotationRequest) -> Result<Annotation, RuntimeError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Msg::Annotate { request, reply })
+            .await
+            .map_err(|_| RuntimeError::Closed)?;
+        rx.await.map_err(|_| RuntimeError::Closed)?
+    }
+
+    /// Closes the recording: writes the final state and the session summary. Later inputs are
+    /// not recorded. `None` when nothing was being recorded.
+    pub async fn finish_recording(&self) -> Result<Option<SessionMeta>, RuntimeError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Msg::Finish { reply })
             .await
             .map_err(|_| RuntimeError::Closed)?;
         rx.await.map_err(|_| RuntimeError::Closed)
@@ -201,6 +276,7 @@ impl Runtime {
 }
 
 struct Task {
+    recorder: Option<Recorder>,
     feed_ended: Arc<AtomicBool>,
     /// Set when the feed's stream has ended: the instant exchange time was last advanced to.
     synthetic_since: Option<Instant>,
@@ -247,6 +323,22 @@ impl Task {
                 },
                 _ = ticker.tick(), if !feed_open => self.synthetic_tick(),
             }
+            if let Some(r) = self.recorder.as_mut()
+                && let Err(e) = r.flush()
+            {
+                tracing::error!(error = %e, "recording stopped: flushing failed");
+                self.recorder = None;
+            }
+        }
+    }
+
+    /// Logs one applied input. A recorder that cannot write is dropped (the engine goes on).
+    fn record(&mut self, input: &Input, fx: &[Effect]) {
+        if let Some(r) = self.recorder.as_mut()
+            && let Err(e) = r.step(input, fx, &self.engine)
+        {
+            tracing::error!(error = %e, "recording stopped: writing failed");
+            self.recorder = None;
         }
     }
 
@@ -266,6 +358,9 @@ impl Task {
 
     fn on_event(&mut self, ev: &MarketEvent) {
         let fx = self.engine.apply_event(ev);
+        if self.recorder.is_some() {
+            self.record(&Input::Event(ev.clone()), &fx);
+        }
         self.publish(fx);
         let note = match ev {
             MarketEvent::Book { coin, .. } => Some(MarketNote::Book(coin.clone())),
@@ -281,9 +376,29 @@ impl Task {
 
     fn on_msg(&mut self, msg: Msg) {
         match msg {
-            Msg::With(f) => {
-                let fx = f(&mut self.engine);
+            Msg::View(f) => f(&self.engine),
+            Msg::Apply { input, reply } => {
+                let (changed, fx) = input.apply(&mut self.engine);
+                self.record(&input, &fx);
+                let _ = reply.send(changed);
                 self.publish(fx);
+            }
+            Msg::Annotate { request, reply } => {
+                let result = match self.recorder.as_mut() {
+                    None => Err(RuntimeError::NotRecording),
+                    Some(r) => r
+                        .annotate(request, &self.engine)
+                        .map_err(|e| RuntimeError::Recorder(e.to_string())),
+                };
+                let _ = reply.send(result);
+            }
+            Msg::Finish { reply } => {
+                let meta = self.recorder.take().and_then(|r| {
+                    r.finish(&self.engine)
+                        .map_err(|e| tracing::error!(error = %e, "closing the recording failed"))
+                        .ok()
+                });
+                let _ = reply.send(meta);
             }
             Msg::Submit {
                 account,
@@ -307,10 +422,14 @@ impl Task {
                     tx_hash,
                 };
                 if immediate {
-                    let fx = self.engine.execute(submission);
+                    let input = Input::Execute(submission);
+                    let (_, fx) = input.apply(&mut self.engine);
+                    self.record(&input, &fx);
                     self.publish(fx);
                 } else {
-                    self.engine.submit(submission);
+                    let input = Input::Submit(submission);
+                    input.apply(&mut self.engine);
+                    self.record(&input, &[]);
                 }
             }
         }

@@ -278,6 +278,11 @@ impl Conn {
                     status => Some(wrap("error", &status_text(status))),
                 }
             }
+            // Shadowbook's own: attach a note to the Flight Recorder (`POST /shadowbook/annotate`).
+            "annotate" => match crate::admin::annotate(&self.state, payload).await {
+                Ok(v) => Some(wrap("annotate", &v.to_string())),
+                Err((_, message)) => Some(wrap("error", &Value::String(message).to_string())),
+            },
             _ => None,
         }
     }
