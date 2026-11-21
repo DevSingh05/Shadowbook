@@ -11,11 +11,12 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use rust_decimal::Decimal;
 use sb_engine::Effect;
-use sb_types::common::{Candle, CandleInterval, PerpAssetCtx};
+use sb_types::common::{Candle, CandleInterval, L2Book, Leverage, PerpAssetCtx};
 use sb_types::ws::{
-    ClientMessage, ServerMessage, Subscription, SubscriptionAck, SubscriptionMethod, UserEvent,
-    WebData3, WebData3DexState, WebData3UserState, WsActiveAssetCtx, WsClearinghouseState,
-    WsOpenOrders, WsSpotState, WsTrade, WsUserFills, WsUserFundings, WsUserNonFundingLedgerUpdates,
+    ClientMessage, L2Data, L2Diff, L2DiffLevel, ServerMessage, Subscription, SubscriptionAck,
+    SubscriptionMethod, UserEvent, WebData3, WebData3DexState, WebData3UserState, WsActiveAssetCtx,
+    WsActiveAssetData, WsClearinghouseState, WsOpenOrders, WsSpotState, WsTrade, WsUserFills,
+    WsUserFundings, WsUserNonFundingLedgerUpdates,
 };
 use sb_types::{InfoRequest, Num};
 use serde_json::{Value, json};
@@ -34,6 +35,9 @@ const FUNDING_SNAPSHOT_ROWS: usize = 100;
 const CTX_INTERVAL: Duration = Duration::from_secs(1);
 /// Fallback interval of `l2Book` pushes when the feed has no slow-channel frames to relay.
 const L2BOOK_INTERVAL: Duration = Duration::from_millis(12_300);
+/// Poll interval of aggregated `fast` and `l2` books (mainnet pushes about every 0.54 s; one
+/// poll a second keeps the upstream weight at 120 per minute however many clients subscribe).
+const AGGREGATED_FAST_INTERVAL: Duration = Duration::from_secs(1);
 
 enum Kind {
     /// No per-subscription state: pure event channels.
@@ -55,6 +59,20 @@ enum Kind {
     /// Pushed on a timer (and early when `due` is pulled forward by an effect).
     Timed {
         due: Instant,
+    },
+    /// An aggregated book (`nSigFigs`/`mantissa`), polled from upstream's `l2Book` (the feed
+    /// keeps only the full-precision book). `l2` sends diffs, else full `l2Book` frames.
+    Polled {
+        request: Value,
+        every: Duration,
+        due: Instant,
+        last: Option<L2Book>,
+        fast: bool,
+        l2: bool,
+    },
+    /// The full-precision `l2` channel: the feed's book, as diffs against the last one sent.
+    L2 {
+        last: Option<L2Book>,
     },
 }
 
@@ -289,13 +307,30 @@ impl Conn {
                 n_sig_figs,
                 mantissa,
                 fast,
-            } => {
-                // Aggregated books would need an upstream subscription per connection; only the
-                // full-precision book the engine uses is served.
-                if n_sig_figs.is_some()
-                    || mantissa.is_some()
-                    || self.state.market.ensure_coin(coin).await.is_err()
-                {
+            } if n_sig_figs.is_some() || mantissa.is_some() => {
+                let Some(request) = aggregated_request(coin, *n_sig_figs, *mantissa) else {
+                    return self.bad_subscription(&sub);
+                };
+                let every = if *fast {
+                    AGGREGATED_FAST_INTERVAL
+                } else {
+                    L2BOOK_INTERVAL
+                };
+                let Some(book) = self.poll_book(&request, every, *fast).await else {
+                    return self.bad_subscription(&sub);
+                };
+                snapshot.push(frame(&ServerMessage::L2Book(book.clone())));
+                Kind::Polled {
+                    request,
+                    every,
+                    due: now + every,
+                    last: Some(book),
+                    fast: *fast,
+                    l2: false,
+                }
+            }
+            Subscription::L2Book { coin, fast, .. } => {
+                if self.state.market.ensure_coin(coin).await.is_err() {
                     return self.bad_subscription(&sub);
                 }
                 let mut last_time = 0;
@@ -308,11 +343,60 @@ impl Conn {
                     last_push: now,
                 }
             }
+            Subscription::L2 { c, s, m } if s.is_some() || m.is_some() => {
+                let Some(request) = aggregated_request(c, *s, *m) else {
+                    return self.bad_subscription(&sub);
+                };
+                let Some(book) = self
+                    .poll_book(&request, AGGREGATED_FAST_INTERVAL, false)
+                    .await
+                else {
+                    return self.bad_subscription(&sub);
+                };
+                snapshot.push(frame(&ServerMessage::L2(L2Data::Snapshot(book.clone()))));
+                Kind::Polled {
+                    request,
+                    every: AGGREGATED_FAST_INTERVAL,
+                    due: now + AGGREGATED_FAST_INTERVAL,
+                    last: Some(book),
+                    fast: false,
+                    l2: true,
+                }
+            }
+            Subscription::L2 { c, .. } => {
+                if self.state.market.ensure_coin(c).await.is_err() {
+                    return self.bad_subscription(&sub);
+                }
+                let book = cache.coin(c).and_then(|x| x.book).map(|mut b| {
+                    info::fill_order_counts(&mut b);
+                    b.coin.clone_from(c);
+                    b
+                });
+                if let Some(b) = &book {
+                    snapshot.push(frame(&ServerMessage::L2(L2Data::Snapshot(b.clone()))));
+                }
+                Kind::L2 { last: book }
+            }
+            Subscription::ActiveAssetData { user, coin } => {
+                if self.state.market.perp(coin).is_none() {
+                    self.out
+                        .push(frame(&ServerMessage::invalid_subscription(&sub)));
+                    return Flow::Continue;
+                }
+                self.seen(user.as_str()).await;
+                let _ = self.state.market.ensure_coin(coin).await;
+                Kind::Timed { due: now }
+            }
             Subscription::Trades { coin } => {
                 if self.state.market.ensure_coin(coin).await.is_err() {
                     return self.bad_subscription(&sub);
                 }
                 let mut trades = cache.recent_trades(coin);
+                if trades.is_empty() {
+                    // Nothing has printed since the coin was subscribed: seed the snapshot from
+                    // upstream's `recentTrades` (issue #38).
+                    trades = self.upstream_trades(coin).await;
+                }
                 let last = trades.last().map(trade_key).unwrap_or((0, 0));
                 let from = trades.len().saturating_sub(SNAPSHOT_ROWS);
                 let trades = trades.split_off(from);
@@ -420,11 +504,8 @@ impl Conn {
                 self.seen(user.as_str()).await;
                 Kind::Plain
             }
-            // Channels Shadowbook does not serve: the `l2` diff stream, per-user trade limits,
-            // TWAP state and the combined per-dex state.
-            Subscription::L2 { .. }
-            | Subscription::ActiveAssetData { .. }
-            | Subscription::UserTwapSliceFills { .. }
+            // Channels Shadowbook does not serve: TWAP state and the combined per-dex state.
+            Subscription::UserTwapSliceFills { .. }
             | Subscription::UserTwapHistory { .. }
             | Subscription::TwapStates { .. }
             | Subscription::AllDexsClearinghouseState { .. }
@@ -454,6 +535,87 @@ impl Conn {
 
     async fn seen(&self, user: &str) {
         self.state.note_user(user).await;
+    }
+
+    /// Upstream's most recent trades of `coin`, oldest first. Empty when upstream has none or
+    /// cannot be reached.
+    async fn upstream_trades(&self, coin: &str) -> Vec<WsTrade> {
+        let request = json!({"type": "recentTrades", "coin": coin});
+        let up = self
+            .state
+            .market
+            .upstream(&request, Duration::from_secs(1))
+            .await;
+        if up.status != 200 {
+            return Vec::new();
+        }
+        let mut trades: Vec<WsTrade> = serde_json::from_slice(&up.body).unwrap_or_default();
+        trades.sort_by_key(trade_key);
+        trades
+    }
+
+    /// One aggregated book from upstream, cached for `ttl` across connections.
+    async fn poll_book(&self, request: &Value, ttl: Duration, fast: bool) -> Option<L2Book> {
+        let up = self.state.market.upstream(request, ttl).await;
+        if up.status != 200 {
+            return None;
+        }
+        let mut book: L2Book = serde_json::from_slice(&up.body).ok()?;
+        // The `/info` answer carries `spread`; the documented websocket frames do not (whether
+        // aggregated frames do is unverified).
+        book.spread = None;
+        if fast {
+            for side in &mut book.levels {
+                side.truncate(5);
+            }
+        }
+        book.fast = fast;
+        Some(book)
+    }
+
+    /// Pushes the polled aggregated books that are due.
+    async fn push_polled(&mut self, idle: Duration) {
+        let now = Instant::now();
+        let mut due = Vec::new();
+        for (i, s) in self.subs.iter_mut().enumerate() {
+            if let Kind::Polled {
+                request,
+                every,
+                due: at,
+                fast,
+                ..
+            } = &mut s.kind
+                && *at <= now
+            {
+                *at = now + *every;
+                due.push((i, request.clone(), *every, *fast));
+            }
+        }
+        for (i, request, every, fast) in due {
+            let Some(book) = self.poll_book(&request, every, fast).await else {
+                continue;
+            };
+            let Some(Sub {
+                kind: Kind::Polled { last, l2, .. },
+                ..
+            }) = self.subs.get_mut(i)
+            else {
+                continue;
+            };
+            let text = if *l2 {
+                last.as_ref()
+                    .and_then(|prev| book_diff(prev, &book))
+                    .map(|diff| frame(&ServerMessage::L2(L2Data::Update(diff))))
+            } else if last.as_ref().is_none_or(|prev| prev.time != book.time) {
+                Some(frame(&ServerMessage::L2Book(book.clone())))
+            } else {
+                None
+            };
+            *last = Some(book);
+            if let Some(text) = text {
+                self.stream(text, idle);
+            }
+        }
     }
 
     async fn initial_candle(&self, coin: &str, interval: CandleInterval) -> Option<Candle> {
@@ -496,6 +658,27 @@ impl Conn {
                         *last_push = Instant::now();
                         frames.push(frame(&ServerMessage::L2Book(book)));
                     }
+                }
+                (Subscription::L2 { c: coin, .. }, Kind::L2 { last }, MarketNote::Book(c))
+                    if c == coin =>
+                {
+                    let Some(mut book) = cache.coin(coin).and_then(|x| x.book) else {
+                        continue;
+                    };
+                    book.coin.clone_from(coin);
+                    match last.as_ref() {
+                        Some(prev) => {
+                            if let Some(diff) = book_diff(prev, &book) {
+                                frames.push(frame(&ServerMessage::L2(L2Data::Update(diff))));
+                            }
+                        }
+                        None => {
+                            let mut first = book.clone();
+                            info::fill_order_counts(&mut first);
+                            frames.push(frame(&ServerMessage::L2(L2Data::Snapshot(first))));
+                        }
+                    }
+                    *last = Some(book);
                 }
                 (Subscription::Bbo { coin }, Kind::Bbo { last }, MarketNote::Bbo(c))
                     if c == coin =>
@@ -611,7 +794,8 @@ impl Conn {
                 }
                 (
                     Subscription::ClearinghouseState { user, .. }
-                    | Subscription::OpenOrders { user, .. },
+                    | Subscription::OpenOrders { user, .. }
+                    | Subscription::ActiveAssetData { user, .. },
                     Kind::Timed { due },
                 ) => {
                     // State channels are pushed on change as well as on their timer.
@@ -636,6 +820,7 @@ impl Conn {
 
     async fn on_tick(&mut self, idle: Duration) {
         self.push_timed(idle).await;
+        self.push_polled(idle).await;
     }
 
     /// Sends every timed channel that is due and schedules its next push.
@@ -740,6 +925,16 @@ impl Conn {
                     orders,
                 })))
             }
+            Subscription::ActiveAssetData { user, coin } => {
+                let sz_decimals = state.market.perp(coin)?.sz_decimals;
+                let (u, c) = (user.as_str().to_string(), coin.clone());
+                let data = state
+                    .rt
+                    .view(move |e| active_asset_data(e, &u, &c, sz_decimals))
+                    .await
+                    .ok()??;
+                Some(frame(&ServerMessage::ActiveAssetData(data)))
+            }
             Subscription::WebData3 { user } => {
                 let dexes = state.market.cache().metas().len().max(1);
                 Some(frame(&ServerMessage::WebData3(WebData3 {
@@ -787,11 +982,7 @@ fn fills_of(batch: &EffectBatch, user: &str) -> Vec<sb_types::common::Fill> {
 
 /// The `l2Book` frame for a coin: upstream's own slow-channel frame when the feed keeps one
 /// (20 levels with order counts), else the diff-maintained book; five levels when `fast`.
-fn l2_frame(
-    cache: &sb_feed::MarketCache,
-    coin: &str,
-    fast: bool,
-) -> Option<sb_types::common::L2Book> {
+fn l2_frame(cache: &sb_feed::MarketCache, coin: &str, fast: bool) -> Option<L2Book> {
     let c = cache.coin(coin)?;
     let mut book = if fast {
         c.book?
@@ -875,4 +1066,102 @@ async fn asset_ctx(state: &Shared, coin: &str) -> Option<PerpAssetCtx> {
     let (meta, ctxs): sb_types::info::MetaAndAssetCtxs = serde_json::from_slice(&up.body).ok()?;
     let index = meta.universe.iter().position(|a| a.name == coin)?;
     ctxs.into_iter().nth(index)
+}
+
+/// The upstream `l2Book` request for an aggregated book, `None` for parameters mainnet refuses
+/// (`nSigFigs` 2-5, `mantissa` 2 or 5 and only with `nSigFigs: 5`; 1 is the default).
+fn aggregated_request(coin: &str, n_sig_figs: Option<u8>, mantissa: Option<u8>) -> Option<Value> {
+    let mantissa = mantissa.filter(|m| *m != 1);
+    match (n_sig_figs, mantissa) {
+        (Some(5), Some(m @ (2 | 5))) => {
+            Some(json!({"type": "l2Book", "coin": coin, "nSigFigs": 5, "mantissa": m}))
+        }
+        (Some(n @ 2..=5), None) => Some(json!({"type": "l2Book", "coin": coin, "nSigFigs": n})),
+        _ => None,
+    }
+}
+
+/// The `l2` diff from `prev` to `next` (`websocket.md` 5.3): per side, the indexes of `prev`
+/// levels whose price is gone, then every `next` level that is new or resized. `None` when
+/// nothing changed.
+fn book_diff(prev: &L2Book, next: &L2Book) -> Option<L2Diff> {
+    let mut l: [Vec<L2DiffLevel>; 2] = [Vec::new(), Vec::new()];
+    let mut r: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
+    for side in 0..2 {
+        let (old, new) = (&prev.levels[side], &next.levels[side]);
+        for (i, level) in old.iter().enumerate() {
+            if !new.iter().any(|n| n.px == level.px) {
+                r[side].push(u32::try_from(i).unwrap_or(u32::MAX));
+            }
+        }
+        for level in new {
+            if !old.iter().any(|o| o.px == level.px && o.sz == level.sz) {
+                l[side].push(L2DiffLevel {
+                    p: level.px,
+                    s: level.sz,
+                });
+            }
+        }
+    }
+    if l.iter().all(Vec::is_empty) && r.iter().all(Vec::is_empty) {
+        return None;
+    }
+    Some(L2Diff {
+        c: next.coin.clone(),
+        t: next.time,
+        l,
+        r,
+    })
+}
+
+/// `activeAssetData` for one user and perp. `availableToTrade` is the free margin (account
+/// value less margin in use) on both sides; `maxTradeSzs` is that margin times the coin's
+/// leverage at the mark price, rounded down to the size decimals, plus the position on the side
+/// that reduces it. Mainnet's exact formula (margin tiers, the closing side) is not measured.
+fn active_asset_data(
+    e: &sb_engine::Engine,
+    user: &str,
+    coin: &str,
+    sz_decimals: u32,
+) -> Option<WsActiveAssetData> {
+    let mark = e.reference_px(coin)?;
+    let leverage = e.leverage_of(user, coin);
+    let cs = e.clearinghouse_state(user);
+    let free =
+        (cs.margin_summary.account_value - cs.margin_summary.total_margin_used).max(Decimal::ZERO);
+    let szi = e
+        .account(user)
+        .and_then(|a| a.positions.get(coin))
+        .map_or(Decimal::ZERO, |p| p.szi);
+    let opening = if mark.is_zero() {
+        Decimal::ZERO
+    } else {
+        free * Decimal::from(leverage) / mark
+    };
+    let round = |d: Decimal| {
+        d.round_dp_with_strategy(sz_decimals, rust_decimal::RoundingStrategy::ToZero)
+            .normalize()
+    };
+    let buy = round(opening + (-szi).max(Decimal::ZERO));
+    let sell = round(opening + szi.max(Decimal::ZERO));
+    let leverage = if e.is_isolated(user, coin) {
+        Leverage::Isolated {
+            value: leverage,
+            raw_usd: Num(e
+                .account(user)
+                .and_then(|a| a.positions.get(coin))
+                .map_or(Decimal::ZERO, |p| p.iso_raw_usd)),
+        }
+    } else {
+        Leverage::Cross { value: leverage }
+    };
+    let free = Num(free.round_dp(6).normalize());
+    Some(WsActiveAssetData {
+        user: user.to_string(),
+        coin: coin.to_string(),
+        leverage,
+        max_trade_szs: [Num(buy), Num(sell)],
+        available_to_trade: [free, free],
+        mark_px: Num(mark.normalize()),
+    })
 }

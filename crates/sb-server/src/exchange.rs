@@ -40,6 +40,9 @@ fn unsupported(what: &str) -> Reply {
 /// `v: 29` (testnet capture 38).
 const ERR_UNRECOVERABLE: &str = "Unable to recover signer.";
 
+/// The address an `approveAgent` names to deregister an agent.
+const ZERO_ADDRESS: &str = "0x0000000000000000000000000000000000000000";
+
 /// A user-signed action whose `hyperliquidChain` is not the mirror's network (testnet capture
 /// 30; the mirror image on mainnet is presumed to use the same text, UNVERIFIED).
 const ERR_WRONG_CHAIN: &str = "Mainnet and testnet require different signature.";
@@ -150,29 +153,22 @@ pub async fn handle(state: &AppState, body: Value) -> Reply {
         }
     };
 
-    // 3. Signer -> account: a known account or registered agent, else an address already seen
-    // in a user-scoped /info request, else the configured default source.
-    let lookup = candidates.clone();
-    let known = match state
-        .rt
-        .view(move |e| {
-            lookup
-                .iter()
-                .find_map(|c| e.resolve_signer(c).map(|a| (c.clone(), a.to_string())))
-        })
-        .await
-    {
-        Ok(k) => k,
-        Err(e) => return err(format!("Shadowbook: {e}")),
+    // 3. Signer -> account (ARCHITECTURE, Signer resolution).
+    let wall = state.wall_ms();
+    let needs_no_account = matches!(
+        typed,
+        Action::L1(L1Action::SetReferrer { .. } | L1Action::Noop)
+    );
+    let resolved = match resolve(state, &candidates, &default_candidate, wall).await {
+        Ok(r) => r,
+        Err(m) => return err(m),
     };
-    let (signer, account) = match known {
-        Some(pair) => pair,
-        None => {
-            let seen = {
-                let reg = state.registry();
-                candidates.iter().find(|c| reg.seen.contains(*c)).cloned()
-            };
-            let signer = seen.unwrap_or(default_candidate);
+    let (signer, account) = match resolved {
+        Resolved::Known { signer, account } => (signer, account),
+        Resolved::Retired(agent) => {
+            return err(format!("User or API Wallet {agent} does not exist."));
+        }
+        Resolved::Unknown { signer, guessed } => {
             if !state.cfg.auto_create {
                 // Hyperliquid words this differently for the two signing schemes (testnet
                 // captures 01 and 27/28).
@@ -183,6 +179,20 @@ pub async fn handle(state: &AppState, body: Value) -> Reply {
                     Action::L1(_) => format!("User or API Wallet {signer} does not exist."),
                 });
             }
+            if guessed && needs_no_account {
+                // Neither candidate is known and the action changes nothing the engine holds:
+                // remember both candidates, fund nobody, and let a read or a later action pick
+                // the real one (issue #37).
+                return pending_action(
+                    state,
+                    &typed,
+                    &candidates,
+                    nonce,
+                    expires_after,
+                    vault,
+                    wall,
+                );
+            }
             if let Err(e) = state
                 .rt
                 .execute(&signer, eng::Command::CreateAccount { balance: None })
@@ -190,13 +200,19 @@ pub async fn handle(state: &AppState, body: Value) -> Reply {
             {
                 return err(format!("Shadowbook: {e}"));
             }
-            tracing::info!(account = %signer, "created paper account");
+            {
+                let mut reg = state.registry();
+                reg.bind(&signer);
+                if guessed && let Some(other) = candidates.iter().find(|c| **c != signer) {
+                    reg.provisional.insert(signer.clone(), other.clone());
+                }
+            }
+            tracing::info!(account = %signer, provisional = guessed, "created paper account");
             (signer.clone(), signer)
         }
     };
 
     // 4. Nonce (per signer, against the wall clock the client's nonces come from), expiry, vault.
-    let wall = state.wall_ms();
     if let Err(message) = state.registry().use_nonce(&signer, nonce, wall) {
         return err(message);
     }
@@ -224,6 +240,148 @@ pub async fn handle(state: &AppState, body: Value) -> Reply {
         Action::L1(l1) => l1_action(state, &account, l1, tx_hash, exchange_offset).await,
         Action::UserSigned(a) => user_signed(state, &signer, &account, a).await,
     }
+}
+
+/// Who an exchange action is from.
+enum Resolved {
+    /// A live agent (acting for its master) or an existing account.
+    Known { signer: String, account: String },
+    /// A candidate is an agent that expired or was deregistered, and no candidate is an account.
+    Retired(String),
+    /// No account yet. `guessed` is true when neither candidate was known in any way and
+    /// `signer` is only the configured default source's candidate.
+    Unknown { signer: String, guessed: bool },
+}
+
+/// Picks the signer among the recovered candidates, in order: a live registered agent or an
+/// existing account; an address a user-scoped read named; a candidate an earlier action from
+/// an unknown signer also recovered to (the wrong candidate is a different random address for
+/// every signature, so a repeat is the real one); the default source's candidate. A provisional
+/// account opened on the wrong candidate is moved to the real one here.
+async fn resolve(
+    state: &AppState,
+    candidates: &[String],
+    default_candidate: &str,
+    wall: u64,
+) -> Result<Resolved, String> {
+    let lookup = candidates.to_vec();
+    let accounts: Vec<bool> = state
+        .rt
+        .view(move |e| lookup.iter().map(|c| e.has_account(c)).collect())
+        .await
+        .map_err(|e| format!("Shadowbook: {e}"))?;
+    let mut retired = None;
+    let mut known = None;
+    {
+        let reg = state.registry();
+        for (c, has_account) in candidates.iter().zip(&accounts) {
+            match reg.agent_master(c, wall) {
+                Ok(Some(master)) => {
+                    known = Some((c.clone(), master.to_string()));
+                    break;
+                }
+                Err(()) if !has_account => {
+                    retired.get_or_insert_with(|| c.clone());
+                }
+                _ if *has_account => {
+                    known = Some((c.clone(), c.clone()));
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Some((signer, account)) = known {
+        if signer == account {
+            // A second signature recovering to an account confirms it.
+            let binding = state.registry().bind(&signer);
+            if let crate::state::Binding::Move { from } = binding {
+                tracing::warn!(%from, to = %signer, "both candidates hold accounts; not moving");
+            }
+        }
+        return Ok(Resolved::Known { signer, account });
+    }
+    if let Some(agent) = retired {
+        return Ok(Resolved::Retired(agent));
+    }
+    let (seen, repeated) = {
+        let reg = state.registry();
+        (
+            candidates.iter().find(|c| reg.seen.contains(*c)).cloned(),
+            candidates
+                .iter()
+                .find(|c| reg.is_unbound_candidate(c))
+                .cloned(),
+        )
+    };
+    if let Some(signer) = repeated {
+        let binding = state.registry().bind(&signer);
+        if let crate::state::Binding::Move { from } = binding
+            && state.move_account(&from, &signer).await
+        {
+            return Ok(Resolved::Known {
+                account: signer.clone(),
+                signer,
+            });
+        }
+        return Ok(Resolved::Unknown {
+            signer,
+            guessed: false,
+        });
+    }
+    if let Some(signer) = seen {
+        return Ok(Resolved::Unknown {
+            signer,
+            guessed: false,
+        });
+    }
+    Ok(Resolved::Unknown {
+        signer: default_candidate.to_string(),
+        guessed: candidates.len() > 1,
+    })
+}
+
+/// Answers an action that needs no account from a signer neither of whose candidates is known:
+/// the nonce is recorded for both candidates and the effect is kept with the pending signer.
+fn pending_action(
+    state: &AppState,
+    typed: &Action,
+    candidates: &[String],
+    nonce: u64,
+    expires_after: Option<u64>,
+    vault: Option<sb_signing::Address>,
+    wall: u64,
+) -> Reply {
+    {
+        let mut reg = state.registry();
+        for c in candidates {
+            if let Err(message) = reg.use_nonce(c, nonce, wall) {
+                return err(message);
+            }
+        }
+    }
+    if let Some(t) = expires_after
+        && t < wall
+    {
+        return err(format!(
+            "Action expired: expiresAfter {t} is before the current time {wall}."
+        ));
+    }
+    if let Some(v) = vault {
+        return err(format!(
+            "Vault not registered: {v}. Shadowbook has no vaults or sub-accounts."
+        ));
+    }
+    let referrer = match typed {
+        Action::L1(L1Action::SetReferrer { code }) => Some(code.clone()),
+        _ => None,
+    };
+    state.registry().add_pending(candidates, referrer);
+    tracing::info!(
+        ?candidates,
+        "unknown signer kept pending; no account created"
+    );
+    Reply::json(&ExchangeResponse::default_ok())
 }
 
 #[derive(Clone, Copy)]
@@ -258,6 +416,22 @@ async fn user_signed(
                 Some((n, t)) => (n.to_string(), t.trim().parse::<u64>().ok()),
                 None => (raw_name, None),
             };
+            if agent == ZERO_ADDRESS {
+                // Approving the zero address deregisters the agent of that name (the unnamed one
+                // for an empty name). What the Hyperliquid UI sends to remove an API wallet;
+                // the exact semantics on mainnet are UNVERIFIED.
+                let mut reg = state.registry();
+                let target = reg
+                    .agents
+                    .iter()
+                    .find(|(_, i)| i.master == account && i.name == name)
+                    .map(|(a, _)| a.clone());
+                if let Some(t) = target {
+                    reg.remove_agent(&t);
+                    tracing::info!(agent = %t, master = %account, "agent deregistered");
+                }
+                return Reply::json(&ExchangeResponse::default_ok());
+            }
             match state
                 .rt
                 .execute(
@@ -274,14 +448,17 @@ async fn user_signed(
             }
             let valid_until =
                 valid_until.unwrap_or_else(|| state.wall_ms() + AGENT_DEFAULT_LIFETIME_MS);
-            state.registry().agents.insert(
-                agent,
+            let replaced = state.registry().approve_agent(
+                &agent,
                 AgentInfo {
                     master: account.to_string(),
                     name,
                     valid_until,
                 },
             );
+            if !replaced.is_empty() {
+                tracing::info!(?replaced, master = %account, "agents replaced");
+            }
             Reply::json(&ExchangeResponse::default_ok())
         }
         UserSignedAction::ApproveBuilderFee(a) => {

@@ -40,17 +40,25 @@ bot ──HTTP/WS──> sb-server ──commands──> sb-engine <──events
 
 - **Market data** (`meta`, `l2Book`, `allMids`, candles, funding history): served from the feed's cache or proxied upstream unchanged.
 - **Account data** (`clearinghouseState`, `openOrders`, `userFills`, `orderStatus`): served from the engine's paper state.
+- **IP rate limit**: `/info` and `/exchange` draw on a token bucket per client IP, 1200 weight refilled at 20 per second, with mainnet's weights (`trading-rules.md` 13.1; per-item surcharges are charged after the answer). Past it the answer is mainnet's `429` with the JSON body `null`. Websocket `post` requests and the admin API are not counted.
+- **Admin API** (`/shadowbook/`): loopback callers only (`403` otherwise) unless `admin_token` is set, in which case every caller needs `Authorization: Bearer <token>` (`401` otherwise).
 - **Exchange actions**: the body is parsed into typed actions (any wire-type error, an unknown action type included, is Hyperliquid's plain-text 422), the signature is recovered over the action's canonical re-serialisation, the address is mapped to a paper account (agent wallets resolve to their master), the action is validated with Hyperliquid's own rules, then applied to the engine after the modelled delay. Check order and error strings follow the testnet captures in `docs/compat/testnet-rejections.md`.
 
 ## Fill model
 
 - **Taker orders** walk the real book at arrival time and pay taker fees.
 - **Resting orders** join the back of the queue at their price level. The queue ahead shrinks when trades print at that price and, by a configurable share, when the level's size drops without a trade (cancels). The order fills, possibly partly, when the queue ahead reaches zero and further volume trades through. Each order also tracks an optimistic and a pessimistic bound. The full rules are in `docs/spec/market-data-measurements.md` section 8.
+- **Hidden churn** (rule 3b, issue #39): `bbo` and `l2` levels carry an order count. Orders leaving while the size holds, or joining while it does not grow, mean orders were cancelled and replaced inside one sample. That turnover always moves the optimistic bound and moves the point estimate by a per-coin `churn_share`.
+- **Per-coin settings**: `EngineConfig::queue` holds `cancel_share` and `churn_share` per coin; other coins use the global `cancel_share`. Defaults come from `docs/accuracy.md`: BTC 0.8, ETH 0.0, `churn_share` 0 (it did not improve the point estimate on both coins).
 - Orders larger than a set share of visible depth are flagged, because the simulation cannot model the market reacting to them.
 
 ## Accounts
 
 A paper account is created and funded with a configurable starting balance the first time an address signs an action (`auto_create`) or is named by a user-scoped `/info` request or user websocket subscription (`fund_on_read`, `--no-fund-on-read` to turn it off). Bots such as nofx read their balance before they sign anything, so an address that is only queried must already look funded. A registered agent is never funded: it signs for its master. The server creates the account with an explicit `CreateAccount` command that the engine applies at its own exchange time, so the engine stays clock-free and the command log replays it. Nothing is ever sent to Hyperliquid on a user's behalf.
+
+**Memory is bounded per account** (`EngineConfig::retention`, issue #32). Open orders, positions, balances and leverage settings are kept forever. Closed history is capped: 2000 `historicalOrders` rows, 10000 fills, 10000 funding payments and 30 days of daily volume, which covers what Hyperliquid itself serves (2000 historical orders, the 10000 most recent fills, 15 days in `userFees`). The oldest rows go first, trimmed after each event or command once a list is an eighth over its cap, and reads only ever see the newest `cap` rows. A closed order whose last history row is dropped is forgotten with its cloid, so `orderStatus` then answers `unknownOid`. Pruning depends only on engine state, so replays and restored snapshots prune the same rows; snapshots written before the caps load with the defaults.
+
+**Snapshots.** With `data_dir` set, the engine and the server registry are written to `snapshot.json` periodically and on shutdown: to a temporary file that is flushed to disk and then renamed over the old one, so a crash leaves the previous snapshot or the new one, never a torn file. On load the engine applies a feed `Gap` event: the market moved while the server was down, so every resting order's queue estimate is marked as crossing a gap and its fills are tagged `Resync` until the next book sample at its price.
 
 ## What the measurements decided
 
@@ -66,7 +74,21 @@ These come from `docs/spec/market-data-measurements.md` and `docs/spec/client-co
 
 ## Signer resolution
 
-SDKs choose mainnet or testnet signing by comparing their base URL with the mainnet address, and the choice is not sent in the request. The server recovers the signer both ways and picks, in order: an address that is a registered agent or already a known account (with `fund_on_read` on, every address named by a user-scoped read is one); an address already seen in a user-scoped `/info` request (what still matters with `fund_on_read` off); the configured default.
+SDKs choose mainnet or testnet signing by comparing their base URL with the mainnet address, and the choice is not sent in the request. The server recovers the signer both ways. One candidate is the real signer; the other is an address nobody controls, and it is a different random address for every signature. The server picks, in order:
+
+1. a candidate that is a live registered agent (it acts for its master) or already an account (with `fund_on_read` on, every address named by a user-scoped read is one);
+2. a candidate that is an agent which expired or was deregistered: the action is refused with `User or API Wallet <address> does not exist.` instead of opening a fresh account for it;
+3. a candidate a user-scoped `/info` request or user subscription named (what still matters with `fund_on_read` off);
+4. a candidate an earlier action from a still-unknown signer also recovered to. Because the wrong candidate never repeats, an address two signatures share is the signer;
+5. otherwise both candidates are unknown, and what happens depends on the action:
+   - an action that needs no account (`setReferrer`, `noop`) opens nothing. Both candidates are kept as a *pending* signer with what it asked for (the referral code), and the nonce is recorded for both;
+   - anything else (an order, `updateLeverage`, a cancel...) opens the account on the configured `default_source` candidate, because the reply cannot wait. The other candidate is recorded with it, which makes the account *provisional*.
+
+A pending signer or provisional account is settled by the first thing that names one of its candidates: a user-scoped read (`note_user`) or a later action (rule 4). A pending signer is bound to the named address: its account is funded there (by `fund_on_read`, or by the action) and its referral code applied. A provisional account confirmed by a read of its own address, or by a second signature recovering to it, stays where it is. One whose *other* candidate is named is moved there whole: positions, orders, fills, agents, nonces, referral code and builder approvals (`AppState::move_account`; refused if that address already has an account). So ccxt's startup, which signs as mainnet and sends `setReferrer` before any read on the default testnet source, funds no phantom account, and a mainnet-signing bot whose first action is an order trades on a provisional account that its first balance read or second action moves to its own address (issue #37, `crates/sb-server/tests/signer_and_lifecycle.rs`). Only an unknown signer's very first account-changing action can sit on the wrong address, and only until then.
+
+User-signed actions name their chain, so they recover to one address and need none of this; they bind a pending signer of the same address.
+
+Agents follow Hyperliquid's lifecycle (`exchange.md` 7.3). The server's registry, not the engine's agent map, decides who an agent signs for: approving an unnamed agent deregisters the master's previous unnamed one, a named agent replaces the one of the same name, approving the zero address deregisters the agent of that name (the exact mainnet semantics of this are unverified), an agent stops resolving after its `valid_until`, and `DELETE /shadowbook/agents/<address>` deregisters one. Expired and deregistered agents leave `extraAgents` and answer `userRole` as `missing`. The cap of one unnamed and three named agents per account is not enforced.
 
 Like Hyperliquid, the L1 hash covers the action as the server parsed it, not the received text: defaults filled in (`grouping: "na"`), keys in canonical order, unset optional keys dropped, prices and sizes printed canonically (`"50000.0"` -> `"50000"`) and hex in lower case (`L1Action::canonical`). A client that signed non-canonical input therefore recovers to a different address. User-signed actions name their chain; `default_source` is also the network the mirror presents as, and a `hyperliquidChain` naming the other one is refused with Hyperliquid's text.
 

@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::market::{Market, better};
 use crate::policy::{self, OversizedReduceOnly};
-use crate::queue::QueueState;
+use crate::queue::{QueueParams, QueueState};
 use crate::rules;
 use crate::types::*;
 
@@ -40,8 +40,13 @@ pub struct EngineConfig {
     /// command gets `Must deposit before performing actions. User: 0x…`.
     pub auto_create_accounts: bool,
     /// Share of unexplained level shrinkage assumed to be ahead of a resting order
-    /// (`market-data-measurements.md` 8.3 rule 3). The main accuracy setting.
+    /// (`market-data-measurements.md` 8.3 rule 3), for coins without an entry in `queue`.
     pub cancel_share: Decimal,
+    /// Per-coin estimator settings; a coin listed here ignores `cancel_share`. The default holds
+    /// the values calibrated in `docs/accuracy.md`. Snapshots written before this field load with
+    /// an empty map, so they keep the behaviour they were written with.
+    #[serde(default)]
+    pub queue: BTreeMap<Coin, QueueParams>,
     /// Perp taker fee rate (base tier).
     pub taker_fee_rate: Decimal,
     /// Perp maker fee rate (base tier).
@@ -61,6 +66,56 @@ pub struct EngineConfig {
     /// 100000 on mainnet, 10000 on testnet).
     #[serde(default = "default_liq_threshold")]
     pub liquidation_partial_threshold: Usd,
+    /// How much closed history each account keeps (issue #32).
+    #[serde(default)]
+    pub retention: Retention,
+}
+
+/// Per-account caps on the rows that only ever grow. Open orders, positions and balances are
+/// always kept. Pruning drops the oldest rows first and depends only on the engine's own state,
+/// so a replay prunes exactly the same rows.
+///
+/// A list is trimmed back to its cap once it exceeds the cap by an eighth, so a long list is not
+/// shifted on every new row; reads only ever see the newest `cap` rows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Retention {
+    /// Rows of `historicalOrders` (one per status change). Hyperliquid returns at most 2000.
+    /// A closed order whose last row is pruned is forgotten too (`orderStatus` answers
+    /// `unknownOid` for it), along with its cloid.
+    pub history_rows: usize,
+    /// Fills. Hyperliquid keeps the 10000 most recent reachable through `userFillsByTime`.
+    pub fills: usize,
+    /// Funding payments (`userFunding`).
+    pub funding: usize,
+    /// UTC days of `(taker, maker)` volume; `userFees` shows 15.
+    pub volume_days: u64,
+}
+
+impl Default for Retention {
+    fn default() -> Self {
+        Self {
+            history_rows: 2000,
+            fills: 10000,
+            funding: 10000,
+            volume_days: 30,
+        }
+    }
+}
+
+/// The newest `cap` rows of a list kept oldest first.
+fn newest<T>(rows: &[T], cap: usize) -> &[T] {
+    &rows[rows.len().saturating_sub(cap)..]
+}
+
+/// Rows to drop from the front of a list of `len` rows with this cap: none until the list is an
+/// eighth over the cap, then back down to the cap.
+fn excess(len: usize, cap: usize) -> usize {
+    if len > cap.saturating_add(cap / 8) {
+        len - cap
+    } else {
+        0
+    }
 }
 
 impl Default for EngineConfig {
@@ -69,6 +124,7 @@ impl Default for EngineConfig {
             starting_balance: dec!(10000),
             auto_create_accounts: true,
             cancel_share: dec!(0.5),
+            queue: calibrated_queue_params(),
             taker_fee_rate: dec!(0.00045),
             maker_fee_rate: dec!(0.00015),
             depth_warning_share: dec!(0.25),
@@ -77,7 +133,38 @@ impl Default for EngineConfig {
             oversized_reduce_only: OversizedReduceOnly::Reject,
             liquidations: true,
             liquidation_partial_threshold: policy::LIQ_PARTIAL_THRESHOLD,
+            retention: Retention::default(),
         }
+    }
+}
+
+/// The per-coin estimator settings measured in `docs/accuracy.md`.
+pub fn calibrated_queue_params() -> BTreeMap<Coin, QueueParams> {
+    BTreeMap::from([
+        (
+            "BTC".to_string(),
+            QueueParams {
+                cancel_share: dec!(0.8),
+                churn_share: dec!(0),
+            },
+        ),
+        (
+            "ETH".to_string(),
+            QueueParams {
+                cancel_share: dec!(0.0),
+                churn_share: dec!(0),
+            },
+        ),
+    ])
+}
+
+impl EngineConfig {
+    /// The estimator settings of one coin.
+    pub fn queue_params(&self, coin: &str) -> QueueParams {
+        self.queue.get(coin).copied().unwrap_or(QueueParams {
+            cancel_share: self.cancel_share,
+            ..QueueParams::default()
+        })
     }
 }
 
@@ -361,6 +448,7 @@ impl Engine {
             }
             MarketEvent::Clock { .. } => {}
         }
+        self.enforce_retention();
         fx
     }
 
@@ -383,7 +471,54 @@ impl Engine {
         let seq = self.take_seq();
         self.advance(submission.apply_at, &mut fx);
         self.run(seq, submission, &mut fx);
+        self.enforce_retention();
         fx
+    }
+
+    /// Apply [`Retention`] to every account: drop the oldest closed-history rows, fills and
+    /// funding rows beyond the caps, and forget closed orders whose last history row was dropped.
+    fn enforce_retention(&mut self) {
+        let r = &self.config.retention;
+        let today = self.now / MS_PER_DAY;
+        let mut forgotten: Vec<(Address, Order)> = Vec::new();
+        for (addr, acct) in &mut self.accounts {
+            let n = excess(acct.history.len(), r.history_rows);
+            if n > 0 {
+                forgotten.extend(acct.history.drain(..n).map(|o| (addr.clone(), o)));
+            }
+            let n = excess(acct.fills.len(), r.fills);
+            acct.fills.drain(..n);
+            let n = excess(acct.funding.len(), r.funding);
+            acct.funding.drain(..n);
+            let first_day = today.saturating_sub(r.volume_days.saturating_sub(1));
+            if acct
+                .daily_vlm
+                .first_key_value()
+                .is_some_and(|(d, _)| *d < first_day)
+            {
+                acct.daily_vlm = acct.daily_vlm.split_off(&first_day);
+            }
+        }
+        for (addr, row) in forgotten {
+            // A dropped row is the last trace of a closed order when it is the order's final
+            // status change; the order's earlier rows are older and already gone.
+            let last = self.orders.get(&row.oid).is_some_and(|o| {
+                !o.status.is_open()
+                    && o.status == row.status
+                    && o.status_timestamp == row.status_timestamp
+                    && o.account == addr
+            });
+            if !last {
+                continue;
+            }
+            self.orders.remove(&row.oid);
+            if let Some(acct) = self.accounts.get_mut(&addr)
+                && let Some(c) = &row.cloid
+                && acct.cloids.get(c) == Some(&row.oid)
+            {
+                acct.cloids.remove(c);
+            }
+        }
     }
 
     /// Number of commands still waiting for their arrival time.
@@ -1065,9 +1200,8 @@ impl Engine {
         // Accepted: the order exists and is open before anything fills.
         let market = self.markets.entry(coin.clone()).or_default();
         let visible = market.visible_sz(if plan.is_empty() { side } else { opp });
-        let queue = (plan.is_empty() || !left.is_zero()).then(|| {
-            QueueState::at_placement(market.displayed(side, limit_px, self.config.visible_levels))
-        });
+        let queue = (plan.is_empty() || !left.is_zero())
+            .then(|| Self::placement_queue(market, side, limit_px, self.config.visible_levels));
         self.resting.entry(coin.clone()).or_default().insert(oid);
         if fresh {
             order.queue = queue;
@@ -1791,19 +1925,24 @@ impl Engine {
         }
     }
 
+    /// Rule 1 with the level's order count.
+    fn placement_queue(market: &Market, side: Side, px: Px, visible: usize) -> QueueState {
+        let shown = market.displayed_n(side, px, visible);
+        QueueState::at_placement_n(shown.map(|l| l.0), shown.map(|l| l.1))
+    }
+
     /// Rules 3-6 for every resting order of `coin` from a full book snapshot.
     fn sample_book(&mut self, coin: &str) {
         let (Some(market), Some(oids)) = (self.markets.get(coin), self.resting.get(coin)) else {
             return;
         };
+        let params = self.config.queue_params(coin);
         for oid in oids {
             if let Some(o) = self.orders.get_mut(oid)
                 && let Some(q) = o.queue.as_mut()
             {
-                q.on_sample(
-                    market.displayed(o.side, o.limit_px, self.config.visible_levels),
-                    self.config.cancel_share,
-                );
+                let shown = market.displayed_n(o.side, o.limit_px, self.config.visible_levels);
+                q.on_sample_n(shown.map(|l| l.0), shown.map(|l| l.1), params);
             }
         }
     }
@@ -1814,19 +1953,20 @@ impl Engine {
         let Some(oids) = self.resting.get(coin) else {
             return;
         };
+        let params = self.config.queue_params(coin);
         for oid in oids {
             let Some(o) = self.orders.get_mut(oid) else {
                 continue;
             };
             let top = if o.side == Side::Bid { bid } else { ask };
-            let displayed = match top {
-                None => Some(Decimal::ZERO),
-                Some(t) if t.px == o.limit_px => Some(t.sz),
-                Some(t) if better(o.side, o.limit_px, t.px) => Some(Decimal::ZERO),
+            let (displayed, n) = match top {
+                None => (Decimal::ZERO, 0),
+                Some(t) if t.px == o.limit_px => (t.sz, t.n),
+                Some(t) if better(o.side, o.limit_px, t.px) => (Decimal::ZERO, 0),
                 Some(_) => continue,
             };
             if let Some(q) = o.queue.as_mut() {
-                q.on_sample(displayed, self.config.cancel_share);
+                q.on_sample_n(Some(displayed), Some(n), params);
             }
         }
     }
@@ -2177,6 +2317,7 @@ impl Engine {
         let mut fx = Vec::new();
         self.markets.entry(coin.to_string()).or_default().mark_px = Some(mark_px);
         self.on_mark(coin, &mut fx);
+        self.enforce_retention();
         fx
     }
 
@@ -2212,7 +2353,12 @@ impl Engine {
         let Some(acct) = self.accounts.get(address) else {
             return Vec::new();
         };
-        acct.fills.iter().rev().take(limit).cloned().collect()
+        newest(&acct.fills, self.config.retention.fills)
+            .iter()
+            .rev()
+            .take(limit)
+            .cloned()
+            .collect()
     }
 
     /// Fills with `start <= time <= end`, oldest first, at most `limit` (`userFillsByTime`).
@@ -2227,7 +2373,7 @@ impl Engine {
             return Vec::new();
         };
         let end = end.unwrap_or(TimeMs::MAX);
-        acct.fills
+        newest(&acct.fills, self.config.retention.fills)
             .iter()
             .filter(|f| f.time >= start && f.time <= end)
             .take(limit)
@@ -2241,7 +2387,12 @@ impl Engine {
         let Some(acct) = self.accounts.get(address) else {
             return Vec::new();
         };
-        acct.history.iter().rev().take(limit).cloned().collect()
+        newest(&acct.history, self.config.retention.history_rows)
+            .iter()
+            .rev()
+            .take(limit)
+            .cloned()
+            .collect()
     }
 
     /// Funding payments with `start <= time <= end`, oldest first, at most `limit` (`userFunding`).
@@ -2256,7 +2407,7 @@ impl Engine {
             return Vec::new();
         };
         let end = end.unwrap_or(TimeMs::MAX);
-        acct.funding
+        newest(&acct.funding, self.config.retention.funding)
             .iter()
             .filter(|f| f.time >= start && f.time <= end)
             .take(limit)

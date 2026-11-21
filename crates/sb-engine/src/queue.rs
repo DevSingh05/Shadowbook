@@ -27,6 +27,59 @@ pub enum QueueSource {
     TradeThrough,
     /// Rule 7: derived across a feed gap.
     Resync,
+    /// Rule 3b: hidden turnover inferred from the level's order count (issue #39).
+    Churn,
+}
+
+/// Per-coin settings of the estimator (`EngineConfig::queue`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueParams {
+    /// Share of net unexplained shrinkage assumed to be ahead of the order (rule 3).
+    pub cancel_share: Decimal,
+    /// Share of the hidden turnover inferred from the order count `n` assumed to be ahead of the
+    /// order (rule 3b). 0 turns the rule off for the point estimate; the optimistic bound always
+    /// applies it in full.
+    #[serde(default)]
+    pub churn_share: Decimal,
+}
+
+impl Default for QueueParams {
+    fn default() -> Self {
+        Self {
+            cancel_share: Decimal::new(5, 1),
+            churn_share: Decimal::ZERO,
+        }
+    }
+}
+
+impl QueueParams {
+    /// `cancel_share` alone, with rule 3b off.
+    pub fn with_cancel_share(cancel_share: Decimal) -> Self {
+        Self {
+            cancel_share,
+            churn_share: Decimal::ZERO,
+        }
+    }
+}
+
+/// Size cancelled at a level between two samples, inferred from both the size and the order count
+/// (rule 3b). `prev`/`n0` describe the last sample, `base` is `prev` less the volume traded at the
+/// price since then, `new`/`n1` the new sample. With `avg = prev / n0` the mean resting order:
+///
+/// `cancelled = max(0, d, (n0 − n1) × avg, (n1 − n0) × avg + d)`, where `d = base − new`.
+///
+/// Orders leaving while the size holds, or orders joining while it does not grow, can only mean
+/// that orders were cancelled and replaced inside one sample. The count does not see a cancel and
+/// re-add of the same number of orders, so this is still a lower estimate of the turnover.
+fn cancelled_size(prev: Sz, n0: u32, base: Sz, new: Sz, n1: u32) -> Sz {
+    let zero = Decimal::ZERO;
+    let d = base - new;
+    if n0 == 0 || prev <= zero {
+        return d.max(zero);
+    }
+    let avg = prev / Decimal::from(n0);
+    let dn = Decimal::from(n1) - Decimal::from(n0);
+    d.max(zero).max(-dn * avg).max(dn * avg + d)
 }
 
 /// Queue estimate of one resting order (section 8.2).
@@ -40,6 +93,9 @@ pub struct QueueState {
     pub ahead_hi: Option<Sz>,
     /// Last displayed size at the price; `None` when the last sample could not see the price.
     pub level_sz: Option<Sz>,
+    /// Order count of the last sample at the price, when the sample carried one.
+    #[serde(default)]
+    pub level_n: Option<u32>,
     /// Volume traded at the price since the last sample (`V_at_since_prev`).
     pub traded_since_sample: Sz,
     /// The rule that last moved `ahead`.
@@ -65,6 +121,7 @@ impl QueueState {
             ahead_lo: displayed.unwrap_or(Decimal::ZERO),
             ahead_hi: displayed,
             level_sz: displayed,
+            level_n: None,
             traded_since_sample: Decimal::ZERO,
             source: QueueSource::Placement,
             in_gap: false,
@@ -76,13 +133,34 @@ impl QueueState {
         }
     }
 
+    /// Rule 1 with the order count of the level, so rule 3b can start from the first sample.
+    pub fn at_placement_n(displayed: Option<Sz>, n: Option<u32>) -> Self {
+        let mut q = Self::at_placement(displayed);
+        q.level_n = displayed.and(n);
+        q
+    }
+
     /// Rules 3-6: a new sample of the displayed size at the price. `None` means the price is
-    /// outside the visible range.
+    /// outside the visible range. Same as [`QueueState::on_sample_n`] without an order count.
     pub fn on_sample(&mut self, displayed: Option<Sz>, cancel_share: Decimal) {
+        self.on_sample_n(
+            displayed,
+            None,
+            QueueParams::with_cancel_share(cancel_share),
+        );
+    }
+
+    /// Rules 3-6 with the level's order count `n` when the sample carries one (`bbo` and `l2`
+    /// levels do; `Some(0)` for an absent level). With both the previous and the new count known,
+    /// rule 3b adds the hidden turnover of [`cancelled_size`] to the net shrinkage of rule 3: the
+    /// point estimate takes it at `params.churn_share`, the optimistic bound in full, and the
+    /// pessimistic bound not at all.
+    pub fn on_sample_n(&mut self, displayed: Option<Sz>, n: Option<u32>, params: QueueParams) {
         let zero = Decimal::ZERO;
         self.blk_time = None;
         self.in_gap = false;
         let traded = std::mem::replace(&mut self.traded_since_sample, zero);
+        let prev_n = std::mem::replace(&mut self.level_n, displayed.and(n));
         let Some(new) = displayed else {
             // Rule 6: freeze the estimate, widen the pessimistic bound to unknown.
             self.ahead_hi = None;
@@ -114,13 +192,27 @@ impl QueueState {
             (Some(a), Some(prev)) => {
                 let base = prev - traded;
                 let d = base - new;
+                let net = d.max(zero);
+                // Rule 3b: turnover the size alone does not show.
+                let hidden = match (prev_n, n) {
+                    (Some(n0), Some(n1)) if base > zero => {
+                        (cancelled_size(prev, n0, base, new, n1) - net).max(zero)
+                    }
+                    _ => zero,
+                };
                 let mut est = a;
-                if d > zero && base > zero {
-                    // Rule 3: net cancels, spread over the queue by `cancel_share`.
-                    let shrink = |x: Sz, share: Decimal| (x - d * share * (x / base)).max(zero);
-                    est = shrink(a, cancel_share.clamp(zero, Decimal::ONE));
-                    self.ahead_lo = shrink(self.ahead_lo, Decimal::ONE);
-                    if est < a {
+                if base > zero && net + hidden > zero {
+                    // Rule 3: cancels, spread over the queue in proportion to the size ahead.
+                    let unit = Decimal::ONE;
+                    let shrink = |x: Sz, c: Sz| (x - c.min(base) * (x / base)).max(zero);
+                    let c_net = net * params.cancel_share.clamp(zero, unit);
+                    let c_hidden = hidden * params.churn_share.clamp(zero, unit);
+                    let after_net = shrink(a, c_net);
+                    est = shrink(a, c_net + c_hidden);
+                    self.ahead_lo = shrink(self.ahead_lo, net + hidden);
+                    if est < after_net {
+                        self.source = QueueSource::Churn;
+                    } else if est < a {
                         self.source = QueueSource::CancelModel;
                     }
                 }
@@ -413,5 +505,98 @@ mod tests {
             check(&q);
             assert!(q.ahead.unwrap_or_default() <= *s);
         }
+    }
+
+    #[test]
+    fn rule3b_cancelled_size_reads_the_order_count() {
+        // Level of 10 in 5 orders (mean 2), no trades.
+        let c = |new, n1| cancelled_size(dec!(10), 5, dec!(10), new, n1);
+        // Nothing moved: nothing can be concluded.
+        assert_eq!(c(dec!(10), 5), dec!(0));
+        // Two orders left and the size held: 4 cancelled and 4 re-added.
+        assert_eq!(c(dec!(10), 3), dec!(4));
+        // Two orders joined and the size held: at least 4 cancelled to make room.
+        assert_eq!(c(dec!(10), 7), dec!(4));
+        // Consistent moves show no hidden turnover: 2 orders and 4 lots left, or joined.
+        assert_eq!(c(dec!(6), 3), dec!(4));
+        assert_eq!(c(dec!(14), 7), dec!(0));
+        // No count: the net shrinkage alone.
+        assert_eq!(cancelled_size(dec!(10), 0, dec!(10), dec!(7), 4), dec!(3));
+    }
+
+    #[test]
+    fn rule3b_hidden_churn_moves_the_optimistic_bound_and_the_estimate_by_its_share() {
+        let run = |churn_share: Decimal| {
+            let mut q = QueueState::at_placement_n(Some(dec!(10)), Some(5));
+            // The level grows to 20 in 10 orders (joined behind us), then 4 orders turn over
+            // with the size flat: 8 hidden cancels out of 20.
+            let p = QueueParams {
+                cancel_share: HALF,
+                churn_share,
+            };
+            q.on_sample_n(Some(dec!(20)), Some(10), p);
+            assert_eq!(q.ahead, Some(dec!(10)));
+            q.on_sample_n(Some(dec!(20)), Some(6), p);
+            check(&q);
+            q
+        };
+        // Share 0: the point estimate and the pessimistic bound hold, the optimistic bound
+        // takes all of it: 10 - 8 * (10 / 20) = 6.
+        let q = run(dec!(0));
+        assert_eq!(
+            (q.ahead, q.ahead_lo, q.ahead_hi, q.source),
+            (
+                Some(dec!(10)),
+                dec!(6),
+                Some(dec!(10)),
+                QueueSource::Placement
+            )
+        );
+        // Share 0.5: 10 - 4 * (10 / 20) = 8, tagged as churn.
+        let q = run(dec!(0.5));
+        assert_eq!((q.ahead, q.source), (Some(dec!(8)), QueueSource::Churn));
+        // A sample without a count forgets it, so the next one infers nothing.
+        let mut q = run(dec!(1));
+        q.on_sample(Some(dec!(20)), HALF);
+        assert_eq!(q.level_n, None);
+        let before = q.clone();
+        q.on_sample_n(Some(dec!(20)), Some(2), QueueParams::default());
+        assert_eq!((q.ahead, q.ahead_lo), (before.ahead, before.ahead_lo));
+    }
+
+    #[test]
+    fn bounds_stay_ordered_with_order_counts() {
+        let mut q = QueueState::at_placement_n(Some(dec!(12)), Some(4));
+        let p = QueueParams {
+            cancel_share: dec!(0.3),
+            churn_share: dec!(0.7),
+        };
+        let samples = [
+            (dec!(15), 6),
+            (dec!(15), 2),
+            (dec!(9), 9),
+            (dec!(14), 1),
+            (dec!(3), 3),
+            (dec!(8), 0),
+            (dec!(0), 0),
+            (dec!(5), 7),
+        ];
+        for (i, (sz, n)) in samples.into_iter().enumerate() {
+            q.on_trade(i as u64, dec!(1.5), i % 3 == 0, dec!(1), dec!(0));
+            check(&q);
+            q.on_sample_n(Some(sz), Some(n), p);
+            check(&q);
+            assert!(q.ahead.unwrap_or_default() <= sz);
+        }
+    }
+
+    #[test]
+    fn old_snapshots_without_an_order_count_still_load() {
+        let mut v = serde_json::to_value(QueueState::at_placement(Some(dec!(3)))).expect("json");
+        v.as_object_mut().expect("object").remove("level_n");
+        let q: QueueState = serde_json::from_value(v).expect("old shape loads");
+        assert_eq!((q.ahead, q.level_n), (Some(dec!(3)), None));
+        let p: QueueParams = serde_json::from_str(r#"{"cancel_share":"0.8"}"#).expect("params");
+        assert_eq!(p, QueueParams::with_cancel_share(dec!(0.8)));
     }
 }

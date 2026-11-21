@@ -157,24 +157,26 @@ impl Market {
     /// shown, `Some(0)` when the price is inside the visible range but has no level (or is better
     /// than the best price), `None` when the price is outside the visible range.
     pub fn displayed(&self, side: Side, px: Px, visible_levels: usize) -> Option<Sz> {
+        self.displayed_n(side, px, visible_levels).map(|(sz, _)| sz)
+    }
+
+    /// [`Market::displayed`] with the level's order count (`0` for an absent level).
+    pub fn displayed_n(&self, side: Side, px: Px, visible_levels: usize) -> Option<(Sz, u32)> {
         let levels = self.side(side);
         if let Some(l) = levels.iter().find(|l| l.px == px) {
-            return Some(l.sz);
+            return Some((l.sz, l.n));
         }
+        let empty = Some((Decimal::ZERO, 0));
         let shown = match side {
             Side::Bid => self.book_levels.0,
             Side::Ask => self.book_levels.1,
         };
         if self.depth_known && shown < visible_levels {
-            return Some(Decimal::ZERO);
+            return empty;
         }
         let worst = levels.last()?.px;
         // Deeper than the worst visible level: unknown.
-        if better(side, worst, px) {
-            None
-        } else {
-            Some(Decimal::ZERO)
-        }
+        if better(side, worst, px) { None } else { empty }
     }
 }
 

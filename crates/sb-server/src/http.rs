@@ -1,9 +1,11 @@
 //! The HTTP surface: routing, the body checks that give mainnet's exact error statuses and
 //! bodies, and CORS.
 
+use std::net::{IpAddr, SocketAddr};
+
 use axum::Router;
-use axum::body::{Body, Bytes};
-use axum::extract::{Request, State, WebSocketUpgrade};
+use axum::body::Body;
+use axum::extract::{ConnectInfo, Request, State, WebSocketUpgrade};
 use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
@@ -13,7 +15,7 @@ use serde_json::Value;
 
 use crate::info::{E400, E415, Reply};
 use crate::state::Shared;
-use crate::{admin, exchange, info, ws};
+use crate::{admin, exchange, info, ratelimit, ws};
 
 /// Builds the whole application.
 pub fn router(state: Shared) -> Router {
@@ -21,7 +23,7 @@ pub fn router(state: Shared) -> Router {
         .route("/info", post(info_route))
         .route("/exchange", post(exchange_route))
         .route("/ws", get(ws_route))
-        .nest("/shadowbook", admin::router())
+        .nest("/shadowbook", admin::router(state.clone()))
         .fallback(fallback)
         .layer(axum::middleware::from_fn(cors))
         .with_state(state)
@@ -69,18 +71,60 @@ pub fn parse_body(headers: &HeaderMap, body: &[u8]) -> Result<Value, Reply> {
     }
 }
 
-async fn info_route(State(state): State<Shared>, headers: HeaderMap, body: Bytes) -> Response {
-    match parse_body(&headers, &body) {
-        Ok(value) => response(info::handle(&state, value).await),
-        Err(reply) => response(reply),
+/// Bodies larger than this are refused (mainnet's limit is not measured; 2 MiB is generous).
+const MAX_BODY: usize = 2 * 1024 * 1024;
+
+/// The client address the connection came from, when the server records it.
+fn peer(request: &Request) -> Option<IpAddr> {
+    request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0.ip())
+}
+
+/// `POST /info` and `POST /exchange`: body checks, the IP rate limit, then the handler.
+async fn surface(state: &Shared, request: Request, is_info: bool) -> Response {
+    let ip = peer(&request);
+    let headers = request.headers().clone();
+    let Ok(body) = axum::body::to_bytes(request.into_body(), MAX_BODY).await else {
+        return response(Reply::text(400, E400));
+    };
+    let value = match parse_body(&headers, &body) {
+        Ok(v) => v,
+        Err(reply) => return response(reply),
+    };
+    let limited = ip.filter(|_| state.cfg.ip_rate_limit);
+    if let Some(ip) = limited {
+        let weight = if is_info {
+            ratelimit::info_weight(&value)
+        } else {
+            ratelimit::exchange_weight(&value)
+        };
+        if !state.limiter.take(ip, weight) {
+            return response(Reply::rate_limited());
+        }
+    }
+    if is_info {
+        let reply = info::handle(state, value.clone()).await;
+        if let Some(ip) = limited
+            && reply.status == 200
+        {
+            state
+                .limiter
+                .charge(ip, ratelimit::info_surcharge(&value, &reply.body));
+        }
+        response(reply)
+    } else {
+        response(exchange::handle(state, value).await)
     }
 }
 
-async fn exchange_route(State(state): State<Shared>, headers: HeaderMap, body: Bytes) -> Response {
-    match parse_body(&headers, &body) {
-        Ok(value) => response(exchange::handle(&state, value).await),
-        Err(reply) => response(reply),
-    }
+async fn info_route(State(state): State<Shared>, request: Request) -> Response {
+    surface(&state, request, true).await
+}
+
+async fn exchange_route(State(state): State<Shared>, request: Request) -> Response {
+    surface(&state, request, false).await
 }
 
 async fn ws_route(State(state): State<Shared>, upgrade: WebSocketUpgrade) -> Response {
@@ -94,15 +138,7 @@ async fn fallback(State(state): State<Shared>, request: Request) -> Response {
     let collapsed = format!("/{}", path.trim_start_matches('/'));
     let is_post = request.method() == Method::POST;
     if path.starts_with("//") && is_post && (collapsed == "/info" || collapsed == "/exchange") {
-        let headers = request.headers().clone();
-        let Ok(body) = axum::body::to_bytes(request.into_body(), 2 * 1024 * 1024).await else {
-            return response(Reply::text(400, E400));
-        };
-        return match parse_body(&headers, &body) {
-            Err(reply) => response(reply),
-            Ok(value) if collapsed == "/info" => response(info::handle(&state, value).await),
-            Ok(value) => response(exchange::handle(&state, value).await),
-        };
+        return surface(&state, request, collapsed == "/info").await;
     }
     let mut r = Response::new(Body::empty());
     *r.status_mut() = StatusCode::NOT_FOUND;

@@ -82,6 +82,20 @@
         "deployerTradingFeeShare": "0.0"
       },
       {
+        "name": "NOCEX",
+        "szDecimals": 2,
+        "weiDecimals": 8,
+        "index": 105,
+        "tokenId": "0x5901399de6f487a6f7b11b1487811c86",
+        "isCanonical": false,
+        "evmContract": {
+          "address": "0x9281973406d2d347fe2ff2af7daa36464b618bbb",
+          "evm_extra_wei_decimals": 10
+        },
+        "fullName": "NO CEX",
+        "deployerTradingFeeShare": "0.0"
+      },
+      {
         "name": "HYPE",
         "szDecimals": 2,
         "weiDecimals": 8,
@@ -111,54 +125,44 @@
   },
   [
     {
-      "prevDayPx": "0.079424",
-      "dayNtlVlm": "1361612.3382560001",
-      "markPx": "0.070348",
-      "midPx": "0.0702785",
-      "circulatingSupply": "594612596.5750900507",
+      "prevDayPx": "0.07845",
+      "dayNtlVlm": "1901779.1478870006",
+      "markPx": "0.070686",
+      "midPx": "0.0705865",
+      "circulatingSupply": "594609425.146239996",
       "coin": "PURR/USDC",
-      "totalSupply": "594612607.8816100359",
-      "dayBaseVlm": "18525772.0"
+      "totalSupply": "594609436.4527599812",
+      "dayBaseVlm": "26859008.0"
     },
     {
-      "prevDayPx": "9.5441",
-      "dayNtlVlm": "38521.382113",
-      "markPx": "9.1513",
-      "midPx": "9.1472",
-      "circulatingSupply": "995695.65650649",
+      "prevDayPx": "9.438",
+      "dayNtlVlm": "62541.952089",
+      "markPx": "8.9098",
+      "midPx": "8.8977",
+      "circulatingSupply": "995694.69269633",
       "coin": "@1",
-      "totalSupply": "995695.70733265",
-      "dayBaseVlm": "4136.61"
+      "totalSupply": "995694.74352249",
+      "dayBaseVlm": "6862.54"
     },
     {
-      "prevDayPx": "0.0",
-      "dayNtlVlm": "0.0",
-      "markPx": "1.0",
-      "midPx": null,
-      "circulatingSupply": "0.0",
-      "coin": "@71",
-      "totalSupply": "0.0",
-      "dayBaseVlm": "0.0"
-    },
-    {
-      "prevDayPx": "0.81366",
-      "dayNtlVlm": "668.7684798",
-      "markPx": "0.79681",
-      "midPx": "0.795715",
-      "circulatingSupply": "511551.09220495",
+      "prevDayPx": "0.80881",
+      "dayNtlVlm": "1222.5907591",
+      "markPx": "0.78499",
+      "midPx": "0.786165",
+      "circulatingSupply": "511550.96287362",
       "coin": "@72",
-      "totalSupply": "998326.66220495",
-      "dayBaseVlm": "831.39"
+      "totalSupply": "998326.53287362",
+      "dayBaseVlm": "1537.51"
     },
     {
-      "prevDayPx": "67.1",
-      "dayNtlVlm": "140707025.3016501367",
-      "markPx": "61.531",
-      "midPx": "61.5305",
-      "circulatingSupply": "301492742.5761131048",
+      "prevDayPx": "65.068",
+      "dayNtlVlm": "180550695.7253299057",
+      "markPx": "57.887",
+      "midPx": "57.8855",
+      "circulatingSupply": "301461497.1925042272",
       "coin": "@107",
-      "totalSupply": "998706961.7866120338",
-      "dayBaseVlm": "2244682.5999999996"
+      "totalSupply": "998703437.1312294006",
+      "dayBaseVlm": "2986409.0399999986"
     },
     {
       "prevDayPx": "0.0",

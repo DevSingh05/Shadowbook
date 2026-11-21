@@ -70,6 +70,16 @@ impl Reply {
         Self::text(422, E422)
     }
 
+    /// Mainnet's IP rate-limit answer: `429` with the JSON body `null` (`trading-rules.md`
+    /// 13.1).
+    pub fn rate_limited() -> Self {
+        Self {
+            status: 429,
+            body: Bytes::from_static(b"null"),
+            text: false,
+        }
+    }
+
     /// The 500 class: status 500, JSON `null`.
     pub fn null_500() -> Self {
         Self {
@@ -127,25 +137,11 @@ pub async fn handle(state: &AppState, body: Value) -> Reply {
         Err(_) => return extra(state, &ty, &body).await,
     };
     match request {
-        InfoRequest::Meta { .. } | InfoRequest::PerpDexs | InfoRequest::AllPerpMetas => {
-            state.market.upstream(&body, TTL_STATIC).await.into()
-        }
-        InfoRequest::SpotMeta => {
-            let up = state.market.upstream(&body, TTL_STATIC).await;
-            if state.market.is_replay() {
-                consistent_spot_meta(up, false)
-            } else {
-                up.into()
-            }
-        }
-        InfoRequest::SpotMetaAndAssetCtxs => {
-            let up = state.market.upstream(&body, TTL_LIVE).await;
-            if state.market.is_replay() {
-                consistent_spot_meta(up, true)
-            } else {
-                up.into()
-            }
-        }
+        InfoRequest::Meta { .. }
+        | InfoRequest::PerpDexs
+        | InfoRequest::AllPerpMetas
+        | InfoRequest::SpotMeta => state.market.upstream(&body, TTL_STATIC).await.into(),
+        InfoRequest::SpotMetaAndAssetCtxs => state.market.upstream(&body, TTL_LIVE).await.into(),
         InfoRequest::MetaAndAssetCtxs { .. } | InfoRequest::PredictedFundings => {
             state.market.upstream(&body, TTL_LIVE).await.into()
         }
@@ -163,63 +159,6 @@ pub async fn handle(state: &AppState, body: Value) -> Reply {
             time: state.wall_ms(),
         }),
         account => account_request(state, account).await,
-    }
-}
-
-/// Replay only: the captured `spotMeta` is trimmed, so some pairs name tokens that were cut
-/// from `tokens`, which strict clients (the Python SDK) index without checking. Pairs whose
-/// tokens are not all present are dropped, with their context rows when `with_ctxs`. Live
-/// responses are never touched.
-fn consistent_spot_meta(up: Upstream, with_ctxs: bool) -> Reply {
-    if up.status != 200 {
-        return up.into();
-    }
-    let Ok(mut value) = serde_json::from_slice::<Value>(&up.body) else {
-        return up.into();
-    };
-    let (meta, mut ctxs) = if with_ctxs {
-        let Some(pair) = value.as_array_mut().filter(|a| a.len() == 2) else {
-            return up.into();
-        };
-        let ctxs = pair.pop();
-        (pair.pop().unwrap_or(Value::Null), ctxs)
-    } else {
-        (value.take(), None)
-    };
-    let mut meta = meta;
-    let tokens: std::collections::BTreeSet<u64> = meta
-        .get("tokens")
-        .and_then(Value::as_array)
-        .map(|t| t.iter().filter_map(|x| x.get("index")?.as_u64()).collect())
-        .unwrap_or_default();
-    let mut kept_names = std::collections::BTreeSet::new();
-    if let Some(universe) = meta.get_mut("universe").and_then(Value::as_array_mut) {
-        universe.retain(|pair| {
-            let complete = pair
-                .get("tokens")
-                .and_then(Value::as_array)
-                .is_some_and(|t| {
-                    t.iter()
-                        .all(|i| i.as_u64().is_some_and(|i| tokens.contains(&i)))
-                });
-            if complete && let Some(name) = pair.get("name").and_then(Value::as_str) {
-                kept_names.insert(name.to_string());
-            }
-            complete
-        });
-    }
-    match ctxs.as_mut() {
-        Some(ctxs) => {
-            if let Some(rows) = ctxs.as_array_mut() {
-                rows.retain(|r| {
-                    r.get("coin")
-                        .and_then(Value::as_str)
-                        .is_some_and(|c| kept_names.contains(c))
-                });
-            }
-            Reply::json(&json!([meta, ctxs]))
-        }
-        None => Reply::json(&meta),
     }
 }
 
@@ -494,7 +433,7 @@ async fn account_request(state: &AppState, request: InfoRequest) -> Reply {
                 .registry()
                 .agents
                 .iter()
-                .filter(|(_, a)| a.master == user)
+                .filter(|(_, a)| a.master == user && a.valid_until >= wall)
                 .map(|(address, a)| winfo::ExtraAgent {
                     name: a.name.clone(),
                     address: address.clone(),
@@ -504,12 +443,15 @@ async fn account_request(state: &AppState, request: InfoRequest) -> Reply {
             Reply::json(&agents)
         }
         InfoRequest::UserRole { .. } => {
-            view(state, move |e| match e.resolve_signer(&user) {
-                Some(master) if master != user => winfo::UserRole::Agent {
-                    user: master.to_string(),
-                },
-                Some(_) => winfo::UserRole::User,
-                None => winfo::UserRole::Missing,
+            // The registry decides agents: an expired or deregistered one is pruned.
+            let agent = state
+                .registry()
+                .agent_master(&user, wall)
+                .map(|m| m.map(str::to_string));
+            view(state, move |e| match agent {
+                Ok(Some(master)) => winfo::UserRole::Agent { user: master },
+                _ if e.has_account(&user) => winfo::UserRole::User,
+                _ => winfo::UserRole::Missing,
             })
             .await
         }

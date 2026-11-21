@@ -81,6 +81,20 @@
       "deployerTradingFeeShare": "0.0"
     },
     {
+      "name": "NOCEX",
+      "szDecimals": 2,
+      "weiDecimals": 8,
+      "index": 105,
+      "tokenId": "0x5901399de6f487a6f7b11b1487811c86",
+      "isCanonical": false,
+      "evmContract": {
+        "address": "0x9281973406d2d347fe2ff2af7daa36464b618bbb",
+        "evm_extra_wei_decimals": 10
+      },
+      "fullName": "NO CEX",
+      "deployerTradingFeeShare": "0.0"
+    },
+    {
       "name": "HYPE",
       "szDecimals": 2,
       "weiDecimals": 8,

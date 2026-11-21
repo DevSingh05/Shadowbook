@@ -246,19 +246,19 @@
     "fixture": "spotMeta",
     "status": 200,
     "contentType": "application/json",
-    "capturedAtMs": 1795215392690,
+    "capturedAtMs": 1795251475000,
     "trimmed": true,
-    "originalBodyBytes": 143531,
-    "note": "universe trimmed from 354 to pair indexes 0,1,72,107; tokens trimmed from 519 to token indexes 0,1,2,150 plus one with deployerLabel"
+    "originalBodyBytes": 143576,
+    "note": "re-trimmed (issue #33): universe trimmed from 354 to pair indexes 0,1,72,107; tokens trimmed to every token those pairs name (0,1,2,105,150) plus 253 (RAT, has deployerLabel), so every universe token is in tokens"
   },
   {
     "fixture": "spotMetaAndAssetCtxs",
     "status": 200,
     "contentType": "application/json",
-    "capturedAtMs": 1795215417404,
+    "capturedAtMs": 1795251475000,
     "trimmed": true,
-    "originalBodyBytes": 366911,
-    "note": "meta trimmed as in spotMeta; ctxs trimmed from 1193 to coins PURR/USDC,@1,@71,@72,@107 and the first '#' outcome ctx (original relative order kept). NOTE ctxs are NOT index-aligned with universe"
+    "originalBodyBytes": 366674,
+    "note": "re-trimmed (issue #33): meta trimmed as in spotMeta; ctxs trimmed from 1193 to the kept pairs' coins plus the first '#' outcome ctx (original relative order kept; live ctxs are NOT index-aligned with universe and include outcome coins with no universe entry)"
   },
   {
     "fixture": "perpDexs",
@@ -705,10 +705,10 @@
     "fixture": "allPerpMetas",
     "status": 200,
     "contentType": "application/json",
-    "capturedAtMs": 1795216335866,
+    "capturedAtMs": 1795251475000,
     "trimmed": true,
     "originalBodyBytes": 89302,
-    "note": "array of 11 meta objects, one per perpDexs position (0 = first dex); each universe trimmed to first 2, marginTables to first 1; collateralToken kept"
+    "note": "re-trimmed (issue #33): array of 11 meta objects, one per perpDexs position (0 = first dex); dex 0 universe trimmed to the same positions as the meta fixture [0, 1, 2, 3, 33, 234] and dex 1 (xyz) to those of meta__dex_xyz [0, 3, 4, 17, 32, 117, 118], so both equal those fixtures; other dexes trimmed to their first 2; marginTables trimmed to the tables the kept assets reference; collateralToken kept"
   },
   {
     "fixture": "userRole__agent",

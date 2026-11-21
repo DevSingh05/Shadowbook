@@ -45,8 +45,8 @@ pub mod queue;
 pub mod rules;
 pub mod types;
 
-pub use engine::{Account, Engine, EngineConfig, Position};
+pub use engine::{Account, Engine, EngineConfig, Position, Retention, calibrated_queue_params};
 pub use market::Market;
 pub use policy::OversizedReduceOnly;
-pub use queue::{QueueSource, QueueState};
+pub use queue::{QueueParams, QueueSource, QueueState};
 pub use types::*;

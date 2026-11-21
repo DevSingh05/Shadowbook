@@ -851,7 +851,8 @@ async fn meta_is_loaded_over_rest_and_decides_which_coins_are_probed() {
     let MarketEvent::Meta { assets, .. } = events.last().expect("meta") else {
         unreachable!()
     };
-    assert_eq!(assets.len(), 21);
+    // 6 first-dex assets, 7 xyz assets, 2 on each of 8 dexes and 1 on abcd (issue #33).
+    assert_eq!(assets.len(), 30);
     assert_eq!(
         assets
             .iter()
@@ -859,7 +860,7 @@ async fn meta_is_loaded_over_rest_and_decides_which_coins_are_probed() {
             .map(|a| a.asset_id),
         Some(110_000)
     );
-    assert_eq!(feed.cache().assets().len(), 21);
+    assert_eq!(feed.cache().assets().len(), 30);
     assert_eq!(feed.cache().metas().len(), 11);
 
     // The typed REST client the server will proxy with.

@@ -612,6 +612,7 @@ fn cancel_share_is_configurable() {
     let run = |share: Decimal| {
         let mut h = H::with(EngineConfig {
             cancel_share: share,
+            queue: Default::default(),
             ..Default::default()
         });
         h.open(A, dec!(10000));
@@ -642,6 +643,39 @@ fn cancel_share_is_configurable() {
         (q.ahead_lo, q.ahead_hi, q.source),
         (dec!(1.5), Some(dec!(2)), QueueSource::CancelModel)
     );
+}
+
+#[test]
+fn queue_params_are_per_coin() {
+    // A coin's own entry wins over the global cancel_share; other coins keep the global value.
+    let run = |queue: Vec<(&str, QueueParams)>| {
+        let mut h = H::with(EngineConfig {
+            cancel_share: dec!(0.5),
+            queue: queue.into_iter().map(|(c, p)| (c.to_string(), p)).collect(),
+            ..Default::default()
+        });
+        h.open(A, dec!(10000));
+        let oid = h.resting(A, limit(BTC, Side::Bid, dec!(59117), dec!(0.1), Tif::Gtc));
+        for (t, sz) in [(1500, dec!(4)), (2000, dec!(3))] {
+            h.ev(book(
+                BTC,
+                t,
+                &[(dec!(59118), dec!(1)), (dec!(59117), sz)],
+                &[(dec!(59119), dec!(1))],
+            ));
+        }
+        h.e.order_status(A, &OrderRef::Oid(oid))
+            .and_then(|o| o.queue)
+            .and_then(|q| q.ahead)
+    };
+    let one = QueueParams::with_cancel_share(dec!(1));
+    assert_eq!(run(vec![("BTC", one)]), Some(dec!(1.5)));
+    assert_eq!(run(vec![("ETH", one)]), Some(dec!(1.75)));
+    // The shipped defaults carry the calibrated values of docs/accuracy.md.
+    let d = EngineConfig::default();
+    assert_eq!(d.queue_params("BTC").cancel_share, dec!(0.8));
+    assert_eq!(d.queue_params("ETH").cancel_share, dec!(0));
+    assert_eq!(d.queue_params("SOL").cancel_share, dec!(0.5));
 }
 
 #[test]

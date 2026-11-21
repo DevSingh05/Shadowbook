@@ -13,10 +13,6 @@
 //! - [`admin`]: Shadowbook's own API under `/shadowbook/`.
 //! - [`Server`]: starts all of it, snapshots engine state, shuts down cleanly.
 //!
-//! # Not implemented
-//!
-//! IP rate limiting (mainnet's `429`) is not implemented.
-
 #![warn(missing_docs)]
 
 pub mod admin;
@@ -26,6 +22,7 @@ pub mod format;
 pub mod http;
 pub mod info;
 pub mod market;
+pub mod ratelimit;
 pub mod runtime;
 pub mod state;
 pub mod ws;
@@ -88,6 +85,8 @@ struct Snapshot {
 
 const SNAPSHOT_VERSION: u32 = 1;
 const SNAPSHOT_FILE: &str = "snapshot.json";
+/// Reason of the gap marked on resting orders when a snapshot is loaded.
+pub const RESTART_GAP: &str = "server restarted from a snapshot";
 
 fn engine_config(cfg: &ServerConfig, base: EngineConfig) -> EngineConfig {
     EngineConfig {
@@ -141,6 +140,14 @@ impl Server {
                 let mut engine = s.engine;
                 let base = engine.config().clone();
                 engine.set_config(engine_config(&cfg, base));
+                // The market kept moving while the server was down: the queue estimates of
+                // resting orders carry across a gap, like after a feed reconnect.
+                let gap = MarketEvent::Gap {
+                    coin: None,
+                    time_ms: engine.now(),
+                    reason: RESTART_GAP.to_string(),
+                };
+                engine.apply_event(&gap);
                 tracing::info!(
                     accounts = engine.account_addresses().len(),
                     "loaded snapshot"
@@ -180,6 +187,7 @@ impl Server {
             market,
             registry: Mutex::new(registry),
             started: Instant::now(),
+            limiter: ratelimit::IpLimiter::default(),
             cfg: cfg.clone(),
         });
 
@@ -206,6 +214,7 @@ impl Server {
             let shutdown = async move {
                 let _ = http_stop.wait_for(|s| *s).await;
             };
+            let app = app.into_make_service_with_connect_info::<SocketAddr>();
             if let Err(e) = axum::serve(listener, app)
                 .with_graceful_shutdown(shutdown)
                 .await
@@ -297,9 +306,20 @@ async fn save_snapshot(state: &Shared, dir: &Path) -> Result<(), ServerError> {
     })?;
     let path = dir.join(SNAPSHOT_FILE);
     let tmp = dir.join(format!("{SNAPSHOT_FILE}.tmp"));
-    tokio::fs::write(&tmp, bytes)
-        .await
-        .map_err(io(format!("writing {}", tmp.display())))?;
+    // Write the whole file and flush it to disk before it replaces the old snapshot, so a crash
+    // leaves either the old snapshot or the new one, never a torn file.
+    {
+        use tokio::io::AsyncWriteExt;
+        let mut file = tokio::fs::File::create(&tmp)
+            .await
+            .map_err(io(format!("creating {}", tmp.display())))?;
+        file.write_all(&bytes)
+            .await
+            .map_err(io(format!("writing {}", tmp.display())))?;
+        file.sync_all()
+            .await
+            .map_err(io(format!("flushing {}", tmp.display())))?;
+    }
     tokio::fs::rename(&tmp, &path)
         .await
         .map_err(io(format!("replacing {}", path.display())))?;
@@ -331,8 +351,9 @@ fn start_replay(
             })
             .transpose()
     };
-    // `allPerpMetas` lists every dex; the `meta` capture is the fuller view of the first one
-    // and is what clients read asset indexes from, so it wins for dex 0.
+    // `allPerpMetas` lists every dex. Its first entry has the same universe as the `meta`
+    // capture (issue #33), which clients read asset indexes from and which keeps every margin
+    // table, so `meta` stands for dex 0.
     let mut metas: Vec<sb_types::info::Meta> = match parse("allPerpMetas")? {
         Some(v) => serde_json::from_value(v).unwrap_or_default(),
         None => Vec::new(),

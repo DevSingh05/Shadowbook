@@ -41,6 +41,45 @@ pub struct Registry {
     pub builder_fees: BTreeMap<String, u64>,
     /// Referral code set per user.
     pub referrers: BTreeMap<String, String>,
+    /// Agents that were deregistered (replaced or removed). A signature from one is refused
+    /// instead of opening a fresh account for it.
+    pub retired_agents: BTreeSet<String>,
+    /// Unknown L1 signers that have only sent actions which need no account (`setReferrer`,
+    /// `noop`), oldest first: both recovered candidates and what they asked for. Nothing is funded
+    /// until a read or a later action shows which candidate is real (ARCHITECTURE, Signer
+    /// resolution).
+    pub pending: Vec<PendingSigner>,
+    /// Accounts opened for an unknown L1 signer on the configured default source, mapped to the
+    /// other candidate. A read naming that other candidate, or a later action recovering to it,
+    /// moves the account there.
+    pub provisional: BTreeMap<String, String>,
+}
+
+/// Most [`PendingSigner`] entries kept.
+pub const PENDING_KEPT: usize = 1000;
+
+/// An unknown L1 signer that has not yet needed an account.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PendingSigner {
+    /// The two recovered candidates (mainnet, testnet).
+    pub candidates: Vec<String>,
+    /// The referral code a `setReferrer` asked for.
+    pub referrer: Option<String>,
+}
+
+/// How a pending signer or provisional account was settled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Binding {
+    /// Nothing matched.
+    None,
+    /// A pending signer was bound to this address; its recorded effects were applied.
+    Pending,
+    /// The provisional account `from` must move to the address.
+    Move {
+        /// The account opened on the wrong candidate.
+        from: String,
+    },
 }
 
 impl Registry {
@@ -70,6 +109,109 @@ impl Registry {
         Ok(())
     }
 
+    /// Approves `agent` for `info.master`. Like Hyperliquid (`exchange.md` 7.3) approving an
+    /// unnamed agent deregisters the master's existing unnamed one, and a named agent replaces
+    /// the master's agent of the same name. Returns the agents that were deregistered.
+    pub fn approve_agent(&mut self, agent: &str, info: AgentInfo) -> Vec<String> {
+        let replaced: Vec<String> = self
+            .agents
+            .iter()
+            .filter(|(a, i)| a.as_str() != agent && i.master == info.master && i.name == info.name)
+            .map(|(a, _)| a.clone())
+            .collect();
+        for a in &replaced {
+            self.agents.remove(a);
+            self.retired_agents.insert(a.clone());
+        }
+        self.retired_agents.remove(agent);
+        self.agents.insert(agent.to_string(), info);
+        replaced
+    }
+
+    /// Deregisters `agent`. Returns false when it was not registered.
+    pub fn remove_agent(&mut self, agent: &str) -> bool {
+        if self.agents.remove(agent).is_some() {
+            self.retired_agents.insert(agent.to_string());
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The master `agent` signs for at wall-clock time `now_ms`: `Ok(Some)` for a live agent,
+    /// `Err(())` for an agent that expired or was deregistered, `Ok(None)` when the address was
+    /// never an agent.
+    #[allow(clippy::result_unit_err)]
+    pub fn agent_master(&self, agent: &str, now_ms: u64) -> Result<Option<&str>, ()> {
+        match self.agents.get(agent) {
+            Some(i) if i.valid_until >= now_ms => Ok(Some(i.master.as_str())),
+            Some(_) => Err(()),
+            None if self.retired_agents.contains(agent) => Err(()),
+            None => Ok(None),
+        }
+    }
+
+    /// Records an unknown signer whose action needed no account.
+    pub fn add_pending(&mut self, candidates: &[String], referrer: Option<String>) {
+        if let Some(p) = self.pending.iter_mut().find(|p| p.candidates == candidates) {
+            if referrer.is_some() {
+                p.referrer = referrer;
+            }
+            return;
+        }
+        self.pending.push(PendingSigner {
+            candidates: candidates.to_vec(),
+            referrer,
+        });
+        if self.pending.len() > PENDING_KEPT {
+            self.pending.remove(0);
+        }
+    }
+
+    /// Settles what is known about `address`, the real signer as shown by a read naming it or
+    /// by an action that recovered to it. Every pending signer naming it is bound to it (its
+    /// referral code applied, the entry dropped), and a provisional account whose other
+    /// candidate is `address` is reported for moving. A read of a provisional account itself
+    /// confirms it.
+    pub fn bind(&mut self, address: &str) -> Binding {
+        self.provisional.remove(address);
+        let mut bound = false;
+        let mut i = 0;
+        while i < self.pending.len() {
+            if self.pending[i].candidates.iter().any(|c| c == address) {
+                let p = self.pending.remove(i);
+                if let Some(code) = p.referrer {
+                    self.referrers.entry(address.to_string()).or_insert(code);
+                }
+                bound = true;
+            } else {
+                i += 1;
+            }
+        }
+        let from = self
+            .provisional
+            .iter()
+            .find(|(_, alt)| alt.as_str() == address)
+            .map(|(from, _)| from.clone());
+        match from {
+            Some(from) => {
+                self.provisional.remove(&from);
+                Binding::Move { from }
+            }
+            None if bound => Binding::Pending,
+            None => Binding::None,
+        }
+    }
+
+    /// True when `address` is a candidate of a pending signer or the other candidate of a
+    /// provisional account.
+    pub fn is_unbound_candidate(&self, address: &str) -> bool {
+        self.pending
+            .iter()
+            .any(|p| p.candidates.iter().any(|c| c == address))
+            || self.provisional.values().any(|alt| alt == address)
+    }
+
     /// The approved builder fee of `user` for `builder`, in tenths of a basis point.
     pub fn builder_fee(&self, user: &str, builder: &str) -> u64 {
         self.builder_fees
@@ -91,6 +233,8 @@ pub struct AppState {
     pub registry: Mutex<Registry>,
     /// When the server started.
     pub started: Instant,
+    /// The REST IP rate limit.
+    pub limiter: crate::ratelimit::IpLimiter,
 }
 
 /// The state as handlers hold it.
@@ -114,7 +258,14 @@ impl AppState {
     /// log reproduces it. A registered agent is never funded: it signs for its master. Only the
     /// first sighting creates an account; an address that was seen while `fund_on_read` was off
     /// stays unfunded until it signs or is funded through the admin API.
+    ///
+    /// A read also settles signer resolution (issue #37): a pending signer naming `user` is bound
+    /// to it, and a provisional account opened on the other candidate is moved to `user`.
     pub async fn note_user(&self, user: &str) {
+        let binding = self.registry().bind(user);
+        if let Binding::Move { from } = binding {
+            self.move_account(&from, user).await;
+        }
         let first = self.registry().seen.insert(user.to_string());
         if !first || !self.cfg.fund_on_read {
             return;
@@ -141,9 +292,91 @@ impl AppState {
         }
     }
 
+    /// Moves the paper account `from` (positions, orders, fills, agents, nonces, referral code
+    /// and builder approvals) to the address `to`. Used when an account was opened on the wrong
+    /// candidate of an unknown signer. Refused (false) when `to` already has an account.
+    pub async fn move_account(&self, from: &str, to: &str) -> bool {
+        let (f, t) = (from.to_string(), to.to_string());
+        let moved = self
+            .rt
+            .mutate(move |e| {
+                if e.has_account(&t) || !e.has_account(&f) {
+                    return (false, Vec::new());
+                }
+                let result = serde_json::to_value(&*e)
+                    .map(|mut v| {
+                        rename_address(&mut v, &f, &t);
+                        v
+                    })
+                    .and_then(serde_json::from_value::<sb_engine::Engine>);
+                match result {
+                    Ok(renamed) => {
+                        *e = renamed;
+                        (true, Vec::new())
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %err, "moving an account failed");
+                        (false, Vec::new())
+                    }
+                }
+            })
+            .await
+            .unwrap_or(false);
+        if !moved {
+            return false;
+        }
+        let mut reg = self.registry();
+        if let Some(n) = reg.nonces.remove(from) {
+            let set = reg.nonces.entry(to.to_string()).or_default();
+            set.extend(n);
+            while set.len() > NONCES_KEPT {
+                set.pop_first();
+            }
+        }
+        if let Some(code) = reg.referrers.remove(from) {
+            reg.referrers.entry(to.to_string()).or_insert(code);
+        }
+        let prefix = format!("{from}|");
+        let fees: Vec<(String, u64)> = reg
+            .builder_fees
+            .iter()
+            .filter(|(k, _)| k.starts_with(&prefix))
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
+        for (k, v) in fees {
+            reg.builder_fees.remove(&k);
+            reg.builder_fees
+                .insert(format!("{to}|{}", &k[prefix.len()..]), v);
+        }
+        for info in reg.agents.values_mut() {
+            if info.master == from {
+                info.master = to.to_string();
+            }
+        }
+        tracing::info!(%from, %to, "moved provisional paper account to the real signer");
+        true
+    }
+
     /// How long a request may wait for market data or the engine.
     pub fn timeout(&self) -> std::time::Duration {
         std::time::Duration::from_millis(self.cfg.request_timeout_ms)
+    }
+}
+
+/// Replaces every string (map keys included) equal to `from` with `to`. Addresses are 42
+/// character hex strings, so nothing else in the engine state can be equal to one.
+fn rename_address(v: &mut serde_json::Value, from: &str, to: &str) {
+    use serde_json::Value;
+    match v {
+        Value::String(s) if s == from => *s = to.to_string(),
+        Value::Array(items) => items.iter_mut().for_each(|i| rename_address(i, from, to)),
+        Value::Object(map) => {
+            if let Some(inner) = map.remove(from) {
+                map.insert(to.to_string(), inner);
+            }
+            map.values_mut().for_each(|i| rename_address(i, from, to));
+        }
+        _ => {}
     }
 }
 

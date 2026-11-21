@@ -61,7 +61,7 @@ fn one_f64() -> f64 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ServerConfig {
-    /// Address to listen on. Localhost by default: the admin API has no authentication.
+    /// Address to listen on. Localhost by default.
     pub listen: SocketAddr,
     /// Upstream HTTP base URL (`/info` is appended).
     pub upstream_http: String,
@@ -119,6 +119,12 @@ pub struct ServerConfig {
     pub liquidations: bool,
     /// Position notional above which a liquidation closes 20% at a time (mainnet: 100000 USDC).
     pub liquidation_partial_threshold: Decimal,
+    /// Apply mainnet's REST IP rate limit (1200 weight per minute per IP, answered with `429`
+    /// and the body `null`).
+    pub ip_rate_limit: bool,
+    /// Token for the admin API (`Authorization: Bearer <token>`). Without one, only loopback
+    /// callers may use it.
+    pub admin_token: Option<String>,
 }
 
 impl Default for ServerConfig {
@@ -146,6 +152,8 @@ impl Default for ServerConfig {
             ws_drop_on_bad_subscription: false,
             liquidations: true,
             liquidation_partial_threshold: Decimal::from(100_000),
+            ip_rate_limit: true,
+            admin_token: None,
         }
     }
 }

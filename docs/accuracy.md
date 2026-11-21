@@ -1,6 +1,50 @@
 # Queue model accuracy
 
-Status: first measurement, 2026-11-21. Issue #28. Two 31-minute recordings, one coin each. Read the limitations section before quoting any number.
+Status: first measurement, 2026-11-21 (issue #28), re-run the same day after the order-count churn rule (issue #39, see "Hidden churn"). Two 31-minute recordings, one coin each. Read the limitations section before quoting any number.
+
+## Hidden churn (issue #39)
+
+**What changed in the engine.** Rule 3b: every `bbo` and `l2` sample now carries the level's order count `n`. Between two samples of a price with counts `n0` and `n1`, mean order size `avg = prev / n0` and net shrinkage `d` (rule 3), the engine estimates the size cancelled as
+
+`cancelled = max(0, d, (n0 − n1) × avg, (n1 − n0) × avg + d)`
+
+Orders leaving while the size holds, or orders joining while the size does not grow, can only mean that orders were cancelled and replaced inside one sample. The part beyond `d` is the hidden turnover. It is spread over the queue in proportion to the size ahead, like rule 3:
+
+- the point estimate takes it at a new per-coin `churn_share`,
+- the optimistic bound `ahead_lo` takes all of it (it already assumed every cancel was ahead),
+- the pessimistic bound `ahead_hi` takes none of it.
+
+A cancel and re-add of the same number of orders is still invisible, so the turnover is a lower estimate. Fills moved by the rule carry `source: Churn`.
+
+**Per-coin settings.** `EngineConfig::queue` maps a coin to `QueueParams { cancel_share, churn_share }`. A coin without an entry uses the global `cancel_share` (0.5) with `churn_share` 0. The shipped defaults are **BTC `cancel_share` 0.8, ETH 0.0, `churn_share` 0 for both**. Snapshots written before this change load with an empty map, so they keep the behaviour they were written with.
+
+**Evaluation.** `evaluate` now sweeps the 11 x 11 grid of `cancel_share` x `churn_share` (0.0 to 1.0 in steps of 0.1). The twin is fed the order count the same way as the size: the real order's own order is taken out of `n` while it rests.
+
+### Before / after, all orders
+
+"Before" is the engine as of issue #28; "after" is this change. Same recordings, same scoring.
+
+| Coin | Engine | cancel_share | churn_share | Error | False / missed fills | TTF p90 abs s | Cov (before lo / after hi) |
+|---|---|---|---|---|---|---|---|
+| BTC | before, old default | 0.5 | - | 0.1004 | 156 / 544 | 7.57 | 0.892 (586 / 166) |
+| BTC | before, best | 0.8 | - | 0.0999 | 160 / 537 | 7.25 | 0.892 (586 / 166) |
+| BTC | **after, new default** | **0.8** | **0** | **0.0999** | 160 / 537 | 7.25 | **0.937 (274 / 166)** |
+| BTC | after, best of grid | 0.7 | 0.2 | 0.0991 | 186 / 505 | 6.40 | 0.937 (274 / 166) |
+| ETH | before, old default | 0.5 | - | 0.0545 | 292 / 274 | 12.92 | 0.946 (272 / 287) |
+| ETH | before, best | 0.0 | - | 0.0539 | 277 / 282 | 14.29 | 0.946 (272 / 287) |
+| ETH | **after, new default** | **0.0** | **0** | **0.0539** | 277 / 282 | 14.29 | **0.964 (89 / 287)** |
+| ETH | after, churn 0.1 | 0.0 | 0.1 | 0.0540 | 290 / 270 | 12.92 | 0.964 (89 / 287) |
+| ETH | after, BTC's best point | 0.7 | 0.2 | 0.0594 | 379 / 238 | 10.96 | 0.964 (89 / 287) |
+
+At or inside the touch the bounds coverage goes from 0.832 (560 before lo) to 0.905 (257) on BTC and from 0.920 (266) to 0.946 (85) on ETH. Error at the touch with the new defaults is unchanged (BTC 0.1565, ETH 0.0804); at BTC's best grid point it is 0.1546.
+
+### What the re-run says
+
+1. **The bounds are now much more honest.** The count signal explains about half of the real fills that came earlier than the optimistic bound: 586 → 274 on BTC, 272 → 89 on ETH. Coverage rises on both coins, with the same "after hi" counts.
+2. **The point estimate does not get better on both coins, so `churn_share` ships at 0.** On BTC a small share helps a little (0.0999 → 0.0991 at 0.7 / 0.2, 32 fewer missed fills for 26 more false ones), which is under the 0.3-point noise level below. On ETH every non-zero `churn_share` is worse (0.0539 → 0.0540 at 0.1, 0.0565 at 0.2). ETH's errors are not a bias (false and missed fills are equal), so moving every order forward only trades one for the other. The rule stays available per coin for later, longer recordings.
+3. **The per-coin `cancel_share` defaults do improve on the old engine default on both coins**, by the amounts already measured: BTC 0.1004 → 0.0999, ETH 0.0545 → 0.0539. Both are inside the noise.
+4. **A time-based decay was also tried and dropped** (calibration harness only, never in the engine): multiplying the estimate at the touch by `exp(−dt / tau)` between samples. With tau 0.25 s, 1 s, 3 s and 10 s, ETH got worse at every tau (best 0.0540 at 10 s, 0.0955 at 0.25 s) and BTC gained at most 0.0007 (0.0992 at 3 s), so it does not separate the orders that fill either.
+5. Still missing at the touch on BTC: 257 real fills earlier than even the optimistic bound. Those levels turned over with the same size *and* the same count. Public data cannot see that; the per-wallet order tracking of `market-data-measurements.md` section 6 could.
 
 ## Summary
 
@@ -27,7 +71,7 @@ All of it comes from Hyperliquid's public websocket. Nothing is signed or sent f
 
 ### Evaluation (`sb-calibrate evaluate`)
 
-- **The estimator is Shadowbook's own code.** Each order gets its own `sb_engine::QueueState`, fed the same way `Engine::sample_book`, `Engine::sample_bbo`, `Engine::on_trade` and the `Gap` handler feed it. The book is kept by `sb_engine::Market`, and market events come from the recording via `sb_feed::replay`, the same path `shadowbook serve --replay` uses. Nothing was re-implemented and sb-engine was not changed.
+- **The estimator is Shadowbook's own code.** Each order gets its own `sb_engine::QueueState`, fed the same way `Engine::sample_book`, `Engine::sample_bbo`, `Engine::on_trade` and the `Gap` handler feed it (size and order count). The book is kept by `sb_engine::Market`, and market events come from the recording via `sb_feed::replay`, the same path `shadowbook serve --replay` uses. Nothing was re-implemented.
 - **Orders.** An order counts when its first `orderUpdates` row has `status: "open"` and `sz == origSz`. Excluded: orders with any `crossed: true` fill (they took liquidity), orders modified to another price, and orders placed before the first book. Rejected orders (`badAloPxRejected` and the like) never rest, so they are never counted. The real lifetime ends at the first non-`open` status, at the fill that completes the size, or at the end of the recording.
 - **Paper twin.** At the real order's `timestamp` T0, a paper order of the same side, price and size is placed. It gets `ahead` from the book state before block T0 (rule 1). Trades of block T0 and later then apply rule 2. Paper orders are independent of one another (`paper_used = 0`), and fills are not rounded to lots.
 - **Self-correction.** The real order sits in the public book at exactly the twin's queue position, but a paper order never does. So the real order's remaining size is subtracted from every sample of its price while it rests. Without this, the clamp (rule 4) could never take the estimate below the order's own size, and the model would look more pessimistic than it is.
@@ -104,7 +148,7 @@ Column key:
 
 Error is 1.5-1.7 % on BTC and 0.4 % on ETH at every `cancel_share`, and bounds coverage is 98-99.6 %. When these orders fill, it is almost always through a sweep that prints at or through the price in one block. Rule 2's `V_through` is exact for those, so paper and real fill in the same block (median TTF error 0 s).
 
-The full 11-row tables for each subset are printed by `evaluate` (see "Reproduce").
+The full 11-row tables for each subset are printed by `evaluate` (see "Reproduce"). The tables in this section are from the first measurement; the point estimates at `churn_share` 0 are identical after issue #39, and only the coverage columns changed (see "Hidden churn").
 
 ## Reading the results
 
@@ -113,10 +157,10 @@ The full 11-row tables for each subset are printed by `evaluate` (see "Reproduce
 3. **On ETH the model is roughly unbiased in count but noisy in which orders fill.** About 280 false fills and 280 missed fills in 10379 orders. Higher `cancel_share` trades missed fills for false fills one for one, which is why the error rate barely moves.
 4. **Timing**, when both fill, is good at the median (0-1.8 s) and loose in the tail (p90 7-14 s). Higher `cancel_share` tightens the tail on both coins (ETH p90 14.3 s → 11.0 s).
 
-## What this suggests (not implemented, sb-engine untouched)
+## What this suggested (first measurement)
 
-- Use the order count `n` carried by `bbo` and `l2` snapshots to detect churn: `n` changing while `sz` does not means orders were cancelled and re-added. Attributing that hidden turnover to the queue ahead, for example by decaying `ahead` toward 0 at the observed churn rate, would target the 46 % "before lo" fills on BTC directly. A scalar in [0, 1] cannot.
-- Keep a scalar `cancel_share` for now. The data does not separate values inside 0.5-1.0 on BTC or 0.0-0.5 on ETH.
+- Use the order count `n` carried by `bbo` and `l2` snapshots to detect churn. Done in issue #39 (see "Hidden churn"): it halves the "before lo" fills but does not improve the point estimate on both coins.
+- Keep a scalar `cancel_share` for now. The data does not separate values inside 0.5-1.0 on BTC or 0.0-0.5 on ETH. The engine now ships the per-coin best values.
 - Re-measure with makers that rest for minutes, which is closer to Shadowbook's users (see limitations).
 
 ## Limitations
@@ -142,4 +186,4 @@ target/release/sb-calibrate evaluate .research/calibrate/BTC.calib.jsonl .resear
 cargo test -p sb-calibrate   # unit tests of the evaluation math and the replay driver
 ```
 
-`evaluate` takes about a second for both files. It prints the load statistics and three 11-row tables per coin (all, touch, behind), and `--json` writes every number.
+`evaluate` takes about a second for both files (121 grid points each). Per coin it prints the load statistics, the error rate over the whole `cancel_share` x `churn_share` grid, and for each subset (all, touch, behind) the `cancel_share` sweep at `churn_share` 0 and the `churn_share` sweep at the best `cancel_share`. `--json` writes every grid point. The first measurement's results are kept in `.research/calibrate/results.before-issue39.json`.

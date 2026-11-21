@@ -56,16 +56,18 @@ Config file (TOML), every key optional:
   data_dir = \"data\"
   liquidations = true              # liquidate below maintenance margin on mark updates
   liquidation_partial_threshold = \"100000\"   # notional above which 20% goes at a time
+  ip_rate_limit = true             # mainnet's 1200 weight/min per IP, 429 + null past it
+  admin_token = \"...\"            # admin API from any address with Authorization: Bearer
   [replay]
   recording = \"fixtures/ws/BTC.all.jsonl\"
   pace = \"recorded\"               # recorded | fast
 
-Admin API (localhost only by default, no authentication):
+Admin API (loopback callers only, unless admin_token is set; then the token is required):
   GET  /shadowbook/health                      POST /shadowbook/accounts {address, balance?}
   GET  /shadowbook/accounts                    POST /shadowbook/accounts/<addr>/fund {amount}
   GET  /shadowbook/config                      POST /shadowbook/accounts/<addr>/reset {balance?}
   GET  /shadowbook/events (NDJSON stream)      POST /shadowbook/agents {master, agent, name?}
-                                               POST /shadowbook/mark {coin, markPx}";
+  DELETE /shadowbook/agents/<addr>             POST /shadowbook/mark {coin, markPx}";
 
 #[derive(Clone, Copy, ValueEnum)]
 enum PaceArg {
@@ -89,8 +91,8 @@ struct ServeArgs {
     #[arg(short, long, value_name = "FILE")]
     config: Option<PathBuf>,
 
-    /// Address to listen on [default: 127.0.0.1:3001]. The admin API has no authentication;
-    /// think before binding to anything but localhost.
+    /// Address to listen on [default: 127.0.0.1:3001]. The admin API answers only loopback
+    /// callers unless --admin-token is set.
     #[arg(short, long, value_name = "ADDR")]
     listen: Option<SocketAddr>,
 
@@ -165,6 +167,20 @@ struct ServeArgs {
     #[arg(long, value_name = "DIR", requires = "replay")]
     replay_info: Option<PathBuf>,
 
+    /// Token for the admin API (`Authorization: Bearer <token>`); lets non-loopback callers in.
+    /// Also read from SHADOWBOOK_ADMIN_TOKEN.
+    #[arg(
+        long,
+        value_name = "TOKEN",
+        env = "SHADOWBOOK_ADMIN_TOKEN",
+        hide_env_values = true
+    )]
+    admin_token: Option<String>,
+
+    /// Do not apply mainnet's REST IP rate limit.
+    #[arg(long, action = ArgAction::SetTrue)]
+    no_rate_limit: bool,
+
     /// More logging: -v info, -vv debug, -vvv trace. The default prints warnings only.
     #[arg(short, long, action = ArgAction::Count)]
     verbose: u8,
@@ -237,6 +253,12 @@ fn build_config(args: &ServeArgs) -> anyhow::Result<ServerConfig> {
     if args.strict_builder {
         cfg.strict_builder = true;
     }
+    if let Some(t) = &args.admin_token {
+        cfg.admin_token = Some(t.clone());
+    }
+    if args.no_rate_limit {
+        cfg.ip_rate_limit = false;
+    }
     if let Some(v) = args.default_source {
         cfg.default_source = match v {
             SourceArg::Mainnet => DefaultSource::Mainnet,
@@ -300,8 +322,10 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
         "  paper accounts start with {} USDC; admin API at http://{addr}/shadowbook/health",
         cfg.starting_balance
     );
-    if !addr.ip().is_loopback() {
-        eprintln!("  warning: the admin API has no authentication and is reachable from {addr}");
+    if !addr.ip().is_loopback() && cfg.admin_token.is_none() {
+        eprintln!(
+            "  note: listening on {addr}; the admin API refuses non-loopback callers (set --admin-token to allow them)"
+        );
     }
 
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())

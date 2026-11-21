@@ -116,9 +116,9 @@ fn builder_dex_assets_get_offset_ids() {
     assert_eq!(id("flx:NVDA"), Some(120_001));
     assert_eq!(id("io:OAI"), Some(200_000));
     assert_eq!(id("io:ANTH"), Some(200_001));
-    // The trimmed fixture lists table 56 for BTC without its entry: fall back to one tier.
+    // The fixture keeps every margin table its assets reference (issue #33): BTC's table 56.
     let btc = assets.iter().find(|a| a.coin == "BTC").expect("BTC");
-    assert_eq!(btc.margin_tiers, vec![tier(0, 40)]);
+    assert_eq!(btc.margin_tiers, vec![tier(0, 40), tier(150_000_000, 20)]);
     // Coin names are unique across dexes.
     let mut names: Vec<&str> = assets.iter().map(|a| a.coin.as_str()).collect();
     names.sort_unstable();

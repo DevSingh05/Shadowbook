@@ -77,7 +77,7 @@ cargo run -p shadowbook -- serve                 # live mainnet data on http://1
 cargo run -p shadowbook -- serve --replay fixtures/ws/BTC.all.jsonl --replay-pace fast   # offline
 ```
 
-`127.0.0.1:3001` is the local URL the official SDKs already know (`constants.LOCAL_API_URL` in Python, `BaseUrl::Localhost` in Rust). An address that signs for the first time gets a paper account with 10000 USDC. `shadowbook serve --help` lists every setting, the TOML config keys and the admin API under `/shadowbook/` (health, accounts, agents, event stream), which has no authentication and is why the server binds to localhost.
+`127.0.0.1:3001` is the local URL the official SDKs already know (`constants.LOCAL_API_URL` in Python, `BaseUrl::Localhost` in Rust). An address that signs for the first time gets a paper account with 10000 USDC. `shadowbook serve --help` lists every setting, the TOML config keys and the admin API under `/shadowbook/` (health, accounts, agents, event stream), which answers only loopback callers unless `--admin-token` is set. `/info` and `/exchange` apply mainnet's IP rate limit (1200 weight a minute, `429` with a `null` body past it; `--no-rate-limit` turns it off).
 
 `tools/e2e_python_sdk.py --base-url http://127.0.0.1:3001` drives a full session with the unmodified official Python SDK (leverage, market open, resting order, modify, cancel, fills, websocket, close) against a throwaway key.
 

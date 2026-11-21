@@ -1273,7 +1273,7 @@ fn order_at_a_new_best_price_is_first_in_line() {
 
 #[test]
 fn clamp_and_cancel_model_through_the_engine() {
-    let mut h = H::new();
+    let mut h = global_cancel_share_engine();
     h.open(A, dec!(100000));
     let oid = h.resting(A, limit(BTC, Side::Bid, dec!(59117), dec!(0.3), Tif::Gtc));
     assert_eq!(queue(&h, A, oid).ahead, Some(dec!(2.0)));
@@ -1330,7 +1330,7 @@ fn clamp_and_cancel_model_through_the_engine() {
 
 #[test]
 fn paper_fills_are_whole_lots_even_when_the_estimate_is_not() {
-    let mut h = H::new();
+    let mut h = global_cancel_share_engine();
     h.open(A, dec!(100000));
     let oid = h.resting(A, limit(BTC, Side::Bid, dec!(59117), dec!(0.3), Tif::Gtc));
     let snap = |h: &mut H, t: u64, sz: Decimal| {
@@ -1357,6 +1357,14 @@ fn paper_fills_are_whole_lots_even_when_the_estimate_is_not() {
     let (st, _) = h.place(A, sell(dec!(0.06666)));
     assert!(matches!(st, PlaceStatus::Filled { .. }), "{st:?}");
     assert!(h.e.clearinghouse_state(A).asset_positions.is_empty());
+}
+
+/// BTC without its calibrated per-coin entry, so the global `cancel_share` (0.5) applies.
+fn global_cancel_share_engine() -> H {
+    H::with(EngineConfig {
+        queue: BTreeMap::new(),
+        ..EngineConfig::default()
+    })
 }
 
 fn two_level_engine() -> H {

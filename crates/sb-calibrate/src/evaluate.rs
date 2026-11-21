@@ -17,7 +17,7 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use sb_core::{Level, MarketEvent, Side, TimeMs};
 use sb_engine::market::better;
-use sb_engine::{Market, QueueState};
+use sb_engine::{Market, QueueParams, QueueState};
 use sb_feed::config::CoreConfig;
 use sb_feed::replay::Replay;
 use serde_json::{Value, json};
@@ -58,6 +58,21 @@ impl RealOrder {
     /// never bring the estimate below the order's own size.
     pub fn without_self(&self, displayed: Option<Decimal>, t: TimeMs) -> Option<Decimal> {
         displayed.map(|d| (d - self.resting_at(t)).max(Decimal::ZERO))
+    }
+
+    /// The order count at the price as the paper twin would see it: one fewer while the real
+    /// order rests there.
+    pub fn without_self_n(&self, n: Option<u32>, t: TimeMs) -> Option<u32> {
+        let own = u32::from(self.resting_at(t) > Decimal::ZERO);
+        n.map(|n| n.saturating_sub(own))
+    }
+
+    /// A `(size, count)` sample of the price with the real order taken out.
+    fn sample(&self, shown: Option<(Decimal, u32)>, t: TimeMs) -> (Option<Decimal>, Option<u32>) {
+        (
+            self.without_self(shown.map(|l| l.0), t),
+            self.without_self_n(shown.map(|l| l.1), t),
+        )
     }
 
     fn outcome(&self) -> Outcome {
@@ -301,12 +316,28 @@ struct Sim {
 /// Per order: the prediction, and whether the price was at or inside the touch on placement.
 pub type SimResult = (Prediction, bool);
 
-/// Runs the estimator with `cancel_share` over every order. `late_ms` extends the horizon after
-/// a real first fill so a late paper fill still yields a time-to-fill error.
+/// [`simulate_with`] with `cancel_share` alone (rule 3b off for the point estimate).
+#[cfg(test)]
 pub fn simulate(
     events: &[MarketEvent],
     orders: &[RealOrder],
     cancel_share: Decimal,
+    late_ms: u64,
+) -> Vec<SimResult> {
+    simulate_with(
+        events,
+        orders,
+        QueueParams::with_cancel_share(cancel_share),
+        late_ms,
+    )
+}
+
+/// Runs the estimator with `params` over every order. `late_ms` extends the horizon after a real
+/// first fill so a late paper fill still yields a time-to-fill error.
+pub fn simulate_with(
+    events: &[MarketEvent],
+    orders: &[RealOrder],
+    params: QueueParams,
     late_ms: u64,
 ) -> Vec<SimResult> {
     let rec_end = events.last().map_or(0, MarketEvent::time_ms);
@@ -351,7 +382,11 @@ pub fn simulate(
             out[next].1 = best.is_none_or(|b| o.px == b || better(o.side, o.px, b));
             active.push(Sim {
                 idx: next,
-                q: QueueState::at_placement(market.displayed(o.side, o.px, VISIBLE_LEVELS)),
+                q: {
+                    // The engine's `placement_queue`; the real order is not in the book yet.
+                    let shown = market.displayed_n(o.side, o.px, VISIBLE_LEVELS);
+                    QueueState::at_placement_n(shown.map(|l| l.0), shown.map(|l| l.1))
+                },
                 filled: Decimal::ZERO,
                 win_sz: Decimal::ZERO,
                 win_first: None,
@@ -382,16 +417,17 @@ pub fn simulate(
                 market.apply_book(*time_ms, bids, asks);
                 for s in &mut active {
                     let o = &orders[s.idx];
-                    let d = market.displayed(o.side, o.px, VISIBLE_LEVELS);
-                    s.q.on_sample(o.without_self(d, te), cancel_share);
+                    let (d, n) = o.sample(market.displayed_n(o.side, o.px, VISIBLE_LEVELS), te);
+                    s.q.on_sample_n(d, n, params);
                 }
             }
             MarketEvent::Bbo { bid, ask, .. } => {
                 market.apply_bbo(bid.as_ref(), ask.as_ref());
                 for s in &mut active {
                     let o = &orders[s.idx];
-                    if let Some(d) = bbo_displayed(o.side, o.px, bid.as_ref(), ask.as_ref()) {
-                        s.q.on_sample(o.without_self(d, te), cancel_share);
+                    if let Some(shown) = bbo_displayed(o.side, o.px, bid.as_ref(), ask.as_ref()) {
+                        let (d, n) = o.sample(shown, te);
+                        s.q.on_sample_n(d, n, params);
                     }
                 }
             }
@@ -441,19 +477,19 @@ pub fn simulate(
     out
 }
 
-/// `Engine::sample_bbo`: the touch is sampled exactly and every better price is empty; a price
-/// behind the touch learns nothing (`None`).
+/// `Engine::sample_bbo`: the touch is sampled exactly (size and order count) and every better
+/// price is empty; a price behind the touch learns nothing (`None`).
 fn bbo_displayed(
     side: Side,
     px: Decimal,
     bid: Option<&Level>,
     ask: Option<&Level>,
-) -> Option<Option<Decimal>> {
+) -> Option<Option<(Decimal, u32)>> {
     let top = if side == Side::Bid { bid } else { ask };
     match top {
-        None => Some(Some(Decimal::ZERO)),
-        Some(t) if t.px == px => Some(Some(t.sz)),
-        Some(t) if better(side, px, t.px) => Some(Some(Decimal::ZERO)),
+        None => Some(Some((Decimal::ZERO, 0))),
+        Some(t) if t.px == px => Some(Some((t.sz, t.n))),
+        Some(t) if better(side, px, t.px) => Some(Some((Decimal::ZERO, 0))),
         Some(_) => None,
     }
 }
@@ -491,13 +527,16 @@ fn fmt_opt(x: Option<f64>) -> String {
     x.map_or("-".into(), |v| format!("{v:.2}"))
 }
 
-fn print_table(title: &str, sh: &[Decimal], scores: &[Score]) {
+/// One row label and its score.
+type Row<'a> = (String, &'a Score);
+
+fn print_table(title: &str, label: &str, rows: &[Row]) {
     println!("\n#### {title}\n");
     println!(
-        "| cancel_share | n | real fill rate | pred fill rate | Brier (=error rate) | false fills | missed fills | size err | size bias | TTF pairs | TTF never | med abs TTF err s | p90 abs TTF err s | med signed TTF err s | in [lo,hi] | before lo | after hi |"
+        "| {label} | n | real fill rate | pred fill rate | Brier (=error rate) | false fills | missed fills | size err | size bias | TTF pairs | TTF never | med abs TTF err s | p90 abs TTF err s | med signed TTF err s | in [lo,hi] | before lo | after hi |"
     );
     println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
-    for (s, sc) in sh.iter().zip(scores) {
+    for (s, sc) in rows {
         println!(
             "| {s} | {} | {:.3} | {:.3} | {:.4} | {} | {} | {:.4} | {:+.4} | {} | {} | {} | {} | {} | {:.3} | {} | {} |",
             sc.n,
@@ -518,8 +557,19 @@ fn print_table(title: &str, sh: &[Decimal], scores: &[Score]) {
             sc.after_hi
         );
     }
-    if let Some(b) = metrics::best(scores) {
-        println!("\nbest cancel_share ({title}): {}", sh[b]);
+}
+
+/// Error rate over the whole `cancel_share` x `churn_share` grid, one row per `churn_share`.
+fn print_grid(title: &str, sh: &[Decimal], grid: &[Score]) {
+    println!("\n#### {title}: error rate, rows churn_share, columns cancel_share\n");
+    let head: Vec<String> = sh.iter().map(Decimal::to_string).collect();
+    println!("| churn \\ cancel | {} |", head.join(" | "));
+    println!("|---|{}", "---|".repeat(sh.len()));
+    for (j, h) in sh.iter().enumerate() {
+        let row: Vec<String> = (0..sh.len())
+            .map(|i| format!("{:.4}", grid[i * sh.len() + j].brier))
+            .collect();
+        println!("| {h} | {} |", row.join(" | "));
     }
 }
 
@@ -534,25 +584,49 @@ fn score_json(s: &Score) -> Value {
     })
 }
 
-pub fn run(files: &[PathBuf], late_ms: u64, json_out: Option<&Path>) -> anyhow::Result<()> {
+/// The swept grid: every `cancel_share` x `churn_share` pair, `cancel_share` major.
+pub fn grid() -> Vec<QueueParams> {
     let sh = shares();
-    let mut report = serde_json::Map::new();
-    for path in files {
-        let (events, orders, st) = load(path)?;
-        let real: Vec<Outcome> = orders.iter().map(RealOrder::outcome).collect();
-        let results: Vec<Vec<SimResult>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = sh
+    sh.iter()
+        .flat_map(|&c| {
+            sh.iter().map(move |&h| QueueParams {
+                cancel_share: c,
+                churn_share: h,
+            })
+        })
+        .collect()
+}
+
+/// Runs every grid point, a few at a time.
+fn run_grid(events: &[MarketEvent], orders: &[RealOrder], late_ms: u64) -> Vec<Vec<SimResult>> {
+    let points = grid();
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let mut out = Vec::with_capacity(points.len());
+    for chunk in points.chunks(threads) {
+        let part: Vec<Vec<SimResult>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = chunk
                 .iter()
-                .map(|&s| {
-                    let (ev, or) = (&events, &orders);
-                    scope.spawn(move || simulate(ev, or, s, late_ms))
-                })
+                .map(|&p| scope.spawn(move || simulate_with(events, orders, p, late_ms)))
                 .collect();
             handles
                 .into_iter()
                 .map(|h| h.join().unwrap_or_default())
                 .collect()
         });
+        out.extend(part);
+    }
+    out
+}
+
+pub fn run(files: &[PathBuf], late_ms: u64, json_out: Option<&Path>) -> anyhow::Result<()> {
+    let sh = shares();
+    let points = grid();
+    let k = sh.len();
+    let mut report = serde_json::Map::new();
+    for path in files {
+        let (events, orders, st) = load(path)?;
+        let real: Vec<Outcome> = orders.iter().map(RealOrder::outcome).collect();
+        let results = run_grid(&events, &orders, late_ms);
         let cases = |res: &[SimResult], filter: &dyn Fn(bool) -> bool| -> Vec<Case> {
             orders
                 .iter()
@@ -567,17 +641,19 @@ pub fn run(files: &[PathBuf], late_ms: u64, json_out: Option<&Path>) -> anyhow::
                 })
                 .collect()
         };
-        let all: Vec<Score> = results
+        let subsets: [(&str, &dyn Fn(bool) -> bool); 3] = [
+            ("all orders", &|_| true),
+            ("at or inside the touch at placement", &|t| t),
+            ("behind the touch at placement", &|t| !t),
+        ];
+        let scores: Vec<Vec<Score>> = subsets
             .iter()
-            .map(|r| metrics::score(&cases(r, &|_| true)))
-            .collect();
-        let touch: Vec<Score> = results
-            .iter()
-            .map(|r| metrics::score(&cases(r, &|t| t)))
-            .collect();
-        let behind: Vec<Score> = results
-            .iter()
-            .map(|r| metrics::score(&cases(r, &|t| !t)))
+            .map(|(_, f)| {
+                results
+                    .iter()
+                    .map(|r| metrics::score(&cases(r, *f)))
+                    .collect()
+            })
             .collect();
         let lifetimes: Vec<f64> = orders
             .iter()
@@ -598,22 +674,54 @@ pub fn run(files: &[PathBuf], late_ms: u64, json_out: Option<&Path>) -> anyhow::
             fmt_opt(metrics::percentile(&real_ttf, 0.9)),
             real_ttf.len()
         );
-        print_table(&format!("{} all orders", st.coin), &sh, &all);
-        print_table(
-            &format!("{} at or inside the touch at placement", st.coin),
-            &sh,
-            &touch,
+        // The best point is chosen on all orders; the subsets are reported at the same lines.
+        let best = metrics::best(&scores[0]).unwrap_or(0);
+        let (bc, bh) = (best / k, best % k);
+        println!(
+            "\nbest ({} all orders): cancel_share {} churn_share {}",
+            st.coin, points[best].cancel_share, points[best].churn_share
         );
-        print_table(
-            &format!("{} behind the touch at placement", st.coin),
-            &sh,
-            &behind,
-        );
+        print_grid(&format!("{} all orders", st.coin), &sh, &scores[0]);
+        for ((name, _), sc) in subsets.iter().zip(&scores) {
+            let by_cancel = |h: usize| -> Vec<Row> {
+                (0..k)
+                    .map(|i| (sh[i].to_string(), &sc[i * k + h]))
+                    .collect()
+            };
+            print_table(
+                &format!("{} {name}, churn_share 0", st.coin),
+                "cancel_share",
+                &by_cancel(0),
+            );
+            let by_churn: Vec<Row> = (0..k)
+                .map(|j| (sh[j].to_string(), &sc[bc * k + j]))
+                .collect();
+            print_table(
+                &format!("{} {name}, cancel_share {}", st.coin, sh[bc]),
+                "churn_share",
+                &by_churn,
+            );
+            if bh != 0 {
+                print_table(
+                    &format!("{} {name}, churn_share {}", st.coin, sh[bh]),
+                    "cancel_share",
+                    &by_cancel(bh),
+                );
+            }
+        }
 
         let pack = |v: &[Score]| -> Value {
+            let b = metrics::best(v);
             json!({
-                "best": metrics::best(v).map(|i| sh[i].to_string()),
-                "by_share": sh.iter().zip(v).map(|(s, sc)| (s.to_string(), score_json(sc))).collect::<serde_json::Map<_, _>>(),
+                "best": b.map(|i| json!({
+                    "cancel_share": points[i].cancel_share.to_string(),
+                    "churn_share": points[i].churn_share.to_string(),
+                })),
+                "grid": points.iter().zip(v).map(|(p, sc)| json!({
+                    "cancel_share": p.cancel_share.to_string(),
+                    "churn_share": p.churn_share.to_string(),
+                    "score": score_json(sc),
+                })).collect::<Vec<_>>(),
             })
         };
         report.insert(
@@ -623,7 +731,7 @@ pub fn run(files: &[PathBuf], late_ms: u64, json_out: Option<&Path>) -> anyhow::
                 "stats": format!("{st:?}"),
                 "lifetime_median_s": metrics::percentile(&lifetimes, 0.5),
                 "real_ttf_median_s": metrics::percentile(&real_ttf, 0.5),
-                "all": pack(&all), "touch": pack(&touch), "behind": pack(&behind),
+                "all": pack(&scores[0]), "touch": pack(&scores[1]), "behind": pack(&scores[2]),
             }),
         );
     }
@@ -738,20 +846,20 @@ mod tests {
         let t = lv(dec!(100), dec!(2));
         assert_eq!(
             bbo_displayed(Side::Bid, dec!(100), Some(&t), None),
-            Some(Some(dec!(2)))
+            Some(Some((dec!(2), 1)))
         );
         assert_eq!(
             bbo_displayed(Side::Bid, dec!(101), Some(&t), None),
-            Some(Some(dec!(0)))
+            Some(Some((dec!(0), 0)))
         );
         assert_eq!(bbo_displayed(Side::Bid, dec!(99), Some(&t), None), None);
         assert_eq!(
             bbo_displayed(Side::Ask, dec!(99), None, Some(&t)),
-            Some(Some(dec!(0)))
+            Some(Some((dec!(0), 0)))
         );
         assert_eq!(
             bbo_displayed(Side::Bid, dec!(99), None, None),
-            Some(Some(dec!(0)))
+            Some(Some((dec!(0), 0)))
         );
     }
 
@@ -774,6 +882,54 @@ mod tests {
         ];
         let o = [order(10, 40, vec![(25, dec!(0.3))])];
         assert_eq!(simulate(&ev, &o, dec!(0), 0)[0].0.window.filled_sz, 0.3);
+    }
+
+    #[test]
+    fn order_count_churn_moves_the_twin_by_churn_share() {
+        // The bid level holds 10 in 5 orders, then turns over 3 orders with its size flat
+        // (the real order, 1 lot in its own order, is taken out of both samples).
+        let bk = |t: u64, sz: Decimal, n: u32| MarketEvent::Book {
+            coin: "X".into(),
+            time_ms: t,
+            bids: vec![Level {
+                px: dec!(100),
+                sz,
+                n,
+            }],
+            asks: vec![lv(dec!(101), dec!(3))],
+        };
+        let ev = vec![
+            bk(10, dec!(10), 5),
+            bk(20, dec!(11), 6),
+            bk(30, dec!(11), 3),
+            sell(40, dec!(100), dec!(7)),
+        ];
+        let o = [order(15, 50, vec![])];
+        assert_eq!(o[0].without_self_n(Some(6), 20), Some(5));
+        assert_eq!(o[0].without_self_n(Some(6), 5), Some(6));
+        // Twin: ahead 10 of 10 in 5 orders, then 10 in 2: 3 orders x 2 = 6 hidden cancels.
+        let p = |h| QueueParams {
+            cancel_share: dec!(0),
+            churn_share: h,
+        };
+        // Share 0: ahead stays 10, 7 trade, no fill. The optimistic bound (10 - 6 = 4) fills.
+        let r0 = simulate_with(&ev, &o, p(dec!(0)), 0)[0].0;
+        assert_eq!(r0.window.filled_sz, 0.0);
+        assert_eq!((r0.lo_fill, r0.hi_fill), (Some(40), None));
+        // Share 1: ahead 4, 7 trade: the 1-lot twin fills.
+        let r1 = simulate_with(&ev, &o, p(dec!(1)), 0)[0].0;
+        assert_eq!(r1.window.filled_sz, 1.0);
+    }
+
+    #[test]
+    fn grid_is_cancel_major() {
+        let g = grid();
+        assert_eq!(g.len(), 121);
+        assert_eq!((g[1].cancel_share, g[1].churn_share), (dec!(0), dec!(0.1)));
+        assert_eq!(
+            (g[11].cancel_share, g[11].churn_share),
+            (dec!(0.1), dec!(0))
+        );
     }
 
     #[test]

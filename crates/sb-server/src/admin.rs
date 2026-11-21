@@ -1,5 +1,6 @@
-//! The admin API under `/shadowbook/`. It is not part of Hyperliquid's API and has no
-//! authentication, which is why the server binds to localhost by default.
+//! The admin API under `/shadowbook/`. It is not part of Hyperliquid's API. Without an
+//! `admin_token` only loopback callers may use it (anything else gets `403`); with one, every
+//! request must carry `Authorization: Bearer <token>` (else `401`), from any address.
 //!
 //! | Method and path | Purpose |
 //! |---|---|
@@ -9,16 +10,20 @@
 //! | `POST /shadowbook/accounts` `{address, balance?}` | Create an account |
 //! | `POST /shadowbook/accounts/{address}/fund` `{amount}` | Add USDC |
 //! | `POST /shadowbook/accounts/{address}/reset` `{balance?}` | Back to a fresh account |
-//! | `POST /shadowbook/agents` `{master, agent, name?, validUntil?}` | Register an agent wallet |
+//! | `POST /shadowbook/agents` `{master, agent, name?, validUntil?}` | Register an agent wallet (replaces the master's agent of the same name) |
+//! | `DELETE /shadowbook/agents/{agent}` | Deregister an agent wallet |
 //! | `POST /shadowbook/mark` `{coin, markPx}` | Override a mark price; runs triggers and liquidations |
 //! | `GET /shadowbook/events` | Engine effects as newline-delimited JSON, live |
 
+use std::net::SocketAddr;
+
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use rust_decimal::Decimal;
 use sb_engine::{Command, CommandOutcome};
@@ -30,7 +35,7 @@ use crate::format;
 use crate::state::{AGENT_DEFAULT_LIFETIME_MS, AgentInfo, Shared};
 
 /// The admin routes, to be nested under `/shadowbook`.
-pub fn router() -> Router<Shared> {
+pub fn router(state: Shared) -> Router<Shared> {
     Router::new()
         .route("/health", get(health))
         .route("/config", get(config))
@@ -38,8 +43,64 @@ pub fn router() -> Router<Shared> {
         .route("/accounts/{address}/fund", post(fund))
         .route("/accounts/{address}/reset", post(reset))
         .route("/agents", post(register_agent))
+        .route("/agents/{agent}", delete(remove_agent))
         .route("/mark", post(set_mark))
         .route("/events", get(events))
+        .layer(axum::middleware::from_fn_with_state(state, guard))
+}
+
+/// Admits loopback callers when no admin token is configured, and only requests carrying the
+/// token when one is. A request without a known peer address (an embedding that does not
+/// record it) counts as remote.
+async fn guard(State(state): State<Shared>, request: Request, next: Next) -> Response {
+    let authorization = request
+        .headers()
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    let peer = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0.ip());
+    match admit(state.cfg.admin_token.as_deref(), authorization, peer) {
+        Ok(()) => next.run(request).await,
+        Err(StatusCode::UNAUTHORIZED) => (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "admin token required: Authorization: Bearer <token>"})),
+        )
+            .into_response(),
+        Err(status) => (
+            status,
+            Json(json!({"error": "the admin API only answers loopback callers unless an admin token is configured"})),
+        )
+            .into_response(),
+    }
+}
+
+/// The admin access rule: with a token, `Authorization: Bearer <token>` is required (`401`
+/// otherwise) from any address; without one, only loopback peers are admitted (`403`).
+pub fn admit(
+    token: Option<&str>,
+    authorization: Option<&str>,
+    peer: Option<std::net::IpAddr>,
+) -> Result<(), StatusCode> {
+    match token.filter(|t| !t.is_empty()) {
+        Some(token) => {
+            let presented = authorization
+                .and_then(|v| v.strip_prefix("Bearer "))
+                .map(str::trim);
+            if presented.is_some_and(|p| constant_time_eq(p.as_bytes(), token.as_bytes())) {
+                Ok(())
+            } else {
+                Err(StatusCode::UNAUTHORIZED)
+            }
+        }
+        None if peer.is_some_and(|ip| ip.is_loopback()) => Ok(()),
+        None => Err(StatusCode::FORBIDDEN),
+    }
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 fn bad(message: impl Into<String>) -> Response {
@@ -102,7 +163,11 @@ async fn health(State(state): State<Shared>) -> Response {
 }
 
 async fn config(State(state): State<Shared>) -> Response {
-    Json(&state.cfg).into_response()
+    let mut cfg = state.cfg.clone();
+    if cfg.admin_token.is_some() {
+        cfg.admin_token = Some("<redacted>".to_string());
+    }
+    Json(&cfg).into_response()
 }
 
 async fn account_row(state: &Shared, addr: String) -> Result<Value, Rejection> {
@@ -300,14 +365,31 @@ async fn register_agent(State(state): State<Shared>, Json(body): Json<Value>) ->
             .and_then(Value::as_u64)
             .unwrap_or_else(|| state.wall_ms() + AGENT_DEFAULT_LIFETIME_MS),
     };
-    state.registry().agents.insert(agent.clone(), info.clone());
+    let replaced = state.registry().approve_agent(&agent, info.clone());
     Json(json!({
         "master": master,
         "agent": agent,
         "name": info.name,
         "validUntil": info.valid_until,
+        "replaced": replaced,
     }))
     .into_response()
+}
+
+async fn remove_agent(State(state): State<Shared>, Path(agent): Path<String>) -> Response {
+    let agent = match address(&agent) {
+        Ok(a) => a,
+        Err(r) => return *r,
+    };
+    if state.registry().remove_agent(&agent) {
+        Json(json!({"agent": agent, "removed": true})).into_response()
+    } else {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": format!("{agent} is not a registered agent")})),
+        )
+            .into_response()
+    }
 }
 
 /// Engine effects as they happen, one JSON object per line:
@@ -332,4 +414,35 @@ async fn events(State(state): State<Shared>) -> Response {
         axum::http::HeaderValue::from_static("application/x-ndjson"),
     );
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn admin_access_rule() {
+        let local = Some("127.0.0.1".parse().unwrap());
+        let local6 = Some("::1".parse().unwrap());
+        let remote = Some("192.168.1.20".parse().unwrap());
+        assert_eq!(admit(None, None, local), Ok(()));
+        assert_eq!(admit(None, None, local6), Ok(()));
+        assert_eq!(admit(None, None, remote), Err(StatusCode::FORBIDDEN));
+        assert_eq!(admit(None, None, None), Err(StatusCode::FORBIDDEN));
+        assert_eq!(admit(Some("s3cret"), Some("Bearer s3cret"), remote), Ok(()));
+        assert_eq!(
+            admit(Some("s3cret"), Some("Bearer nope"), remote),
+            Err(StatusCode::UNAUTHORIZED)
+        );
+        assert_eq!(
+            admit(Some("s3cret"), None, local),
+            Err(StatusCode::UNAUTHORIZED),
+            "with a token, loopback needs it too"
+        );
+        assert_eq!(
+            admit(Some(""), None, local),
+            Ok(()),
+            "an empty token is no token"
+        );
+    }
 }
