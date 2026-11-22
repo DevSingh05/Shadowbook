@@ -138,6 +138,7 @@ pub struct Market {
     max_coins: usize,
     memo: Mutex<HashMap<Vec<u8>, (Instant, Upstream)>>,
     fast: sb_feed::FastCtxs,
+    all_dexs_ctxs: sb_feed::LatestFrame,
 }
 
 impl Market {
@@ -152,6 +153,7 @@ impl Market {
             max_coins,
             cache: feed.cache().clone(),
             fast: feed.fast_asset_ctxs().clone(),
+            all_dexs_ctxs: feed.all_dexs_asset_ctxs().clone(),
             kind: Kind::Live(feed),
             stale_after,
             timeout,
@@ -170,6 +172,7 @@ impl Market {
             timeout,
             memo: Mutex::new(HashMap::new()),
             fast: sb_feed::FastCtxs::default(),
+            all_dexs_ctxs: sb_feed::LatestFrame::default(),
         }
     }
 
@@ -177,6 +180,12 @@ impl Market {
     /// a test injects data.
     pub fn fast_asset_ctxs(&self) -> &sb_feed::FastCtxs {
         &self.fast
+    }
+
+    /// Upstream's `allDexsAssetCtxs` frames, relayed verbatim. Empty in a replay unless a test
+    /// injects one.
+    pub fn all_dexs_asset_ctxs(&self) -> &sb_feed::LatestFrame {
+        &self.all_dexs_ctxs
     }
 
     /// True when running against a recording.

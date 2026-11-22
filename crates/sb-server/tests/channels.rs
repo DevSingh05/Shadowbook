@@ -140,3 +140,23 @@ async fn fast_asset_ctxs_sends_the_full_map_then_only_changes() {
     let next = ws.next_on("fastAssetCtxs").await;
     assert_eq!(decode(&next), json!({"BTC": {"midPx": "101.0"}}));
 }
+
+#[tokio::test]
+async fn all_dexs_asset_ctxs_relays_each_upstream_frame_verbatim() {
+    let t = start().await;
+    let relay = t.server.state().market.all_dexs_asset_ctxs().clone();
+    let one = r#"{"channel":"allDexsAssetCtxs","data":{"ctxs":[["",[{"funding":"0.0000125","markPx":"100.0"}]],["xyz",[]]]}}"#;
+    relay.inject(one);
+    let mut ws = t.ws().await;
+    ws.send(json!({"method": "subscribe", "subscription": {"type": "allDexsAssetCtxs"}}))
+        .await;
+    ws.next_on("subscriptionResponse").await;
+    assert_eq!(
+        ws.next_text().await,
+        one,
+        "the latest frame is sent at once, verbatim"
+    );
+    let two = one.replace("100.0", "101.0");
+    relay.inject(&two);
+    assert_eq!(ws.next_text().await, two);
+}

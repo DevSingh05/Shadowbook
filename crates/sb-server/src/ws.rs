@@ -84,6 +84,11 @@ enum Kind {
         due: Instant,
         sent: Option<std::collections::HashMap<String, sb_feed::fast::Fields>>,
     },
+    /// A channel relayed verbatim from upstream (`allDexsAssetCtxs`): each new upstream frame
+    /// once. `seq` is the sequence number of the last one sent (0: none yet).
+    Relay {
+        seq: u64,
+    },
 }
 
 /// Push interval of `fastAssetCtxs` (mainnet: about 1 s).
@@ -624,9 +629,27 @@ impl Conn {
                     sent: None,
                 }
             }
-            // Not served: every dex's contexts at once (one upstream read per dex per push, more
-            // weight than the IP budget allows) and outcome markets.
-            Subscription::AllDexsAssetCtxs | Subscription::OutcomeMetaUpdates => {
+            Subscription::AllDexsAssetCtxs => {
+                let relay = self.state.market.all_dexs_asset_ctxs();
+                if !relay.can_connect() && relay.latest().is_none() {
+                    self.out
+                        .push(frame(&ServerMessage::invalid_subscription(&sub)));
+                    return Flow::Continue;
+                }
+                relay.start();
+                // Mainnet's first frame is the current state; send the latest one now if there
+                // is one, else the first that arrives.
+                let seq = match relay.latest() {
+                    Some((seq, text)) => {
+                        snapshot.push(text.to_string());
+                        seq
+                    }
+                    None => 0,
+                };
+                Kind::Relay { seq }
+            }
+            // Not served: outcome markets are not modelled.
+            Subscription::OutcomeMetaUpdates => {
                 self.out
                     .push(frame(&ServerMessage::invalid_subscription(&sub)));
                 return Flow::Continue;
@@ -1008,7 +1031,15 @@ impl Conn {
         let mut due_subs = Vec::new();
         let fast = self.state.market.fast_asset_ctxs().clone();
         let mut fast_frames = Vec::new();
+        let all_dexs = self.state.market.all_dexs_asset_ctxs().latest();
         for s in &mut self.subs {
+            if let Kind::Relay { seq } = &mut s.kind
+                && let Some((latest, text)) = &all_dexs
+                && *latest > *seq
+            {
+                *seq = *latest;
+                fast_frames.push(text.to_string());
+            }
             if let Kind::Fast { due, sent } = &mut s.kind
                 && *due <= now
             {

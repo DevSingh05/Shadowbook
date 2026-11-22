@@ -35,7 +35,7 @@ use crate::cache::MarketCache;
 use crate::config::FeedConfig;
 use crate::core::{CoreStats, FeedCore, Signal};
 use crate::error::FeedError;
-use crate::fast::FastCtxs;
+use crate::fast::{FastCtxs, LatestFrame};
 use crate::funding::{self, Settlement};
 use crate::meta::assets_from_all_metas;
 use crate::rest::RestClient;
@@ -117,9 +117,15 @@ pub struct FeedHandle {
     rest: RestClient,
     shared: Arc<Shared>,
     fast: FastCtxs,
+    all_dexs_ctxs: LatestFrame,
 }
 
 impl FeedHandle {
+    /// The `allDexsAssetCtxs` relay; call [`LatestFrame::start`] before reading it.
+    pub fn all_dexs_asset_ctxs(&self) -> &LatestFrame {
+        &self.all_dexs_ctxs
+    }
+
     /// The `fastAssetCtxs` relay; call [`FastCtxs::start`] before reading it.
     pub fn fast_asset_ctxs(&self) -> &FastCtxs {
         &self.fast
@@ -231,6 +237,12 @@ impl Feed {
             ));
         }
         let fast = FastCtxs::new(&cfg.ws_url, &cfg.user_agent, cfg.connect_timeout);
+        let all_dexs_ctxs = LatestFrame::new(
+            &cfg.ws_url,
+            &cfg.user_agent,
+            cfg.connect_timeout,
+            Subscription::AllDexsAssetCtxs,
+        );
         let now = Instant::now();
         let actor = Actor {
             core: FeedCore::tracked_only(cfg.core.clone(), cache.clone()),
@@ -268,6 +280,7 @@ impl Feed {
                 rest,
                 shared,
                 fast,
+                all_dexs_ctxs,
             },
             event_rx,
         ))

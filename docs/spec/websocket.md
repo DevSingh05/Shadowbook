@@ -332,6 +332,8 @@ Non-empty rows per docs (**UNVERIFIED** live): `twapSliceFills[i] = {"fill": <fi
 
 Shadowbook relays this channel rather than rebuilding it: the first local subscriber opens one upstream connection subscribed to `fastAssetCtxs` (no request weight, unlike a `metaAndAssetCtxs` read per dex per second), and each local subscription gets the full map, then each second the fields that changed since what it was last sent. Checked against mainnet on 2026-11-21 side by side for 8 s: same 1,834 coins in the snapshot, same delta sizes, identical state at the end. Differences: the first frame on a cold start comes after the upstream connect (~0.8 s, against ~0.15 s), and pushes ride a 250 ms tick (1.0-1.25 s apart). A replay has no upstream, so there the subscription gets `Invalid subscription`.
 
+`allDexsAssetCtxs` (`{"ctxs":[[dex, [ctx, ...]], ...]}`, `""` first, about 126 kB) sends the full state each time, about every 12-30 s, with no deltas. Shadowbook relays it the same way and forwards each upstream frame verbatim, the latest one at once on subscribe. Checked side by side on 2026-11-21: byte-identical frames, about 0.4 s behind mainnet.
+
 ## 6. `post` requests
 
 ```json

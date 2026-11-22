@@ -1,4 +1,4 @@
-//! Relay of upstream's `fastAssetCtxs` channel: every coin's `markPx` and `midPx`, across all
+//! Relays of upstream market-data channels. [`FastCtxs`] keeps `fastAssetCtxs`: every coin's `markPx` and `midPx`, across all
 //! perp dexes, spot pairs and outcomes, about once a second.
 //!
 //! Building the same map from `/info` would mean a `metaAndAssetCtxs` (weight 20) per dex every
@@ -124,11 +124,139 @@ pub fn diff(
 }
 
 async fn run(inner: Arc<Inner>) {
+    let mut full = true;
+    relay(
+        &inner.url,
+        &inner.user_agent,
+        inner.connect_timeout,
+        Subscription::FastAssetCtxs,
+        |_, v, first| {
+            if first {
+                full = true;
+            }
+            let Some(data) = v.get("data").and_then(Value::as_str) else {
+                return;
+            };
+            match sb_types::compress::decode::<HashMap<String, Fields>>(data) {
+                Ok(update) => {
+                    apply(&inner, update, full);
+                    full = false;
+                }
+                Err(e) => tracing::warn!(error = %e, "undecodable fastAssetCtxs frame"),
+            }
+        },
+    )
+    .await;
+}
+
+/// The latest frame of an upstream channel that sends its full state each time (for example
+/// `allDexsAssetCtxs`, every dex's contexts about every 12 s), kept verbatim for re-sending.
+#[derive(Debug, Clone, Default)]
+pub struct LatestFrame {
+    inner: Arc<LatestInner>,
+}
+
+#[derive(Debug, Default)]
+struct LatestInner {
+    url: String,
+    user_agent: String,
+    connect_timeout: Duration,
+    sub: Option<Subscription>,
+    started: AtomicBool,
+    /// Sequence number (from 1) and text of the latest frame.
+    latest: Mutex<Option<(u64, Arc<str>)>>,
+}
+
+impl LatestFrame {
+    /// A relay of `sub` on the websocket at `url`; nothing connects until [`LatestFrame::start`].
+    pub fn new(url: &str, user_agent: &str, connect_timeout: Duration, sub: Subscription) -> Self {
+        Self {
+            inner: Arc::new(LatestInner {
+                url: url.to_string(),
+                user_agent: user_agent.to_string(),
+                connect_timeout,
+                sub: Some(sub),
+                ..LatestInner::default()
+            }),
+        }
+    }
+
+    /// Whether [`LatestFrame::start`] can connect anywhere (false for the default relay).
+    pub fn can_connect(&self) -> bool {
+        !self.inner.url.is_empty() && self.inner.sub.is_some()
+    }
+
+    /// Starts the upstream connection on the current runtime, once.
+    pub fn start(&self) {
+        if !self.can_connect() || self.inner.started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let inner = self.inner.clone();
+        tokio::spawn(async move {
+            let Some(sub) = inner.sub.clone() else { return };
+            relay(
+                &inner.url,
+                &inner.user_agent,
+                inner.connect_timeout,
+                sub,
+                |raw, _, _| store(&inner, raw.to_string()),
+            )
+            .await;
+        });
+    }
+
+    /// The latest frame and its sequence number, or `None` before the first.
+    pub fn latest(&self) -> Option<(u64, Arc<str>)> {
+        self.inner
+            .latest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Stores `text` as if upstream had sent it (tests).
+    #[doc(hidden)]
+    pub fn inject(&self, text: &str) {
+        store(&self.inner, text.to_string());
+    }
+}
+
+fn store(inner: &LatestInner, text: String) {
+    let mut latest = inner.latest.lock().unwrap_or_else(|e| e.into_inner());
+    let seq = latest.as_ref().map_or(1, |l| l.0 + 1);
+    *latest = Some((seq, Arc::from(text)));
+}
+
+/// Keeps one upstream subscription to `sub` alive forever, reconnecting with backoff, and hands
+/// every frame of its channel to `on_frame` as raw text and parsed (with `true` for the first
+/// frame of a connection).
+async fn relay(
+    url: &str,
+    user_agent: &str,
+    connect_timeout: Duration,
+    sub: Subscription,
+    mut on_frame: impl FnMut(&str, &Value, bool),
+) {
+    let channel = serde_json::to_value(&sub)
+        .ok()
+        .and_then(|v| v.get("type").and_then(Value::as_str).map(str::to_string))
+        .unwrap_or_default();
+    let text =
+        serde_json::to_string(&ClientMessage::Subscribe { subscription: sub }).unwrap_or_default();
     let mut backoff = Duration::from_millis(500);
     loop {
-        match session(&inner).await {
+        match session(
+            url,
+            user_agent,
+            connect_timeout,
+            &text,
+            &channel,
+            &mut on_frame,
+        )
+        .await
+        {
             Ok(()) => backoff = Duration::from_millis(500),
-            Err(e) => tracing::warn!(error = %e, "fastAssetCtxs upstream connection failed"),
+            Err(e) => tracing::warn!(error = %e, channel, "relay upstream connection failed"),
         }
         tokio::time::sleep(backoff).await;
         backoff = (backoff * 2).min(Duration::from_secs(30));
@@ -136,17 +264,19 @@ async fn run(inner: Arc<Inner>) {
 }
 
 /// One upstream connection, until it fails or goes quiet.
-async fn session(inner: &Inner) -> Result<(), String> {
-    let mut ws =
-        crate::live::connect_ws(&inner.url, &inner.user_agent, inner.connect_timeout).await?;
-    let sub = serde_json::to_string(&ClientMessage::Subscribe {
-        subscription: Subscription::FastAssetCtxs,
-    })
-    .unwrap_or_default();
-    ws.send(Message::text(sub))
+async fn session(
+    url: &str,
+    user_agent: &str,
+    connect_timeout: Duration,
+    subscribe: &str,
+    channel: &str,
+    on_frame: &mut impl FnMut(&str, &Value, bool),
+) -> Result<(), String> {
+    let mut ws = crate::live::connect_ws(url, user_agent, connect_timeout).await?;
+    ws.send(Message::text(subscribe))
         .await
         .map_err(|e| e.to_string())?;
-    let mut full = true;
+    let mut first = true;
     let mut ping = tokio::time::interval(PING_EVERY);
     ping.tick().await;
     loop {
@@ -166,17 +296,11 @@ async fn session(inner: &Inner) -> Result<(), String> {
                     Ok(Some(Ok(_))) => continue,
                 };
                 let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
-                if v.get("channel").and_then(Value::as_str) != Some("fastAssetCtxs") {
+                if v.get("channel").and_then(Value::as_str) != Some(channel) {
                     continue;
                 }
-                let Some(data) = v.get("data").and_then(Value::as_str) else { continue };
-                match sb_types::compress::decode::<HashMap<String, Fields>>(data) {
-                    Ok(update) => {
-                        apply(inner, update, full);
-                        full = false;
-                    }
-                    Err(e) => tracing::warn!(error = %e, "undecodable fastAssetCtxs frame"),
-                }
+                on_frame(text.as_str(), &v, first);
+                first = false;
             }
         }
     }

@@ -42,7 +42,7 @@ await subs.orderUpdates({ user: wallet.address }, (updates) => console.log(updat
 
 ## Subscriptions
 
-Served: everything except `allDexsAssetCtxs` and `outcomeMetaUpdates`, which get an `Invalid subscription` error frame. `fastAssetCtxs` relays mainnet's own stream (see `docs/spec/websocket.md` 5.20). The TWAP channels (`twapStates`, `userTwapHistory`, `userTwapSliceFills`) are always empty because TWAP orders are not modelled (`twapOrder` is refused). `allMids` pushes on a shared 12 s clock as mainnet does, so the first frame can take up to 12 s.
+Served: everything except `outcomeMetaUpdates` (outcome markets are not modelled), which gets an `Invalid subscription` error frame. `fastAssetCtxs` and `allDexsAssetCtxs` relay mainnet's own streams (see `docs/spec/websocket.md` 5.20). The TWAP channels (`twapStates`, `userTwapHistory`, `userTwapSliceFills`) are always empty because TWAP orders are not modelled (`twapOrder` is refused). `allMids` pushes on a shared 12 s clock as mainnet does, so the first frame can take up to 12 s.
 
 ## 4. Check it
 

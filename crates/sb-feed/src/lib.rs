@@ -57,7 +57,7 @@ pub mod rest;
 pub use cache::{CoinCache, MarketCache};
 pub use config::{CoreConfig, FeedConfig};
 pub use error::FeedError;
-pub use fast::FastCtxs;
+pub use fast::{FastCtxs, LatestFrame};
 pub use live::{Feed, FeedHandle, FeedStats};
 pub use replay::{Pace, Replay, spawn_replay};
 pub use rest::RestClient;
