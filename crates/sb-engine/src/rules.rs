@@ -146,8 +146,16 @@ pub fn liquidation_px(meta: &AssetMeta, szi: Sz, mark_px: Px, margin_available: 
     (px > Decimal::ZERO).then_some(px)
 }
 
-/// Decimals kept when a partial close splits the cost basis.
-const COST_BASIS_DP: u32 = 12;
+/// Decimals of the cost basis left behind by a partial close: the venue keeps it in micro-USDC,
+/// truncated (`ntl × remaining / size`, toward zero), which reproduced six of six live positions
+/// where exact, half-even and half-up division did not (tickwright closed-pnl-rounding note).
+const COST_BASIS_DP: u32 = 6;
+
+/// Decimals of a perp's displayed `entryPx`: `6 − szDecimals`, truncated toward zero (108 of 108
+/// observed positions; rounding matched 57).
+pub fn entry_px_dp(sz_decimals: u32) -> u32 {
+    6u32.saturating_sub(sz_decimals)
+}
 
 /// What one fill does to a position.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,8 +173,18 @@ pub struct PositionChange {
 }
 
 /// Position accounting for one fill (section 12): the entry price moves only on the part that
-/// grows the position; the closed part realises `side × (px − entry) × closed`.
-pub fn apply_fill(szi: Sz, entry_ntl: Usd, side: Side, px: Px, sz: Sz) -> PositionChange {
+/// grows the position; the closed part realises `side × (px − entry) × closed`, where `entry` is
+/// the displayed entry price (truncated to `entry_dp` decimals), as on the venue: 6,308 of 6,382
+/// live closing fills matched that, not the exact average. `closed_pnl` is what fills report; the
+/// cash a fill moves is the trade flow itself, so it does not depend on this rounding.
+pub fn apply_fill(
+    szi: Sz,
+    entry_ntl: Usd,
+    side: Side,
+    px: Px,
+    sz: Sz,
+    entry_dp: u32,
+) -> PositionChange {
     let zero = Decimal::ZERO;
     let delta = side.sign() * sz;
     let new = szi + delta;
@@ -178,18 +196,21 @@ pub fn apply_fill(szi: Sz, entry_ntl: Usd, side: Side, px: Px, sz: Sz) -> Positi
     } else {
         Decimal::NEGATIVE_ONE
     };
-    // Cost basis the closed part takes with it. A full close takes all of it, a partial close its
-    // share at a fixed scale, so that realised PnL plus the cost basis left behind always adds up
-    // to the cash that moved, with no division dust.
+    // Cost basis the closed part takes with it: all of it on a full close, else what is left
+    // over after the remaining part keeps its truncated share.
     let removed = if !reducing {
         zero
     } else if closed == szi.abs() {
         entry_ntl
     } else {
-        (entry_ntl * closed / szi.abs()).round_dp(COST_BASIS_DP)
+        let kept = (entry_ntl * (szi.abs() - closed) / szi.abs())
+            .round_dp_with_strategy(COST_BASIS_DP, rust_decimal::RoundingStrategy::ToZero);
+        entry_ntl - kept
     };
     let closed_pnl = if reducing {
-        pos_sign * (px * closed - removed)
+        let entry = (entry_ntl / szi.abs())
+            .round_dp_with_strategy(entry_dp, rust_decimal::RoundingStrategy::ToZero);
+        pos_sign * (px - entry) * closed
     } else {
         zero
     };
@@ -337,23 +358,23 @@ mod tests {
     #[test]
     fn position_accounting() {
         // Open long, add at a higher price: entry is size weighted.
-        let a = apply_fill(dec!(0), dec!(0), Side::Bid, dec!(100), dec!(1));
+        let a = apply_fill(dec!(0), dec!(0), Side::Bid, dec!(100), dec!(1), 6);
         assert_eq!(
             (a.dir.as_str(), a.closed_pnl, a.reopened),
             ("Open Long", dec!(0), true)
         );
-        let b = apply_fill(a.szi, a.entry_ntl, Side::Bid, dec!(110), dec!(1));
+        let b = apply_fill(a.szi, a.entry_ntl, Side::Bid, dec!(110), dec!(1), 6);
         assert_eq!(
             (b.szi, b.entry_ntl, b.reopened),
             (dec!(2), dec!(210), false)
         );
         // Reduce: entry price unchanged, PnL on the closed part.
-        let c = apply_fill(b.szi, b.entry_ntl, Side::Ask, dec!(120), dec!(0.5));
+        let c = apply_fill(b.szi, b.entry_ntl, Side::Ask, dec!(120), dec!(0.5), 6);
         assert_eq!(c.dir, "Close Long");
         assert_eq!(c.closed_pnl, dec!(7.5));
         assert_eq!(c.entry_ntl / c.szi, dec!(105));
         // Flip: closes 1.5 and opens 0.5 short at the fill price.
-        let d = apply_fill(c.szi, c.entry_ntl, Side::Ask, dec!(100), dec!(2));
+        let d = apply_fill(c.szi, c.entry_ntl, Side::Ask, dec!(100), dec!(2), 6);
         assert_eq!(d.dir, "Long > Short");
         assert_eq!(
             (d.szi, d.entry_ntl, d.closed_pnl),
@@ -367,12 +388,13 @@ mod tests {
             Side::Bid,
             dec!(71.877),
             dec!(39.29),
+            6,
         );
         assert_eq!(
             (e.dir.as_str(), e.closed_pnl, e.szi),
             ("Close Short", dec!(829.92267), dec!(0))
         );
-        let f = apply_fill(dec!(-1), dec!(100), Side::Bid, dec!(90), dec!(3));
+        let f = apply_fill(dec!(-1), dec!(100), Side::Bid, dec!(90), dec!(3), 6);
         assert_eq!(
             (f.dir.as_str(), f.szi, f.closed_pnl),
             ("Short > Long", dec!(2), dec!(10))

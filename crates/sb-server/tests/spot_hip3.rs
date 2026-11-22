@@ -263,7 +263,7 @@ async fn a_hip3_order_trades_on_its_own_dex() {
     let r = t.exchange(&w.l1(order.clone())).await;
     assert_eq!(
         statuses(&r)[0]["error"],
-        "Insufficient margin to place order.",
+        "Insufficient margin to place order. asset=110000",
         "{r}"
     );
 

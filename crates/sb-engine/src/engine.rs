@@ -167,7 +167,7 @@ impl Default for EngineConfig {
             depth_warning_share: dec!(0.25),
             visible_levels: 20,
             first_oid: 1,
-            oversized_reduce_only: OversizedReduceOnly::Reject,
+            oversized_reduce_only: OversizedReduceOnly::Clip,
             liquidations: true,
             liquidation_partial_threshold: policy::LIQ_PARTIAL_THRESHOLD,
             retention: Retention::default(),
@@ -383,7 +383,10 @@ impl Totals {
 
     /// What may leave the cross account: the transfer requirement of trading-rules 10.1.
     pub(crate) fn cross_transferable(&self) -> Usd {
-        self.cross_value - self.cross_margin_used.max(self.cross_ntl / Decimal::TEN) - self.reserved
+        // Resting orders' margin sits inside the max, not on top of it (tickwright account-state
+        // note: `accountValue − max(initial margin incl. orders, 10% of notional)`).
+        self.cross_value
+            - (self.cross_margin_used + self.reserved).max(self.cross_ntl / Decimal::TEN)
     }
 }
 
@@ -761,6 +764,9 @@ impl Engine {
             Command::BatchModify { modifies } => modifies.len(),
             _ => 1,
         };
+        if weight > policy::MAX_ACTION_WEIGHT {
+            return CommandOutcome::Error(policy::ERR_OVER_WEIGHT.into());
+        }
         if let Some(a) = self.accounts.get_mut(account) {
             a.n_requests += weight.max(1) as u64;
             if self.config.address_rate_limit && !matches!(command, Command::SetFeeDiscounts { .. })
@@ -1063,8 +1069,14 @@ impl Engine {
             OrderKind::Trigger { trigger_px, .. } => Some(trigger_px),
             OrderKind::Limit { .. } => None,
         };
-        // Size "0" is a position TP/SL for the whole position (trading-rules 2.5).
-        let whole_position = position_tpsl && trigger_px.is_some() && req.sz.is_zero();
+        // Size "0" is a position TP/SL for the whole position (trading-rules 2.5), and on a
+        // reduce-only IOC it closes the whole position too: a production report has a dust size
+        // rounded to "0" accepted and the position closed in full (ccxt#30036).
+        let whole_position = req.sz.is_zero()
+            && ((position_tpsl && trigger_px.is_some())
+                || (req.reduce_only
+                    && policy::ZERO_SIZE_REDUCE_ONLY_IOC_CLOSES_ALL
+                    && matches!(req.kind, OrderKind::Limit { tif: Tif::Ioc })));
         if req.sz.is_zero() && !whole_position {
             return Err(RejectReason::ZeroSize);
         }
@@ -1098,7 +1110,11 @@ impl Engine {
             }
             return Ok(());
         }
-        if !policy::min_notional_exempt(req.reduce_only)
+        // Limit orders are checked against the position in `check_dynamic`, since closing the
+        // whole position is exempt.
+        let is_trigger = matches!(req.kind, OrderKind::Trigger { .. });
+        if is_trigger
+            && !policy::min_notional_exempt_trigger(req.reduce_only)
             && req.sz * policy::min_notional_px(req.limit_px, mark) < policy::MIN_ORDER_NTL
         {
             return Err(RejectReason::MinTradeNtl);
@@ -1155,6 +1171,25 @@ impl Engine {
             return self.check_spot(acct, req, tif, waiting, pair);
         }
         let szi = acct.positions.get(&req.coin).map_or(zero, |p| p.szi);
+        // A reduce-only IOC of size "0" takes the whole position (see `check_static`).
+        if req.sz.is_zero() && req.reduce_only && !waiting && tif == Tif::Ioc {
+            if szi.is_zero() || (szi > zero) == req.side.is_buy() {
+                return Err(RejectReason::ReduceOnly);
+            }
+            req.sz = szi.abs();
+        }
+        // The $10 minimum, unless the order closes the whole position (testnet probes P7, P9:
+        // reduce-only alone does not exempt a partial close; a reduce-only order larger than the
+        // position does).
+        let closes_all = !szi.is_zero() && (szi > zero) != req.side.is_buy() && req.sz >= szi.abs();
+        if !matches!(req.kind, OrderKind::Trigger { .. })
+            && !closes_all
+            && !(req.reduce_only && (szi.is_zero() || (szi > zero) == req.side.is_buy()))
+            && req.sz * policy::min_notional_px(req.limit_px, self.reference_px(&req.coin))
+                < policy::MIN_ORDER_NTL
+        {
+            return Err(RejectReason::MinTradeNtl);
+        }
         if req.reduce_only && !waiting {
             if szi.is_zero() || (szi > zero) == req.side.is_buy() {
                 return Err(RejectReason::ReduceOnly);
@@ -1347,11 +1382,22 @@ impl Engine {
             }
             acct.history.push(order.clone());
         }
+        let message = self.reject_text(&reason, &order.coin);
         self.orders.insert(oid, order.clone());
         fx.push(Effect::OrderUpdate { order });
         PlaceStatus::Error {
-            message: reason.message(),
+            message,
             oid: Some(oid),
+        }
+    }
+
+    /// The per-order error for `reason`, with the ` asset=<id>` suffix where the live server
+    /// adds one ([`RejectReason::has_asset_suffix`]).
+    fn reject_text(&self, reason: &RejectReason, coin: &str) -> String {
+        let text = reason.message();
+        match self.assets.get(coin) {
+            Some(meta) if reason.has_asset_suffix() => format!("{text} asset={}", meta.asset_id),
+            _ => text,
         }
     }
 
@@ -1369,10 +1415,25 @@ impl Engine {
             OrderKind::Trigger { .. } => Tif::Gtc,
         };
         let priority = link.priority;
+        let requested = req.sz;
         let checked = self
             .check_static(&req, builder.as_ref(), link.position_tpsl)
             .and_then(|()| self.check_dynamic(account, &mut req, tif, link.waiting));
-        let order = self.new_order(account, &req, tif, builder, link);
+        let mut order = self.new_order(account, &req, tif, builder, link);
+        // A reduce-only order shrunk to the position keeps the requested size as `origSz`
+        // (testnet probe P1: `"sz": "0.02"`, `"origSz": "0.05"`).
+        if !requested.is_zero() {
+            order.orig_sz = requested;
+        } else if checked.is_ok() && !req.sz.is_zero() && order.trigger.is_none() {
+            fx.push(Effect::Warning {
+                account: Some(account.clone()),
+                warning: Warning::ZeroSizeClosedPosition {
+                    oid: order.oid,
+                    coin: order.coin.clone(),
+                    sz: req.sz,
+                },
+            });
+        }
         if let Err(reason) = checked {
             return self.reject(order, reason, fx);
         }
@@ -1556,7 +1617,11 @@ impl Engine {
                 self.finish(o, OrderStatus::Canceled, fx);
                 CancelStatus::Success
             }
-            _ => CancelStatus::Error(ERR_MISSING_ORDER.into()),
+            _ => CancelStatus::Error(match self.assets.get(coin) {
+                // Testnet capture: `... or filled. asset=4` (tickwright, 2026-10-06).
+                Some(meta) => format!("{ERR_MISSING_ORDER} asset={}", meta.asset_id),
+                None => ERR_MISSING_ORDER.into(),
+            }),
         }
     }
 
@@ -1622,7 +1687,7 @@ impl Engine {
         }
         if let Err(reason) = self.check_static(&new_order, builder.as_ref(), link.position_tpsl) {
             return PlaceStatus::Error {
-                message: reason.message(),
+                message: self.reject_text(&reason, &new_order.coin),
                 oid: None,
             };
         }
@@ -2144,9 +2209,10 @@ impl Engine {
             .filter(|f| !f.is_zero());
         // What the fill moves in or out of the cross balance of the coin's dex.
         let mut cash_delta = zero;
+        let entry_dp = rules::entry_px_dp(self.assets.get(&coin).map_or(0, |m| m.sz_decimals));
         let pos = acct.positions.entry(coin.clone()).or_default();
         let start_position = pos.szi;
-        let change = rules::apply_fill(pos.szi, pos.entry_ntl, side, px, sz);
+        let change = rules::apply_fill(pos.szi, pos.entry_ntl, side, px, sz, entry_dp);
         if isolated {
             let abs = start_position.abs();
             let reducing = !start_position.is_zero() && (start_position > zero) != side.is_buy();
@@ -2847,9 +2913,13 @@ impl Engine {
             let mark = self.mark_or_entry(coin, pos);
             let leverage = self.leverage_in(acct, coin);
             let isolated = self.isolated_in(acct, coin);
-            let entry_px = pos.entry_px();
             let position_value = pos.szi.abs() * mark;
-            let unrealized_pnl = pos.szi * (mark - entry_px);
+            let unrealized_pnl = pos.szi * (mark - pos.entry_px());
+            // Displayed truncated to `6 − szDecimals` decimals; uPnL uses the exact cost basis.
+            let entry_px = pos.entry_px().round_dp_with_strategy(
+                rules::entry_px_dp(self.assets.get(coin).map_or(0, |m| m.sz_decimals)),
+                RoundingStrategy::ToZero,
+            );
             let equity_at_entry = pos.entry_ntl / Decimal::from(leverage);
             let meta = self.assets.get(coin);
             let (margin_used, margin_available) = if isolated {

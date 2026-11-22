@@ -198,12 +198,12 @@ fn a_trigger_that_would_fire_at_once_is_rejected() {
     long_0_1(&mut h);
     // Stop sell above the mark (59119): already triggered.
     let msg = h.err(A, trig(Side::Ask, dec!(0.1), dec!(60000), Tpsl::Sl, true));
-    assert_eq!(msg, "Invalid TP/SL price.");
+    assert_eq!(msg, "Invalid TP/SL price. asset=0");
     let last = h.e.historical_orders(A, 1).remove(0);
     assert_eq!(last.status, OrderStatus::BadTriggerPxRejected);
     // Take profit sell below the mark: the same.
     let msg = h.err(A, trig(Side::Ask, dec!(0.1), dec!(59000), Tpsl::Tp, true));
-    assert_eq!(msg, "Invalid TP/SL price.");
+    assert_eq!(msg, "Invalid TP/SL price. asset=0");
     // A trigger price off the tick grid is a tick error.
     let msg = h.err(A, trig(Side::Ask, dec!(0.1), dec!(58000.5), Tpsl::Sl, true));
     assert_eq!(msg, "Price must be divisible by tick size.");
@@ -1087,9 +1087,9 @@ fn a_negative_backstop_auto_deleverages_the_best_ranked_opposite_positions_at_th
         h.e.clearinghouse_state(B).margin_summary.account_value,
         dec!(10332.741907)
     );
-    // B's reduce-only buy has nothing to reduce: a system cancel, reported as nonUserCancel.
+    // B's reduce-only buy has nothing to reduce: canceled, but not reported as nonUserCancel.
     assert_eq!(h.status(B, ro), OrderStatus::ReduceOnlyCanceled);
-    assert!(policy::non_user_cancel(OrderStatus::ReduceOnlyCanceled));
+    assert!(!policy::non_user_cancel(OrderStatus::ReduceOnlyCanceled));
     // ADL orders are recorded like liquidation orders.
     let b_hist = h.e.historical_orders(B, 10);
     assert!(

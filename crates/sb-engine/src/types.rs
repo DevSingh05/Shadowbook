@@ -420,6 +420,21 @@ impl RejectReason {
         }
     }
 
+    /// The live server appends ` asset=<id>` to these errors. Captured on testnet for reduce-only,
+    /// minimum value, IOC no-match and missing-cancel (tickwright research notes, 2026-10), and in
+    /// client reports for margin (`asset=15`) and TP/SL price (`asset=0`). A captured post-only
+    /// error has no suffix; the tick error has no capture either way.
+    pub fn has_asset_suffix(&self) -> bool {
+        matches!(
+            self,
+            Self::ReduceOnly
+                | Self::MinTradeNtl
+                | Self::IocCancel
+                | Self::PerpMargin
+                | Self::BadTriggerPx
+        )
+    }
+
     /// The terminal status the rejected order gets in `historicalOrders`.
     pub fn status(&self) -> OrderStatus {
         match self {
@@ -800,6 +815,16 @@ pub enum Warning {
         sz: Sz,
         /// Visible size on the side of the book the order interacts with.
         visible_sz: Sz,
+    },
+    /// A reduce-only IOC sent with size "0" was sized to the whole position, as mainnet did in a
+    /// reported case. Usually a client rounding a small size down to zero.
+    ZeroSizeClosedPosition {
+        /// Order id.
+        oid: Oid,
+        /// Coin.
+        coin: Coin,
+        /// The position size it took.
+        sz: Sz,
     },
     /// The feed lost continuity; fills derived across the gap are tagged `Resync`.
     FeedGap {

@@ -60,6 +60,18 @@ pub const ERR_PARENT_NOT_PLACED: &str = "Parent order was not placed.";
 /// A priority grouping whose orders are not all IOC or all non-reduce-only ALO limits, or whose
 /// rate is above 100% (docs: for-developers/api/priority-fees). The wording is Shadowbook's own.
 pub const ERR_PRIORITY_GROUPING: &str = "Priority grouping needs every order IOC, or every order a non-reduce-only ALO, at a rate up to 100%.";
+/// A reduce-only IOC with size "0" closes the whole position instead of being rejected for zero
+/// size. One production report (ccxt#30036): a dust amount rounded to "0" was accepted and the
+/// remaining position closed in full. Not seen on testnet.
+pub const ZERO_SIZE_REDUCE_ONLY_IOC_CLOSES_ALL: bool = true;
+
+/// Most orders, cancels or modifies one action may carry; a larger action is refused whole and
+/// costs no rate limit (testnet probes P4 and P8: 200 accepted, 201 to 3000 refused).
+pub const MAX_ACTION_WEIGHT: usize = 200;
+
+/// The refusal for an action over [`MAX_ACTION_WEIGHT`] (testnet capture, verbatim).
+pub const ERR_OVER_WEIGHT: &str = "Signed action over weight limit of 200.";
+
 /// Empty order, cancel or modify batch (`exchange.md` 12.5 names the case, not the string).
 pub const ERR_EMPTY_BATCH: &str = "Empty batch.";
 /// Modify target is not an open order. Recalled string.
@@ -365,9 +377,10 @@ pub fn err_must_deposit(user: &str) -> String {
 /// What to do with a reduce-only order larger than the position (section 2.4, open question 4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OversizedReduceOnly {
-    /// Reject with `Reduce only order would increase position.` The spec's "presumably".
+    /// Reject with `Reduce only order would increase position.`
     Reject,
-    /// Shrink the order to the position size.
+    /// Shrink the order to the position size, keeping the requested size as `origSz`. What
+    /// testnet does for IOC and resting orders (tickwright probe P1, 2026-10-06); the default.
     Clip,
 }
 
@@ -376,9 +389,10 @@ pub fn min_notional_px(limit_px: Px, _mark_px: Option<Px>) -> Px {
     limit_px
 }
 
-/// Whether an order skips the $10 minimum (open question 2). Reduce-only orders do, so that a
-/// position worth less than $10 can still be closed.
-pub fn min_notional_exempt(reduce_only: bool) -> bool {
+/// Whether a trigger order skips the $10 minimum. Reduce-only triggers (TP/SL) do: their size is
+/// only checked against the position when they trigger. Limit orders follow the testnet probes
+/// instead (exempt only when they close the whole position; see `Engine::check_dynamic`).
+pub fn min_notional_exempt_trigger(reduce_only: bool) -> bool {
     reduce_only
 }
 
@@ -615,9 +629,11 @@ pub fn top_up_amount(notional: Usd, equity: Usd, leverage: Decimal) -> Usd {
 // ---------------------------------------------------------------------------------------------
 
 /// Whether an order update goes out as a `userEvents` `nonUserCancel` `{coin, oid}`: every
-/// status that names a system cancel (`marginCanceled`, `selfTradeCanceled`,
-/// `reduceOnlyCanceled`, `scheduledCancel`, `liquidatedCanceled`, `openInterestCapCanceled`,
-/// `delistedCanceled`, `siblingFilledCanceled`). Plain `canceled` is excluded, so the
+/// status that names a system cancel (`marginCanceled`, `selfTradeCanceled`, `scheduledCancel`,
+/// `liquidatedCanceled`, `openInterestCapCanceled`, `delistedCanceled`,
+/// `siblingFilledCanceled`), except `reduceOnlyCanceled`: a testnet capture saw the fill that
+/// closed the position on `userEvents` and the cancel only on `orderUpdates` (tickwright probe
+/// P2b, 2026-10-06). Plain `canceled` is excluded, so the
 /// [`POSITION_TPSL_FLAT_STATUS`] cancel and a partial IOC's remainder are not reported. Which
 /// statuses mainnet includes is UNVERIFIED (the one live frame does not say why MINA was
 /// canceled); `scheduledCancel` is counted because the cancel happens without a request.
@@ -626,7 +642,6 @@ pub fn non_user_cancel(status: OrderStatus) -> bool {
         status,
         OrderStatus::MarginCanceled
             | OrderStatus::SelfTradeCanceled
-            | OrderStatus::ReduceOnlyCanceled
             | OrderStatus::ScheduledCancel
             | OrderStatus::LiquidatedCanceled
             | OrderStatus::OpenInterestCapCanceled

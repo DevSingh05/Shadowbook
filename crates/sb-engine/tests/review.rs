@@ -117,7 +117,8 @@ fn short_side_adds_partial_close_and_full_close() {
     h.place(A, sell(dec!(1.5)));
     let entry = (dec!(59118) + dec!(59117) * dec!(0.5)) / dec!(1.5);
     let p = h.e.clearinghouse_state(A).asset_positions[0].clone();
-    assert_eq!((p.szi, p.entry_px), (dec!(-1.5), entry));
+    // Displayed truncated to 6 − szDecimals = 1 decimal: 59117.666… shows as 59117.6.
+    assert_eq!((p.szi, p.entry_px), (dec!(-1.5), dec!(59117.6)));
     // Buy back 0.5 @ 59119: short closes at a loss of (59119 - entry) * 0.5.
     let (_, fx) = h.place(A, buy(dec!(0.5)));
     let f = fills_of(&fx);
@@ -125,12 +126,13 @@ fn short_side_adds_partial_close_and_full_close() {
         (f[0].dir.as_str(), f[0].start_position),
         ("Close Short", dec!(-1.5))
     );
-    let want = -(dec!(59119) - entry) * dec!(0.5);
-    assert!((f[0].closed_pnl - want).abs() < dec!(0.000000000001));
+    // Against the displayed entry 59117.6, as the venue reports it.
+    assert_eq!(f[0].closed_pnl, -(dec!(59119) - dec!(59117.6)) * dec!(0.5));
     assert!(f[0].closed_pnl < ZERO);
-    // Entry unchanged by the reduce.
+    // Entry unchanged by the reduce (up to the micro-USDC truncation of the cost basis).
     let p = h.e.clearinghouse_state(A).asset_positions[0].clone();
-    assert!((p.entry_px - entry).abs() < dec!(0.000000000001));
+    assert_eq!(p.entry_px, dec!(59117.6));
+    assert!((p.entry_px - entry).abs() < dec!(0.1));
     // Close the remaining 1.0 @ 59120: flat, no position row.
     let (_, fx) = h.place(A, buy(dec!(1.0)));
     let f = fills_of(&fx);
@@ -140,15 +142,16 @@ fn short_side_adds_partial_close_and_full_close() {
     );
     let s = h.e.clearinghouse_state(A);
     assert!(s.asset_positions.is_empty());
-    // Flat: balance is exactly start + realised - fees.
+    // Flat: balance is exactly start + the trade flow - fees (`closedPnl` is against the
+    // displayed entry, so it need not add up to the cash).
     let all = h.e.fills(A, 100);
-    let pnl: Decimal = all.iter().map(|f| f.closed_pnl).sum();
+    let flow: Decimal = all.iter().map(|f| -f.side.sign() * f.px * f.sz).sum();
     let fees: Decimal = all.iter().map(|f| f.fee).sum();
-    assert_eq!(s.margin_summary.account_value, dec!(100000) + pnl - fees);
-    // And realised is exactly proceeds minus cost.
+    assert_eq!(s.margin_summary.account_value, dec!(100000) + flow - fees);
+    // And the trade flow is exactly proceeds minus cost.
     let proceeds = dec!(59118) + dec!(59117) * dec!(0.5);
     let cost = dec!(59119) * dec!(0.5) + dec!(59120);
-    assert_eq!(pnl, proceeds - cost);
+    assert_eq!(flow, proceeds - cost);
 }
 
 /// xorshift64: a deterministic stream for the property tests.
@@ -184,13 +187,22 @@ struct Shadow {
 
 impl Shadow {
     /// Returns (dir, closed pnl) for a fill, from section 12 of the trading rules.
-    fn fill(&mut self, side: Side, px: Decimal, sz: Decimal) -> (String, Decimal) {
+    /// The venue's position accounting: realised PnL against the displayed entry (truncated to
+    /// `entry_dp` decimals), and the cost basis left after a partial close truncated to 6.
+    /// Returns the direction, the reported `closedPnl` and the exact PnL (the cash it moved).
+    fn fill(
+        &mut self,
+        side: Side,
+        px: Decimal,
+        sz: Decimal,
+        entry_dp: u32,
+    ) -> (String, Decimal, Decimal) {
         let d = if side == Side::Bid { sz } else { -sz };
         let long = |b: bool| if b { "Long" } else { "Short" };
         if self.szi.is_zero() || (self.szi > ZERO) == (d > ZERO) {
             self.szi += d;
             self.cost += px * sz;
-            return (format!("Open {}", long(d > ZERO)), ZERO);
+            return (format!("Open {}", long(d > ZERO)), ZERO, ZERO);
         }
         let was_long = self.szi > ZERO;
         let open = self.szi.abs();
@@ -198,9 +210,18 @@ impl Shadow {
         let cost_closed = if closed == open {
             self.cost
         } else {
-            self.cost * closed / open
+            self.cost
+                - (self.cost * (open - closed) / open)
+                    .round_dp_with_strategy(6, rust_decimal::RoundingStrategy::ToZero)
         };
+        let entry = (self.cost / open)
+            .round_dp_with_strategy(entry_dp, rust_decimal::RoundingStrategy::ToZero);
         let pnl = if was_long {
+            (px - entry) * closed
+        } else {
+            (entry - px) * closed
+        };
+        let exact = if was_long {
             px * closed - cost_closed
         } else {
             cost_closed - px * closed
@@ -214,9 +235,9 @@ impl Shadow {
             } else {
                 "Short > Long"
             };
-            return (dir.into(), pnl);
+            return (dir.into(), pnl, exact);
         }
-        (format!("Close {}", long(was_long)), pnl)
+        (format!("Close {}", long(was_long)), pnl, exact)
     }
 }
 
@@ -329,7 +350,6 @@ impl Driver {
             match x {
                 Effect::Fill { account, fill } => {
                     let l = self.ledger.entry(account.clone()).or_default();
-                    l.0 += fill.closed_pnl;
                     l.1 += fill.fee + fill.builder_fee.unwrap_or_default();
                     let s = self
                         .shadow
@@ -342,7 +362,10 @@ impl Driver {
                         fill.sz
                     );
                     assert_eq!(fill.start_position, s.szi, "startPosition");
-                    let (dir, pnl) = s.fill(fill.side, fill.px, fill.sz);
+                    let (dir, pnl, exact) = s.fill(fill.side, fill.px, fill.sz, 6 - lot);
+                    // The cash ledger follows the exact PnL; `closedPnl` is checked against the
+                    // venue's displayed-entry formula below.
+                    self.ledger.entry(account.clone()).or_default().0 += exact;
                     match &fill.liquidation {
                         // A liquidation only ever closes: "Liquidated Cross Long" and so on.
                         Some(l) => {
@@ -812,7 +835,7 @@ fn worked_example_of_section_11_4() {
 
 #[test]
 fn initial_margin_at_placement() {
-    const MARGIN: &str = "Insufficient margin to place order.";
+    const MARGIN: &str = "Insufficient margin to place order. asset=0";
     // 1000 USDC at 20x and mark 59119 buys at most 1000 * 20 / 59119 = 0.33830 BTC.
     let mut h = H::new();
     h.open(A, dec!(1000));
@@ -1118,7 +1141,7 @@ fn ioc_partial_none_and_beyond_visible_depth() {
     // Limit below the best ask: nothing to match.
     assert_eq!(
         h.err(A, ioc(BTC, Side::Bid, dec!(59118), dec!(0.1))),
-        "Order could not immediately match against any resting orders."
+        "Order could not immediately match against any resting orders. asset=0"
     );
     assert!(h.e.fills(A, 10).is_empty());
     // Limit at the best ask, larger than the level: partial fill, remainder canceled.
@@ -1818,7 +1841,7 @@ fn minimum_notional_boundary() {
     h.resting(A, limit("ENA", Side::Bid, dec!(0.5), dec!(20), Tif::Gtc));
     assert_eq!(
         h.err(A, limit("ENA", Side::Bid, dec!(0.5), dec!(19), Tif::Gtc)),
-        "Order must have minimum value of $10."
+        "Order must have minimum value of $10. asset=2"
     );
     assert_eq!(
         h.err(A, limit("ENA", Side::Bid, dec!(0.5), dec!(20.5), Tif::Gtc)),
@@ -1832,22 +1855,23 @@ fn reduce_only_that_would_flip() {
         reduce_only: true,
         ..o
     };
-    let mut h = H::new();
+    // The optional policy rejects an oversized reduce-only order.
+    let mut h = H::with(EngineConfig {
+        oversized_reduce_only: OversizedReduceOnly::Reject,
+        ..EngineConfig::default()
+    });
     h.open(A, dec!(100000));
     h.place(A, buy(dec!(0.1)));
     assert_eq!(
         h.err(A, ro(sell(dec!(0.2)))),
-        "Reduce only order would increase position."
+        "Reduce only order would increase position. asset=0"
     );
     assert_eq!(
         h.err(A, ro(buy(dec!(0.05)))),
-        "Reduce only order would increase position."
+        "Reduce only order would increase position. asset=0"
     );
-    // The alternative policy clips to the position and never flips.
-    let mut h = H::with(EngineConfig {
-        oversized_reduce_only: OversizedReduceOnly::Clip,
-        ..EngineConfig::default()
-    });
+    // The default clips to the position and never flips (testnet probe P1).
+    let mut h = H::new();
     h.open(A, dec!(100000));
     h.place(A, buy(dec!(0.1)));
     let (st, _) = h.place(A, ro(sell(dec!(0.2))));
@@ -1876,7 +1900,7 @@ fn reduce_only_that_would_flip() {
 
 #[test]
 fn cancel_and_modify_of_dead_or_unknown_orders() {
-    const GONE: &str = "Order was never placed, already canceled, or filled.";
+    const GONE: &str = "Order was never placed, already canceled, or filled. asset=0";
     let mut h = H::new();
     h.open(A, dec!(100000));
     h.open(B, dec!(100000));
@@ -1914,7 +1938,7 @@ fn cancel_and_modify_of_dead_or_unknown_orders() {
     );
     assert_eq!(
         cancel(&mut h, A, ETH, oid),
-        CancelStatus::Error(GONE.into())
+        CancelStatus::Error(GONE.replace("asset=0", "asset=1"))
     );
     assert!(h.status(A, oid).is_open());
     // Once, then never again.

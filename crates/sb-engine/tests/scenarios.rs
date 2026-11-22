@@ -31,7 +31,7 @@ fn validation_errors_carry_the_exact_strings_and_statuses() {
         ),
         (
             limit(BTC, Side::Bid, dec!(59119), dec!(0.0001), Tif::Gtc),
-            "Order must have minimum value of $10.",
+            "Order must have minimum value of $10. asset=0",
             "minTradeNtlRejected",
         ),
         (
@@ -51,12 +51,12 @@ fn validation_errors_carry_the_exact_strings_and_statuses() {
         ),
         (
             limit(BTC, Side::Bid, dec!(59119), dec!(1), Tif::Gtc),
-            "Insufficient margin to place order.",
+            "Insufficient margin to place order. asset=0",
             "perpMarginRejected",
         ),
         (
             limit(BTC, Side::Bid, dec!(59000), dec!(0.01), Tif::Ioc),
-            "Order could not immediately match against any resting orders.",
+            "Order could not immediately match against any resting orders. asset=0",
             "iocCancelRejected",
         ),
         (
@@ -69,7 +69,7 @@ fn validation_errors_carry_the_exact_strings_and_statuses() {
                 reduce_only: true,
                 ..ioc_sell(dec!(0.01))
             },
-            "Reduce only order would increase position.",
+            "Reduce only order would increase position. asset=0",
             "reduceOnlyRejected",
         ),
         (
@@ -101,18 +101,52 @@ fn validation_errors_carry_the_exact_strings_and_statuses() {
 }
 
 #[test]
-fn reduce_only_is_exempt_from_the_minimum_and_small_positions_can_close() {
+fn the_minimum_spares_only_orders_that_close_the_whole_position() {
+    // Testnet probes P7 and P9 (tickwright, 2026-10): a partial close under $10 is rejected,
+    // reduce-only or not; closing the whole position, or a reduce-only order larger than it, is not.
     let mut h = H::new();
     h.open(A, dec!(1000));
     h.place(A, ioc_buy(dec!(0.0002))); // $11.82
-    let (st, _) = h.place(
+    let ro = |sz| OrderRequest {
+        reduce_only: true,
+        ..ioc_sell(sz)
+    };
+    assert_eq!(
+        h.err(A, ro(dec!(0.0001))),
+        "Order must have minimum value of $10. asset=0"
+    );
+    assert_eq!(
+        h.err(A, ioc_sell(dec!(0.0001))),
+        "Order must have minimum value of $10. asset=0"
+    );
+    let (st, _) = h.place(A, ro(dec!(0.001))); // larger than the position: shrunk, exempt
+    assert!(
+        matches!(st, PlaceStatus::Filled { total_sz, .. } if total_sz == dec!(0.0002)),
+        "{st:?}"
+    );
+    h.place(A, ioc_buy(dec!(0.0002)));
+    let (st, _) = h.place(A, ioc_sell(dec!(0.0002))); // the whole position, not reduce-only
+    assert!(matches!(st, PlaceStatus::Filled { .. }), "{st:?}");
+}
+
+#[test]
+fn an_oversized_reduce_only_order_rests_shrunk_with_its_requested_size_as_orig_sz() {
+    let mut h = H::new();
+    h.open(A, dec!(10000));
+    h.place(A, ioc_buy(dec!(0.02)));
+    let oid = h.resting(
         A,
         OrderRequest {
             reduce_only: true,
-            ..ioc_sell(dec!(0.0001))
+            ..limit(BTC, Side::Ask, dec!(59200), dec!(0.05), Tif::Gtc)
         },
-    ); // $5.91
-    assert!(matches!(st, PlaceStatus::Filled { .. }), "{st:?}");
+    );
+    let o =
+        h.e.open_orders(A)
+            .into_iter()
+            .find(|o| o.oid == oid)
+            .unwrap();
+    assert_eq!((o.sz, o.orig_sz), (dec!(0.02), dec!(0.05)));
 }
 
 #[test]
@@ -315,7 +349,7 @@ fn ioc_walks_levels_up_to_the_limit_and_cancels_the_rest() {
     let msg = h.err(A, limit(BTC, Side::Bid, dec!(59120), dec!(0.1), Tif::Ioc));
     assert_eq!(
         msg,
-        "Order could not immediately match against any resting orders."
+        "Order could not immediately match against any resting orders. asset=0"
     );
     h.ev(bbo(
         BTC,
@@ -381,14 +415,14 @@ fn initial_margin_uses_default_leverage_and_counts_resting_orders() {
     // 1000 * 20 / 59119 = 0.33830; 0.34 does not fit, 0.33 does.
     assert_eq!(
         h.err(A, ioc_buy(dec!(0.34))),
-        "Insufficient margin to place order."
+        "Insufficient margin to place order. asset=0"
     );
     // A resting bid reserves sz * px / leverage: 0.2 * 59000 / 20 = 590.
     h.resting(A, limit(BTC, Side::Bid, dec!(59000), dec!(0.2), Tif::Gtc));
     assert_eq!(h.e.clearinghouse_state(A).withdrawable, dec!(410));
     assert_eq!(
         h.err(A, ioc_buy(dec!(0.2))),
-        "Insufficient margin to place order."
+        "Insufficient margin to place order. asset=0"
     );
     let (st, _) = h.place(A, ioc_buy(dec!(0.1)));
     assert!(matches!(st, PlaceStatus::Filled { .. }));
@@ -471,14 +505,10 @@ fn reduce_only_rules() {
         reduce_only: true,
         ..o
     };
-    // Same direction, or larger than the position: rejected.
+    // Same direction: rejected.
     assert_eq!(
         h.err(A, ro(ioc_buy(dec!(0.05)))),
-        "Reduce only order would increase position."
-    );
-    assert_eq!(
-        h.err(A, ro(ioc_sell(dec!(0.2)))),
-        "Reduce only order would increase position."
+        "Reduce only order would increase position. asset=0"
     );
     // A resting reduce-only order is canceled once other fills close the position.
     let rest = h.resting(
@@ -494,11 +524,8 @@ fn reduce_only_rules() {
     assert_eq!(h.status(A, rest), OrderStatus::ReduceOnlyCanceled);
     assert!(h.e.open_orders(A).is_empty());
 
-    // With the Clip policy an oversized reduce-only order is shrunk to the position.
-    let mut h = H::with(EngineConfig {
-        oversized_reduce_only: OversizedReduceOnly::Clip,
-        ..Default::default()
-    });
+    // An oversized reduce-only order is shrunk to the position (the default).
+    let mut h = H::new();
     h.open(A, dec!(10000));
     h.place(A, ioc_buy(dec!(0.1)));
     let (st, _) = h.place(A, ro(ioc_sell(dec!(0.5))));
@@ -777,7 +804,7 @@ fn cancel_by_oid_and_cloid_and_duplicate_cloids() {
     );
 
     let missing =
-        CancelStatus::Error("Order was never placed, already canceled, or filled.".into());
+        CancelStatus::Error("Order was never placed, already canceled, or filled. asset=0".into());
     let cancel = |h: &mut H, acct: &str, coin: &str, oid| match h
         .cmd(
             acct,
@@ -795,7 +822,11 @@ fn cancel_by_oid_and_cloid_and_duplicate_cloids() {
         missing,
         "another user's order"
     );
-    assert_eq!(cancel(&mut h, A, ETH, first), missing, "wrong asset");
+    assert_eq!(
+        cancel(&mut h, A, ETH, first),
+        CancelStatus::Error("Order was never placed, already canceled, or filled. asset=1".into()),
+        "wrong asset"
+    );
     assert_eq!(cancel(&mut h, A, BTC, 999_999), missing);
     assert_eq!(cancel(&mut h, A, BTC, first), CancelStatus::Success);
     assert_eq!(cancel(&mut h, A, BTC, first), missing, "already canceled");
@@ -1476,4 +1507,101 @@ fn priority_grouping_rejects_mixed_reduce_only_and_over_100_percent() {
         CommandOutcome::Order(_)
     ));
     assert!(matches!(send(vec![ioc], 5), CommandOutcome::Order(_)));
+}
+
+#[test]
+fn an_action_over_200_items_is_refused_whole_and_costs_nothing() {
+    let mut h = H::new();
+    h.open(A, dec!(10000));
+    let used = |h: &H| h.e.rate_limit(A).n_requests_used;
+    let before = used(&h);
+    let cancels = |n: u64| Command::Cancel {
+        cancels: (1..=n).map(|o| (BTC.to_string(), o)).collect(),
+    };
+    assert_eq!(
+        h.cmd(A, cancels(201)).0,
+        CommandOutcome::Error("Signed action over weight limit of 200.".into())
+    );
+    assert_eq!(used(&h), before);
+    assert!(matches!(h.cmd(A, cancels(200)).0, CommandOutcome::Cancel(s) if s.len() == 200));
+    assert_eq!(used(&h), before + 200);
+}
+
+#[test]
+fn canceling_a_parent_cancels_its_waiting_tpsl_children() {
+    let mut h = H::new();
+    h.open(A, dec!(10000));
+    let parent = limit(BTC, Side::Bid, dec!(59000), dec!(0.01), Tif::Gtc);
+    let child = |px, tpsl| OrderRequest {
+        reduce_only: true,
+        kind: OrderKind::Trigger {
+            is_market: true,
+            trigger_px: px,
+            tpsl,
+        },
+        ..limit(BTC, Side::Ask, px, dec!(0.01), Tif::Gtc)
+    };
+    let (o, _) = h.cmd(
+        A,
+        Command::Order {
+            orders: vec![
+                parent,
+                child(dec!(60000), Tpsl::Tp),
+                child(dec!(58000), Tpsl::Sl),
+            ],
+            grouping: Grouping::NormalTpsl,
+            builder: None,
+        },
+    );
+    let CommandOutcome::Order(st) = o else {
+        panic!("{o:?}")
+    };
+    let oids: Vec<Oid> = st
+        .iter()
+        .map(|s| match s {
+            PlaceStatus::Resting { oid, .. } => *oid,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let (c, _) = h.cmd(
+        A,
+        Command::Cancel {
+            cancels: vec![(BTC.to_string(), oids[0])],
+        },
+    );
+    assert_eq!(c, CommandOutcome::Cancel(vec![CancelStatus::Success]));
+    for oid in &oids[1..] {
+        assert!(!h.status(A, *oid).is_open(), "child {oid} still open");
+    }
+}
+
+#[test]
+fn a_zero_size_reduce_only_ioc_closes_the_whole_position_and_warns() {
+    let mut h = H::new();
+    h.open(A, dec!(10000));
+    let ro0 = || OrderRequest {
+        reduce_only: true,
+        ..ioc_sell(dec!(0))
+    };
+    // Flat: nothing to reduce.
+    assert_eq!(
+        h.err(A, ro0()),
+        "Reduce only order would increase position. asset=0"
+    );
+    h.place(A, ioc_buy(dec!(0.05)));
+    let (st, fx) = h.place(A, ro0());
+    assert!(
+        matches!(st, PlaceStatus::Filled { total_sz, .. } if total_sz == dec!(0.05)),
+        "{st:?}"
+    );
+    assert!(h.e.clearinghouse_state(A).asset_positions.is_empty());
+    assert!(fx.iter().any(|e| matches!(
+        e,
+        Effect::Warning {
+            warning: Warning::ZeroSizeClosedPosition { sz, .. },
+            ..
+        } if *sz == dec!(0.05)
+    )));
+    // Not reduce-only, or not IOC: still a zero-size error.
+    assert_eq!(h.err(A, ioc_sell(dec!(0))), "Order has zero size.");
 }

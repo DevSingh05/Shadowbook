@@ -302,10 +302,21 @@ fn equity_identity(e: &Engine, account: &str) {
         .map(|p| p.unrealized_pnl)
         .sum();
     let account_value: Decimal = states.iter().map(|s| s.margin_summary.account_value).sum();
+    // `closedPnl` is measured from the displayed entry, truncated to `6 − szDecimals` decimals,
+    // so each closing fill may report up to `closed × 10^−(6 − szDecimals)` more or less than the cash
+    // it moved; equity itself follows the cash.
+    let slack: Decimal = fills
+        .iter()
+        .filter(|f| !f.closed_pnl.is_zero() || f.dir.contains("Close") || f.dir.contains('>'))
+        .map(|f| {
+            let szd = e.asset(&f.coin).map_or(0, |m| m.sz_decimals);
+            f.sz * Decimal::new(1, 6u32.saturating_sub(szd))
+        })
+        .sum();
     let diff = account_value - START - (realised + funding + unrealised);
     assert!(
-        diff.abs() < dec!(0.000000001),
-        "{account}: equity off by {diff}"
+        diff.abs() <= slack + dec!(0.000000001),
+        "{account}: equity off by {diff} (allowed ±{slack})"
     );
     // Section 12 identities, per dex.
     for s in &states {

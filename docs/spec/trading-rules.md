@@ -143,13 +143,18 @@ when catching up [DOCS]. Out of scope for v1.
 ### 2.4 `reduceOnly`
 
 - An order with `r: true` may only decrease `|szi|`. If at placement it would increase the position
-  (no position, same direction, or — presumably — larger than the position):
-  `Reduce only order would increase position.` (`reduceOnlyRejected`) [DOCS].
+  (no position, or same direction):
+  `Reduce only order would increase position. asset=<id>` (`reduceOnlyRejected`) [DOCS; suffix
+  from a testnet capture].
 - A resting reduce-only order that stops being reducing (position closed or flipped by other fills)
   is canceled with status `reduceOnlyCanceled` [DOCS status table].
-- Whether an oversized reduce-only order is rejected or clipped to the position size is UNVERIFIED.
-  The UI's position-TP/SL uses size `"0"` to mean "whole position at trigger time" (2.5), which
-  suggests clipping exists for that case.
+- An oversized reduce-only order is shrunk to the position, IOC or resting, and never flips it;
+  a resting one shows `sz` = the position and `origSz` = the requested size [TESTNET, tickwright
+  probes P1 and P3, 2026-10-06]. A resting reduce-only order also shrinks with the position.
+- A reduce-only IOC with size `"0"` closes the whole position: a dust amount that a client rounded
+  to `"0"` was accepted on mainnet and the position closed in full [REPORT ccxt#30036]. Shadowbook
+  does the same and raises a `ZeroSizeClosedPosition` warning (`policy::
+  ZERO_SIZE_REDUCE_ONLY_IOC_CLOSES_ALL`).
 - [PY] `market_close` always sends `r: true`.
 
 ### 2.5 `grouping`
@@ -199,12 +204,15 @@ Notes:
 - Trailing zeros are irrelevant to validity (`"59119.0"` and `"59119"` are the same price) but not
   to signing (`exchange.md` section 10).
 - Which price the min-notional check uses for a limit order (limit price vs mark) is UNVERIFIED;
-  limit price is the natural reading. Whether reduce-only / closing orders are exempt from the $10
-  minimum is UNVERIFIED (a position smaller than $10 must be closable somehow).
+  limit price is the natural reading. The $10 minimum spares only an order that closes the whole
+  position (any type, or a reduce-only order larger than it); a partial close under $10 is
+  rejected, reduce-only or not [TESTNET, tickwright probes P7 and P9, 2026-10].
 - `triggerPx` presumably obeys the same tick rule; UNVERIFIED.
-- Several per-order errors carry an ` asset=<id>` suffix on the live server, e.g.
-  `Insufficient margin to place order. asset=4` [CCXT recorded response]. The docs print the strings
-  without it. See `exchange.md` 13.1.
+- Several per-order errors carry an ` asset=<id>` suffix on the live server. Captured on testnet:
+  reduce-only, minimum value, IOC no-match, and the cancel error `Order was never placed, already
+  canceled, or filled. asset=4`; in client reports: insufficient margin (`asset=15`) and TP/SL price
+  (`asset=0`). A captured post-only error has none. Shadowbook appends it to exactly those
+  (`RejectReason::has_asset_suffix`). See `exchange.md` 13.1.
 - Some tick errors are raised in pre-validation and come back as **one** error for the whole batch
   [DOCS "Error responses"]; `exchange.md` 12.5.
 
@@ -1003,10 +1011,10 @@ Closing these needs a testnet capture with a funded throwaway key (same route as
    max order value, open-order cap, leverage change refused, cross↔isolated switch refused,
    non-reduce-only TP/SL in a grouping, address rate limit. Current values for these are [CCXT]
    or absent.
-2. Is the $10 minimum waived for reduce-only / position-closing orders? Which price does it use
-   for limit orders?
+2. ~~Is the $10 minimum waived for reduce-only orders?~~ Settled (section 3). Which price does it
+   use for limit orders?
 3. Margin reserved by resting orders: formula and price basis (10.1).
-4. Is an oversized reduce-only order rejected or clipped (2.4)?
+4. ~~Is an oversized reduce-only order rejected or clipped (2.4)?~~ Clipped (testnet probe P1).
 5. Does the server use the request's `p` for `isMarket: true` triggers, or its own 10% bound (2.3)?
 6. Is the opening fee of an isolated position taken from the isolated margin (11.4)?
 7. Order in which a multi-position cross account is liquidated; `method` value for backstop;
@@ -1017,3 +1025,20 @@ Closing these needs a testnet capture with a funded throwaway key (same route as
 10. Funding cap: the docs say 0.5%/hour; never observed binding, so whether it clamps `F_hour`
     exactly as written in 8.1 is untested.
 11. Fee rounding: truncation vs binary-float artefact (7.2).
+
+## Appendix: settled by third-party testnet probes (2026-11-21)
+
+The tickwright project (github.com/MarcosACH/tickwright, `docs/research/`) published testnet
+captures and mainnet fill analyses. What Shadowbook adopted from them:
+
+| Rule | Evidence | Shadowbook |
+|---|---|---|
+| Oversized reduce-only order is shrunk, `origSz` keeps the request | probe P1 | `OversizedReduceOnly::Clip` is the default |
+| $10 minimum spares only whole-position closes | probes P7, P9 | `check_dynamic` |
+| ` asset=<id>` suffix on five per-order errors and the cancel error | probes P3, P4, P6, P7 | `RejectReason::has_asset_suffix` |
+| An action with more than 200 orders or cancels is refused whole, costs no rate limit: `Signed action over weight limit of 200.` | probes P4, P8 | `policy::MAX_ACTION_WEIGHT` |
+| `reduceOnlyCanceled` is not sent as `nonUserCancel` | probe P2b | `policy::non_user_cancel` |
+| Displayed `entryPx` is truncated to `6 − szDecimals` decimals | 108 of 108 live positions | `PositionView.entry_px` |
+| `closedPnl = side × (px − displayed entryPx) × closed` | 6,308 of 6,382 live closing fills | `rules::apply_fill` |
+| Cost basis after a partial close is truncated to micro-USDC | 6 of 6 live positions | `rules::apply_fill` |
+| `withdrawable = accountValue − max(initial margin incl. resting orders, 10% of notional)` | measured, no raw capture in the note | `Totals::cross_transferable` |

@@ -445,7 +445,7 @@ def hip3_steps(run, info, exchange, address, coin, size):
         f"exchange.order {coin} without collateral on {dex} (refused)",
         lambda: exchange.market_open(coin, True, size, None, 0.05),
         lambda r: None
-        if (statuses(r) or [{}])[0].get("error") == "Insufficient margin to place order."
+        if (statuses(r) or [{}])[0].get("error", "").startswith("Insufficient margin to place order.")
         else f"expected the margin refusal, got {r!r}",
     )
     run.step(f"exchange.send_asset 100 USDC to the {dex} dex",

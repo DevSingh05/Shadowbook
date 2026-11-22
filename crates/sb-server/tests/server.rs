@@ -434,7 +434,7 @@ async fn round_trip(source: Source, seed: u8, seen_first: bool, fund_on_read: bo
     let r = t.exchange(&w.l1(cancel)).await;
     assert_eq!(
         statuses(&r)[0],
-        json!({"error": "Order was never placed, already canceled, or filled."})
+        json!({"error": "Order was never placed, already canceled, or filled. asset=0"})
     );
     // cancelByCloid
     let r = t
@@ -659,7 +659,7 @@ async fn exchange_rejections_and_paper_mode_answers() {
     assert_eq!(st.len(), 5);
     assert_eq!(
         st[0],
-        json!({"error": "Order must have minimum value of $10."})
+        json!({"error": "Order must have minimum value of $10. asset=0"})
     );
     assert_eq!(
         st[1],
@@ -1454,7 +1454,10 @@ async fn trigger_orders_brackets_isolated_margin_and_liquidation() {
             0, false, "80000", "0.002", "sl",
         )])))
         .await;
-    assert_eq!(statuses(&r)[0], json!({"error": "Invalid TP/SL price."}));
+    assert_eq!(
+        statuses(&r)[0],
+        json!({"error": "Invalid TP/SL price. asset=0"})
+    );
 
     // A normalTpsl bracket: parent limit buy with both legs.
     let mut bracket = order_action(vec![

@@ -161,7 +161,7 @@ fn max_order_value_rejects_with_the_cap() {
     assert_eq!(h.status(A, oid), OrderStatus::Rejected);
     assert_eq!(
         h.err(A, limit(BTC, Side::Bid, dec!(59119), dec!(507), Tif::Ioc)),
-        "Insufficient margin to place order."
+        "Insufficient margin to place order. asset=0"
     );
     // GTC gets the limit cap, $300M: 5075 x 59119 = 300028925.
     assert_eq!(

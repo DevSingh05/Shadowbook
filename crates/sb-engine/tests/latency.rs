@@ -44,7 +44,7 @@ fn a_cancel_still_in_flight_loses_to_a_fill() {
         CommandOutcome::Cancel(s) => assert_eq!(
             s,
             vec![CancelStatus::Error(
-                "Order was never placed, already canceled, or filled.".into()
+                "Order was never placed, already canceled, or filled. asset=0".into()
             )]
         ),
         other => panic!("{other:?}"),

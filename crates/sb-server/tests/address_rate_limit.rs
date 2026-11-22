@@ -7,11 +7,11 @@ use sb_server::ServerConfig;
 use sb_signing::Source;
 use serde_json::json;
 
-/// 1000 IOC buys far below the ask: each one counts a request and is refused, so no open
-/// orders pile up.
+/// 200 IOC buys far below the ask (the most one action may carry): each one counts a request
+/// and is refused, so no open orders pile up.
 fn batch() -> serde_json::Value {
     order_action(
-        (0..1000)
+        (0..200)
             .map(|_| limit(0, true, "50000", "0.001", "Ioc"))
             .collect(),
     )
@@ -21,10 +21,10 @@ fn batch() -> serde_json::Value {
 async fn an_exhausted_address_gets_mainnets_error_and_one_request_per_ten_seconds() {
     let t = start().await;
     let w = Wallet::new(141, Source::Testnet);
-    // Ten batches of 1000 spend the initial 10000 (a batch of n counts n here, one for the IP).
-    for _ in 0..10 {
+    // Fifty batches of 200 spend the initial 10000 (a batch of n counts n here, one for the IP).
+    for _ in 0..50 {
         let r = t.exchange(&w.l1(batch())).await;
-        assert_eq!(statuses(&r).len(), 1000);
+        assert_eq!(statuses(&r).len(), 200);
     }
     let lim = t
         .info(json!({"type": "userRateLimit", "user": w.address}))
@@ -68,7 +68,7 @@ async fn the_address_limit_can_be_turned_off() {
     })
     .await;
     let w = Wallet::new(143, Source::Testnet);
-    for _ in 0..10 {
+    for _ in 0..50 {
         t.exchange(&w.l1(batch())).await;
     }
     let lev = || json!({"type": "updateLeverage", "asset": 0, "isCross": true, "leverage": 5});

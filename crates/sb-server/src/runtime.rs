@@ -459,6 +459,13 @@ impl Task {
             return;
         }
         for effect in &fx {
+            if let Effect::Warning {
+                account: Some(account),
+                warning,
+            } = effect
+            {
+                tracing::warn!(%account, ?warning, "order warning");
+            }
             if let Effect::CommandResult {
                 request_id,
                 outcome,

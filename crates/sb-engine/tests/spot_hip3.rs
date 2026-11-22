@@ -284,7 +284,10 @@ fn spot_validation_uses_base_size_decimals_and_eight_price_decimals() {
     // Spot has nothing to reduce.
     let mut ro = limit(HYPE, Side::Ask, dec!(80), dec!(1), Tif::Gtc);
     ro.reduce_only = true;
-    assert_eq!(h.err(A, ro), "Reduce only order would increase position.");
+    assert_eq!(
+        h.err(A, ro),
+        "Reduce only order would increase position. asset=10107"
+    );
 }
 
 #[test]
@@ -354,7 +357,7 @@ fn a_builder_dex_has_its_own_collateral() {
     // Nothing on the xyz dex yet: the main balance does not margin it.
     assert_eq!(
         h.err(A, limit(XYZ, Side::Bid, dec!(25400), dec!(0.1), Tif::Ioc)),
-        "Insufficient margin to place order."
+        "Insufficient margin to place order. asset=110000"
     );
     assert_eq!(
         transfer(&mut h, perp(""), perp("xyz"), dec!(1000)),
