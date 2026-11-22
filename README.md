@@ -22,7 +22,7 @@ A paper exchange that answers like Hyperliquid, so your bot can lose imaginary m
 ---
 
 > [!NOTE]
-> **It works, and it is still pre-1.0.** The official Python SDK, ccxt, Hummingbot and nofx have each run full paper sessions against it. Trigger orders, cross and isolated margin and liquidations are in. It is in private beta: expect rough edges, wire details that differ from mainnet in places nobody has hit yet, and a queue model checked against about five hours of real maker orders on BTC and SOL, not every market ([accuracy](#accuracy)). Progress is on the [status board](../../issues/27).
+> **It works, and it is still pre-1.0.** The official Python and Rust SDKs, ccxt, Hummingbot and nofx have each run full paper sessions against it. Trigger orders, cross and isolated margin and liquidations are in. It is in private beta: expect rough edges, wire details that differ from mainnet in places nobody has hit yet, and a queue model checked against about five hours of real maker orders on BTC and SOL, not every market ([accuracy](#accuracy)). Progress is on the [status board](../../issues/27).
 
 ## The pitch
 
@@ -75,11 +75,12 @@ A new address gets a paper account with 10000 USDC the first time it signs or re
 | Client | Change needed | Server flag | Guide | Tested |
 |---|---|---|---|---|
 | [Python SDK](https://github.com/hyperliquid-dex/hyperliquid-python-sdk) | Base URL `constants.LOCAL_API_URL` | none | [quickstart](docs/quickstart/python-sdk.md) | 0.24.0, `tools/e2e_python_sdk.py` 37/37 steps (orders, modify, triggers, TP/SL, isolated margin, websocket); 52/52 with `--hip3-coin xyz:XYZ100 --spot-coin @107` against the live feed |
+| [Rust SDK](https://github.com/hyperliquid-dex/hyperliquid-rust-sdk) | `BaseUrl::Localhost`; `market_open`/`market_close` refuse non-production URLs, send an IOC limit instead | none | [quickstart](docs/quickstart/rust-sdk.md) | 0.6.0, `tools/compat/rust-sdk` 20/20 steps against the live feed |
 | [ccxt](https://github.com/ccxt/ccxt) (Python) | Set `urls.api.public`, `urls.api.private` and, for ccxt.pro, `urls.api.ws`; no sandbox mode | `--default-source mainnet` | [quickstart](docs/quickstart/ccxt.md), [compat](docs/compat/ccxt.md) | 4.5.93, 34/34 REST and websocket steps |
 | [Hummingbot](https://github.com/hummingbot/hummingbot) | 4-line patch so the connector reads `HYPERLIQUID_PERPETUAL_BASE_URL` / `_WS_URL` (or set the two constants in code) | `--default-source mainnet` | [quickstart](docs/quickstart/hummingbot.md), [compat](docs/compat/hummingbot.md) | `3351ada`, connector 12/12 steps; CLI not tested |
 | [nofx](https://github.com/NoFxAiOS/nofx) | 3-line patch to read `NOFX_HYPERLIQUID_API_URL`, plus two nofx database flags | none | [quickstart](docs/quickstart/nofx.md), [compat](docs/compat/nofx.md) | `65e9037b`, about 2 h, TP, SL and manual close |
 
-The signing flag matters because a client pointed at a custom URL decides by itself whether to sign as mainnet or testnet, and Shadowbook has to know which to expect from a new address. The Rust SDK and the TypeScript SDK (nktkas) should work on paper (`BaseUrl::Localhost` in Rust) but have not been run against Shadowbook yet. Client internals: [docs/spec/client-compat.md](docs/spec/client-compat.md).
+The signing flag matters because a client pointed at a custom URL decides by itself whether to sign as mainnet or testnet, and Shadowbook has to know which to expect from a new address. The TypeScript SDK (nktkas) should work on paper but has not been run against Shadowbook yet. Client internals: [docs/spec/client-compat.md](docs/spec/client-compat.md).
 
 ## Why this exists
 

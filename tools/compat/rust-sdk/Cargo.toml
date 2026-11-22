@@ -1,0 +1,12 @@
+[package]
+name = "rustsdk-e2e"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+hyperliquid_rust_sdk = "=0.6.0"
+tokio = { version = "1", features = ["full"] }
+ethers = { version = "2.0.14", features = ["eip712", "abigen"] }
+uuid = { version = "1", features = ["v4"] }
+
+[workspace]
