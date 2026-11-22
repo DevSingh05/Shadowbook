@@ -184,6 +184,23 @@ pub enum Subscription {
     },
     /// Compressed mark and mid prices of every asset.
     FastAssetCtxs,
+    /// Contexts of every perp on one dex. Echoed with `dex`.
+    AssetCtxs {
+        /// Builder dex name; `""` for the first dex.
+        #[serde(default)]
+        dex: String,
+    },
+    /// Contexts of every spot pair.
+    SpotAssetCtxs,
+    /// Perp contexts of every dex at once.
+    AllDexsAssetCtxs,
+    /// Outcome market metadata changes.
+    OutcomeMetaUpdates,
+    /// Order history: a snapshot, then each order whose status changes.
+    UserHistoricalOrders {
+        /// Account address.
+        user: HexAddress,
+    },
 }
 
 impl Subscription {

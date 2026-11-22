@@ -74,7 +74,17 @@ enum Kind {
     L2 {
         last: Option<L2Book>,
     },
+    /// `userHistoricalOrders`: orders whose status changed since the last push.
+    History {
+        changed: Vec<u64>,
+    },
 }
+
+/// Push interval of `assetCtxs` (mainnet: a few seconds) and `spotAssetCtxs` (about 10 s). Each
+/// push re-reads upstream's `metaAndAssetCtxs` / `spotMetaAndAssetCtxs` (weight 20, shared by all
+/// connections through the upstream memo), so slower is cheaper on the IP's weight budget.
+const ASSET_CTXS_INTERVAL: Duration = Duration::from_secs(5);
+const SPOT_ASSET_CTXS_INTERVAL: Duration = Duration::from_secs(10);
 
 struct Sub {
     sub: Subscription,
@@ -458,9 +468,15 @@ impl Conn {
                 let _ = self.state.market.ensure_coin(coin).await;
                 Kind::Timed { due: now }
             }
-            Subscription::AllMids { .. } => Kind::Timed {
-                due: now + Duration::from_millis(self.state.cfg.ws_all_mids_interval_ms),
-            },
+            Subscription::AllMids { .. } => {
+                // Mainnet pushes allMids on one shared clock, not per subscription: the first
+                // frame comes at the next tick, 0 to 12 s after subscribing (measured).
+                let every = self.state.cfg.ws_all_mids_interval_ms.max(1);
+                let wait = every - self.state.wall_ms() % every;
+                Kind::Timed {
+                    due: now + Duration::from_millis(wait),
+                }
+            }
             Subscription::ClearinghouseState { dex, user } => {
                 if !self.state.market.dex_known(Some(dex)) {
                     return self.bad_subscription(&sub);
@@ -525,11 +541,68 @@ impl Conn {
                 self.seen(user.as_str()).await;
                 Kind::Plain
             }
-            // Channels Shadowbook does not serve: TWAP state and the combined per-dex state.
-            Subscription::UserTwapSliceFills { .. }
-            | Subscription::UserTwapHistory { .. }
-            | Subscription::TwapStates { .. }
-            | Subscription::AllDexsClearinghouseState { .. }
+            // TWAP orders are not modelled (`twapOrder` is refused), so a paper account never has
+            // one: these channels answer with what is true, nothing.
+            Subscription::UserTwapSliceFills { user } => {
+                self.seen(user.as_str()).await;
+                snapshot.push(
+                    json!({"channel": "userTwapSliceFills", "data": {"isSnapshot": true, "user": user.as_str(), "twapSliceFills": []}})
+                        .to_string(),
+                );
+                Kind::Plain
+            }
+            Subscription::UserTwapHistory { user } => {
+                self.seen(user.as_str()).await;
+                snapshot.push(
+                    json!({"channel": "userTwapHistory", "data": {"isSnapshot": true, "user": user.as_str(), "history": []}})
+                        .to_string(),
+                );
+                Kind::Plain
+            }
+            Subscription::TwapStates { dex, user } => {
+                if !self.state.market.dex_known(Some(dex)) {
+                    return self.bad_subscription(&sub);
+                }
+                self.seen(user.as_str()).await;
+                Kind::Timed { due: now }
+            }
+            Subscription::AllDexsClearinghouseState { user } => {
+                self.seen(user.as_str()).await;
+                Kind::Timed { due: now }
+            }
+            Subscription::AssetCtxs { dex } => {
+                if !self.state.market.dex_known(Some(dex)) {
+                    return self.bad_subscription(&sub);
+                }
+                Kind::Timed { due: now }
+            }
+            Subscription::SpotAssetCtxs => Kind::Timed { due: now },
+            Subscription::UserHistoricalOrders { user } => {
+                self.seen(user.as_str()).await;
+                let u = user.as_str().to_string();
+                let rows = self
+                    .state
+                    .rt
+                    .view(move |e| {
+                        e.historical_orders(&u, SNAPSHOT_ROWS)
+                            .iter()
+                            .map(|o| format::order_with_status(e, o))
+                            .collect::<Vec<_>>()
+                    })
+                    .await
+                    .unwrap_or_default();
+                snapshot.push(
+                    json!({"channel": "userHistoricalOrders", "data": {"isSnapshot": true, "user": user.as_str(), "orderHistory": rows}})
+                        .to_string(),
+                );
+                Kind::History {
+                    changed: Vec::new(),
+                }
+            }
+            // Not served: compressed contexts, every dex's contexts at once (one upstream read per
+            // dex per push, more weight than the IP budget allows) and outcome markets.
+            Subscription::AllDexsAssetCtxs
+            | Subscription::OutcomeMetaUpdates
             | Subscription::FastAssetCtxs => {
                 self.out
                     .push(frame(&ServerMessage::invalid_subscription(&sub)));
@@ -819,8 +892,19 @@ impl Conn {
                         })));
                     }
                 }
+                (Subscription::UserHistoricalOrders { user }, Kind::History { changed }) => {
+                    for e in &batch.effects {
+                        if let Effect::OrderUpdate { order } = e
+                            && order.account == user.as_str()
+                            && !changed.contains(&order.oid)
+                        {
+                            changed.push(order.oid);
+                        }
+                    }
+                }
                 (
                     Subscription::ClearinghouseState { user, .. }
+                    | Subscription::AllDexsClearinghouseState { user }
                     | Subscription::OpenOrders { user, .. }
                     | Subscription::ActiveAssetData { user, .. },
                     Kind::Timed { due },
@@ -848,13 +932,55 @@ impl Conn {
     async fn on_tick(&mut self, idle: Duration) {
         self.push_timed(idle).await;
         self.push_polled(idle).await;
+        self.push_history(idle).await;
+    }
+
+    /// Sends the `userHistoricalOrders` rows of orders whose status changed.
+    async fn push_history(&mut self, idle: Duration) {
+        let mut work = Vec::new();
+        for s in &mut self.subs {
+            if let (Subscription::UserHistoricalOrders { user }, Kind::History { changed }) =
+                (&s.sub, &mut s.kind)
+                && !changed.is_empty()
+            {
+                work.push((user.as_str().to_string(), std::mem::take(changed)));
+            }
+        }
+        for (user, oids) in work {
+            let u = user.clone();
+            let rows = self
+                .state
+                .rt
+                .view(move |e| {
+                    oids.iter()
+                        .filter_map(|oid| {
+                            e.order_status(&u, &sb_engine::OrderRef::Oid(*oid))
+                                .map(|o| format::order_with_status(e, &o))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await
+                .unwrap_or_default();
+            if !rows.is_empty() {
+                let text = json!({"channel": "userHistoricalOrders", "data": {"user": user, "orderHistory": rows}})
+                    .to_string();
+                self.stream(text, idle);
+            }
+        }
     }
 
     /// Sends every timed channel that is due and schedules its next push.
     async fn push_timed(&mut self, idle: Duration) {
         let now = Instant::now();
         let user_interval = Duration::from_millis(self.state.cfg.ws_user_state_interval_ms);
-        let mids_interval = Duration::from_millis(self.state.cfg.ws_all_mids_interval_ms);
+        // The next tick of the shared allMids clock (see `subscribe`).
+        let every = self.state.cfg.ws_all_mids_interval_ms.max(1);
+        let mut wait = every - self.state.wall_ms() % every;
+        if wait < every / 2 {
+            // Pushed a hair before the tick by the wall clock: skip to the one after, not 1 ms on.
+            wait += every;
+        }
+        let mids_interval = Duration::from_millis(wait);
         let mut due_subs = Vec::new();
         for s in &mut self.subs {
             if let Kind::Timed { due } = &mut s.kind
@@ -864,6 +990,8 @@ impl Conn {
                     + match &s.sub {
                         Subscription::AllMids { .. } => mids_interval,
                         Subscription::ActiveAssetCtx { .. } => CTX_INTERVAL,
+                        Subscription::AssetCtxs { .. } => ASSET_CTXS_INTERVAL,
+                        Subscription::SpotAssetCtxs => SPOT_ASSET_CTXS_INTERVAL,
                         _ => user_interval,
                     };
                 due_subs.push(s.sub.clone());
@@ -991,6 +1119,56 @@ impl Conn {
                         })
                         .collect(),
                 })))
+            }
+            Subscription::TwapStates { dex, user } => Some(
+                json!({"channel": "twapStates", "data": {"dex": dex, "user": user.as_str(), "states": []}})
+                    .to_string(),
+            ),
+            Subscription::AllDexsClearinghouseState { user } => {
+                // The first dex, then builder dexes alphabetically, as mainnet lists them.
+                let mut names = state.market.dex_names();
+                names.sort();
+                let mut dexes = vec![String::new()];
+                dexes.extend(names);
+                let u = user.as_str().to_string();
+                let states = state
+                    .rt
+                    .view(move |e| {
+                        dexes
+                            .into_iter()
+                            .map(|d| {
+                                let cs = format::clearinghouse_state(&e.clearinghouse_state_in(&u, &d));
+                                (d, cs)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .await
+                    .ok()?;
+                Some(
+                    json!({"channel": "allDexsClearinghouseState", "data": {"user": user.as_str(), "clearinghouseStates": states}})
+                        .to_string(),
+                )
+            }
+            Subscription::AssetCtxs { dex } => {
+                let mut request = json!({"type": "metaAndAssetCtxs"});
+                if !dex.is_empty() {
+                    request["dex"] = json!(dex);
+                }
+                let up = state.market.upstream(&request, ASSET_CTXS_INTERVAL).await;
+                if up.status != 200 {
+                    return None;
+                }
+                let (_, ctxs): (Value, Value) = serde_json::from_slice(&up.body).ok()?;
+                Some(json!({"channel": "assetCtxs", "data": {"dex": dex, "ctxs": ctxs}}).to_string())
+            }
+            Subscription::SpotAssetCtxs => {
+                let request = json!({"type": "spotMetaAndAssetCtxs"});
+                let up = state.market.upstream(&request, SPOT_ASSET_CTXS_INTERVAL).await;
+                if up.status != 200 {
+                    return None;
+                }
+                let (_, ctxs): (Value, Value) = serde_json::from_slice(&up.body).ok()?;
+                Some(json!({"channel": "spotAssetCtxs", "data": ctxs}).to_string())
             }
             Subscription::SpotState { user, .. } => {
                 let u = user.as_str().to_string();
