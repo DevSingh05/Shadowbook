@@ -428,7 +428,10 @@ pub fn simulate_with(
             });
             if let Some(s) = active.last_mut() {
                 s.shown_at_placement = s.q.ahead;
-                if jump && let Some(f) = market.fresh_sz(o.side, o.px, o.t0, VISIBLE_LEVELS) {
+                if jump
+                    && pays_fee(o.oid)
+                    && let Some(f) = market.fresh_sz(o.side, o.px, o.t0, VISIBLE_LEVELS)
+                {
                     s.q.jump_fresh(f, jump_share());
                 }
             }
@@ -750,6 +753,21 @@ fn jump_share() -> Decimal {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(Decimal::ONE)
+}
+
+/// `SB_JUMP_ORDERS`: share of orders treated as fee-paying when `SB_PRIORITY_JUMP=1` (default 1).
+/// The fee is not public, so the orders are picked by a hash of the oid: the same share always
+/// picks the same orders, and a larger share is a superset of a smaller one.
+fn pays_fee(oid: u64) -> bool {
+    let share: f64 = std::env::var("SB_JUMP_ORDERS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1.0);
+    let mut z = oid.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    ((z >> 11) as f64 / (1u64 << 53) as f64) < share
 }
 
 fn cancel_first() -> bool {

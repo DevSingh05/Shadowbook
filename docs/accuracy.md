@@ -206,6 +206,17 @@ Scored on the top five BTC makers, treating every order as fee-paying (`SB_PRIOR
 
 The jump explains nearly all fills that time priority rules out. Jumping the whole fresh size gives the lowest error, but overshoots the fill rate. A level created within the window leaves nothing ahead, while in reality some of it was placed by other fee payers. Treat paper fills of priority-fee orders as optimistic. Applying the jump to the fee-less makers ranked 6-10 raises their predicted touch fill rate from 6.5 % to 29.6 % against 5.4 % real, which is why it is applied only to orders that send the fee.
 
+**Is the overshoot the model or the "every order pays" assumption?** The table above treats every top-five order as fee-paying, but only part of them can be (the wallets' FIFO-ruled-out shares run 20-47 %). `SB_JUMP_ORDERS=<share>` treats a share of orders as fee payers, picked by a hash of the oid, since the fee is not public. Same recording, `cancel_share` 0.1, churn 0:
+
+| Orders treated as fee-paying | predicted fill rate (real 10.0 %) | at the touch (real 21.6 %) | error rate | false / missed fills | real fills before the optimistic bound |
+|---|---|---|---|---|---|
+| 100 % | 15.5 % | 33.7 % | 7.31 % | 2,246 / 319 | 143 |
+| 75 % | 12.4 % | 26.6 % | 7.80 % | 1,788 / 950 | 472 |
+| 50 % | 9.5 % | 20.0 % | 8.16 % | 1,342 / 1,523 | 748 |
+| 25 % | 6.3 % | 12.8 % | 8.47 % | 848 / 2,126 | 1,074 |
+
+Treating about half the orders as fee payers matches the real fill rate, overall and at the touch, which fits the observed jump shares. The error rate gets worse, though, because a hash cannot pick the orders that really paid: every wrongly chosen order trades a false fill for a missed one. So the data is consistent with "the jump is right per order and the overshoot comes from the all-orders assumption", but it cannot prove it without knowing which orders paid. In the engine the question does not arise: Shadowbook knows which paper orders send the fee and jumps only those. The practical reading is unchanged: paper fills of priority-fee orders lean optimistic by up to the 100 % row's margin; fee-less orders are covered by the next section.
+
 ### A fee-less target: makers ranked 6-10
 
 `sb-calibrate record --skip-top 5` followed BTC's 6th to 10th busiest makers for 70 minutes (`evaluate` now prints each wallet's queue-jump share). They are slower (median order life 2.8 s, against 0.4 s for the top five) and mostly play by time priority: two wallets at 0 % queue jumps, the others at 4 %, 7 % and 13 %. With the shipped settings and nothing tuned:
