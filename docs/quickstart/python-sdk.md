@@ -108,6 +108,6 @@ Keep your real key if you like. Shadowbook only recovers the address from the si
 Notes:
 
 - On a custom URL the SDK signs as **testnet** (`source: "b"`). That is Shadowbook's default `--default-source testnet`, so no flag is needed.
-- Agent (API) wallets: register the agent through `approve_agent` as on mainnet, or with `POST /shadowbook/agents`.
+- Agent (API) wallets: register the agent through `approve_agent` as on mainnet, or with `POST /shadowbook/agents`. Read balances, positions and orders with the master's address (`Exchange(agent, ..., account_address=master)`, then `info.user_state(master)`): the agent's own address holds nothing here, as on mainnet, and the server logs a warning when a read names it.
 - A larger end-to-end check (modify, trigger orders, TP/SL brackets, isolated margin, websocket order updates) is `tools/e2e_python_sdk.py --base-url http://127.0.0.1:3001`.
 - Pin your bot's reasoning to the recording with `POST /shadowbook/annotate`; see "Flight Recorder" in the [README](../../README.md#flight-recorder) and `tools/annotate_order.py`.

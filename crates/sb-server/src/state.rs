@@ -290,16 +290,26 @@ impl AppState {
             self.move_account(&from, user).await;
         }
         let first = self.registry().seen.insert(user.to_string());
-        if !first || !self.cfg.fund_on_read {
+        if !first {
             return;
         }
         let u = user.to_string();
-        let known = self
+        let resolved = self
             .rt
-            .view(move |e| e.resolve_signer(&u).is_some())
+            .view(move |e| e.resolve_signer(&u).map(str::to_string))
             .await
-            .unwrap_or(true);
-        if known {
+            .unwrap_or(Some(String::new()));
+        if let Some(master) = resolved.as_deref().filter(|m| !m.is_empty() && *m != user) {
+            // A common bot mistake: reading the API wallet's own state. On Hyperliquid, as here,
+            // an agent holds nothing; balances, positions and orders live on the master.
+            tracing::warn!(
+                agent = %user,
+                %master,
+                "a read named an agent (API wallet) address; it holds nothing, its master's \
+                 account has the balances, positions and orders"
+            );
+        }
+        if resolved.is_some() || !self.cfg.fund_on_read {
             return;
         }
         match self
