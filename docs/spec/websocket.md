@@ -330,6 +330,8 @@ Non-empty rows per docs (**UNVERIFIED** live): `twapSliceFills[i] = {"fill": <fi
 
 `{"channel":"fastAssetCtxs","data":"<base64>"}`; `data` is a string, decoded like `l2`'s `c`. First frame is the full map (`{"BTC":{"markPx":"...","midPx":"..."}, ...}`, ~25 kB encoded), later frames only coins and fields that changed.
 
+Shadowbook relays this channel rather than rebuilding it: the first local subscriber opens one upstream connection subscribed to `fastAssetCtxs` (no request weight, unlike a `metaAndAssetCtxs` read per dex per second), and each local subscription gets the full map, then each second the fields that changed since what it was last sent. Checked against mainnet on 2026-11-21 side by side for 8 s: same 1,834 coins in the snapshot, same delta sizes, identical state at the end. Differences: the first frame on a cold start comes after the upstream connect (~0.8 s, against ~0.15 s), and pushes ride a 250 ms tick (1.0-1.25 s apart). A replay has no upstream, so there the subscription gets `Invalid subscription`.
+
 ## 6. `post` requests
 
 ```json

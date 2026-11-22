@@ -35,6 +35,7 @@ use crate::cache::MarketCache;
 use crate::config::FeedConfig;
 use crate::core::{CoreStats, FeedCore, Signal};
 use crate::error::FeedError;
+use crate::fast::FastCtxs;
 use crate::funding::{self, Settlement};
 use crate::meta::assets_from_all_metas;
 use crate::rest::RestClient;
@@ -115,9 +116,15 @@ pub struct FeedHandle {
     cache: MarketCache,
     rest: RestClient,
     shared: Arc<Shared>,
+    fast: FastCtxs,
 }
 
 impl FeedHandle {
+    /// The `fastAssetCtxs` relay; call [`FastCtxs::start`] before reading it.
+    pub fn fast_asset_ctxs(&self) -> &FastCtxs {
+        &self.fast
+    }
+
     /// Subscribes a coin and waits until its first book snapshot has arrived (the cache can
     /// then answer for it). Returns at once for a coin that is already live. Fails with
     /// [`FeedError::Rejected`] when upstream drops the subscription (unknown coin).
@@ -223,6 +230,7 @@ impl Feed {
                 fund_tx,
             ));
         }
+        let fast = FastCtxs::new(&cfg.ws_url, &cfg.user_agent, cfg.connect_timeout);
         let now = Instant::now();
         let actor = Actor {
             core: FeedCore::tracked_only(cfg.core.clone(), cache.clone()),
@@ -259,6 +267,7 @@ impl Feed {
                 cache,
                 rest,
                 shared,
+                fast,
             },
             event_rx,
         ))
@@ -294,6 +303,11 @@ async fn meta_task(rest: RestClient, refresh: Duration, out: mpsc::UnboundedSend
             _ = out.closed() => return,
         }
     }
+}
+
+/// Opens a websocket to `url` with this User-Agent (shared with [`crate::fast`]).
+pub(crate) async fn connect_ws(url: &str, user_agent: &str, limit: Duration) -> Result<Ws, String> {
+    connect(url, user_agent, limit).await
 }
 
 async fn connect(url: &str, user_agent: &str, limit: Duration) -> Result<Ws, String> {

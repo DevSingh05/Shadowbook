@@ -137,6 +137,7 @@ pub struct Market {
     timeout: Duration,
     max_coins: usize,
     memo: Mutex<HashMap<Vec<u8>, (Instant, Upstream)>>,
+    fast: sb_feed::FastCtxs,
 }
 
 impl Market {
@@ -150,6 +151,7 @@ impl Market {
         Self {
             max_coins,
             cache: feed.cache().clone(),
+            fast: feed.fast_asset_ctxs().clone(),
             kind: Kind::Live(feed),
             stale_after,
             timeout,
@@ -167,7 +169,14 @@ impl Market {
             stale_after: Duration::MAX,
             timeout,
             memo: Mutex::new(HashMap::new()),
+            fast: sb_feed::FastCtxs::default(),
         }
+    }
+
+    /// Upstream's `fastAssetCtxs` relay. In a replay it never connects, so it stays empty unless
+    /// a test injects data.
+    pub fn fast_asset_ctxs(&self) -> &sb_feed::FastCtxs {
+        &self.fast
     }
 
     /// True when running against a recording.

@@ -108,3 +108,35 @@ async fn refused_market_channels_get_an_error_frame() {
         );
     }
 }
+
+#[tokio::test]
+async fn fast_asset_ctxs_sends_the_full_map_then_only_changes() {
+    let t = start().await;
+    let fast = t.server.state().market.fast_asset_ctxs().clone();
+    let map = |v: serde_json::Value| -> std::collections::HashMap<String, sb_feed::fast::Fields> {
+        serde_json::from_value(v).unwrap()
+    };
+    fast.inject(
+        map(json!({"BTC": {"markPx": "100.0", "midPx": "100.5"}, "@107": {"markPx": "2", "midPx": null}})),
+        true,
+    );
+    let mut ws = t.ws().await;
+    ws.send(json!({"method": "subscribe", "subscription": {"type": "fastAssetCtxs"}}))
+        .await;
+    let ack = ws.next_on("subscriptionResponse").await;
+    assert_eq!(
+        ack["data"]["subscription"],
+        json!({"type": "fastAssetCtxs"})
+    );
+    let decode = |f: &serde_json::Value| -> serde_json::Value {
+        sb_types::compress::decode(f["data"].as_str().expect("data is a string")).unwrap()
+    };
+    let first = ws.next_on("fastAssetCtxs").await;
+    assert_eq!(
+        decode(&first),
+        json!({"BTC": {"markPx": "100.0", "midPx": "100.5"}, "@107": {"markPx": "2", "midPx": null}})
+    );
+    fast.inject(map(json!({"BTC": {"midPx": "101.0"}})), false);
+    let next = ws.next_on("fastAssetCtxs").await;
+    assert_eq!(decode(&next), json!({"BTC": {"midPx": "101.0"}}));
+}

@@ -78,7 +78,18 @@ enum Kind {
     History {
         changed: Vec<u64>,
     },
+    /// `fastAssetCtxs`: the full map once, then each second the fields that changed since what
+    /// this subscription was last sent.
+    Fast {
+        due: Instant,
+        sent: Option<std::collections::HashMap<String, sb_feed::fast::Fields>>,
+    },
 }
+
+/// Push interval of `fastAssetCtxs` (mainnet: about 1 s).
+const FAST_ASSET_CTXS_INTERVAL: Duration = Duration::from_secs(1);
+/// Retry interval while the relay waits for its first upstream snapshot.
+const FAST_ASSET_CTXS_RETRY: Duration = Duration::from_millis(100);
 
 /// Push interval of `assetCtxs` (mainnet: a few seconds) and `spotAssetCtxs` (about 10 s). Each
 /// push re-reads upstream's `metaAndAssetCtxs` / `spotMetaAndAssetCtxs` (weight 20, shared by all
@@ -599,11 +610,23 @@ impl Conn {
                     changed: Vec::new(),
                 }
             }
-            // Not served: compressed contexts, every dex's contexts at once (one upstream read per
-            // dex per push, more weight than the IP budget allows) and outcome markets.
-            Subscription::AllDexsAssetCtxs
-            | Subscription::OutcomeMetaUpdates
-            | Subscription::FastAssetCtxs => {
+            Subscription::FastAssetCtxs => {
+                let fast = self.state.market.fast_asset_ctxs();
+                if !fast.can_connect() && fast.snapshot().is_none() {
+                    // A replay has no upstream to relay.
+                    self.out
+                        .push(frame(&ServerMessage::invalid_subscription(&sub)));
+                    return Flow::Continue;
+                }
+                fast.start();
+                Kind::Fast {
+                    due: now,
+                    sent: None,
+                }
+            }
+            // Not served: every dex's contexts at once (one upstream read per dex per push, more
+            // weight than the IP budget allows) and outcome markets.
+            Subscription::AllDexsAssetCtxs | Subscription::OutcomeMetaUpdates => {
                 self.out
                     .push(frame(&ServerMessage::invalid_subscription(&sub)));
                 return Flow::Continue;
@@ -616,7 +639,8 @@ impl Conn {
             },
         )));
         self.out.append(&mut snapshot);
-        let immediate = matches!(&kind, Kind::Timed { due } if *due <= now);
+        let immediate =
+            matches!(&kind, Kind::Timed { due } | Kind::Fast { due, .. } if *due <= now);
         self.subs.push(Sub { sub, key, kind });
         if immediate {
             // The on-subscribe snapshot of a timed channel; snapshots do not count as activity.
@@ -982,7 +1006,36 @@ impl Conn {
         }
         let mids_interval = Duration::from_millis(wait);
         let mut due_subs = Vec::new();
+        let fast = self.state.market.fast_asset_ctxs().clone();
+        let mut fast_frames = Vec::new();
         for s in &mut self.subs {
+            if let Kind::Fast { due, sent } = &mut s.kind
+                && *due <= now
+            {
+                let Some(map) = fast.snapshot() else {
+                    *due = now + FAST_ASSET_CTXS_RETRY;
+                    continue;
+                };
+                *due = now + FAST_ASSET_CTXS_INTERVAL;
+                let payload = match sent {
+                    None => {
+                        let full = sb_types::compress::encode(&map).ok();
+                        *sent = Some(map);
+                        full
+                    }
+                    Some(prev) => {
+                        let changed = sb_feed::fast::diff(prev, &map);
+                        if changed.is_empty() {
+                            None
+                        } else {
+                            sb_types::compress::encode(&changed).ok()
+                        }
+                    }
+                };
+                if let Some(p) = payload {
+                    fast_frames.push(frame(&ServerMessage::FastAssetCtxs(p)));
+                }
+            }
             if let Kind::Timed { due } = &mut s.kind
                 && *due <= now
             {
@@ -995,6 +1048,13 @@ impl Conn {
                         _ => user_interval,
                     };
                 due_subs.push(s.sub.clone());
+            }
+        }
+        for text in fast_frames {
+            if idle.is_zero() {
+                self.out.push(text);
+            } else {
+                self.stream(text, idle);
             }
         }
         for sub in due_subs {
