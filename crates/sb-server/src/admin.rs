@@ -54,6 +54,8 @@ pub fn router(state: Shared) -> Router<Shared> {
         .route("/mark", post(set_mark))
         .route("/events", get(events))
         .route("/recordings", get(recordings))
+        .route("/chaos", get(chaos_get).post(chaos_set))
+        .route("/chaos/drop-websockets", post(chaos_drop))
         .layer(axum::middleware::from_fn_with_state(state, guard))
         // Bots annotate from wherever they trade, so this one is not behind the admin guard.
         .route("/annotate", post(annotate_route))
@@ -591,6 +593,31 @@ fn annotation_request(body: &Value) -> Result<AnnotationRequest, String> {
         cloid: text_field("cloid")?,
         decision_id,
     })
+}
+
+/// `GET /shadowbook/chaos`: the fault injection settings and what was injected so far.
+async fn chaos_get(State(state): State<Shared>) -> Response {
+    Json(json!({"settings": state.chaos.settings(), "injected": state.chaos.counts()}))
+        .into_response()
+}
+
+/// `POST /shadowbook/chaos {httpErrorRate?, lostReplyRate?, wsDropSecs?}`: replaces the settings
+/// (omitted keys are off; `{}` turns everything off).
+async fn chaos_set(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
+    let settings = match serde_json::from_value::<crate::chaos::ChaosSettings>(body)
+        .map_err(|e| e.to_string())
+        .and_then(crate::chaos::ChaosSettings::validated)
+    {
+        Ok(s) => s,
+        Err(e) => return bad(e),
+    };
+    state.chaos.set(settings);
+    chaos_get(State(state)).await
+}
+
+/// `POST /shadowbook/chaos/drop-websockets`: drops every open websocket connection now.
+async fn chaos_drop(State(state): State<Shared>) -> Response {
+    Json(json!({"dropped": state.chaos.drop_websockets()})).into_response()
 }
 
 #[cfg(test)]

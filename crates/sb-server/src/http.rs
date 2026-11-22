@@ -93,6 +93,12 @@ async fn surface(state: &Shared, request: Request, is_info: bool) -> Response {
         Ok(v) => v,
         Err(reply) => return response(reply),
     };
+    if let Some(refusal) = state.chaos.refuse() {
+        return response(match refusal {
+            crate::chaos::Refusal::RateLimited => Reply::rate_limited(),
+            crate::chaos::Refusal::BadGateway => Reply::text(502, "Bad Gateway"),
+        });
+    }
     let limited = ip.filter(|_| state.cfg.ip_rate_limit);
     if let Some(ip) = limited {
         let weight = if is_info {
@@ -115,7 +121,11 @@ async fn surface(state: &Shared, request: Request, is_info: bool) -> Response {
         }
         response(reply)
     } else {
-        response(exchange::handle(state, value).await)
+        let reply = exchange::handle(state, value).await;
+        if state.chaos.lose_reply() {
+            return response(Reply::text(502, "Bad Gateway"));
+        }
+        response(reply)
     }
 }
 

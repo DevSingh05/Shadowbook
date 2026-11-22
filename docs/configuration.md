@@ -79,6 +79,19 @@ shadowbook serve --config shadowbook.toml --latency-jitter-ms 0 -v   # home-wifi
 
 `GET /shadowbook/config` on a running server returns the effective configuration.
 
+## Fault injection
+
+Off by default. The `[chaos]` table, the `--chaos-*` flags or `POST /shadowbook/chaos` at runtime:
+
+```toml
+[chaos]
+http_error_rate = 0.02   # 429 (body null) or 502, alternately, before the request is processed
+lost_reply_rate = 0.01   # /exchange only: processed, then answered 502
+ws_drop_secs = 300       # each websocket dropped after 0.5x-1.5x of this, no close frame
+```
+
+Faults are transport-level: the engine never sees them, so the Flight Recorder and `shadowbook replay` are unaffected. A new `ws_drop_secs` applies to connections opened after the change; `POST /shadowbook/chaos/drop-websockets` drops the open ones.
+
 ## Latency model
 
 A paper order must reach the mirrored book when a real one sent at the same moment would reach the chain, no sooner and no later. The engine only knows exchange time, the newest block timestamp the feed has delivered, so the delay is expressed from there:
@@ -157,6 +170,9 @@ Engine settings that `serve` does not expose (from `EngineConfig::default`):
 | `--admin-token <TOKEN>` | none | Also read from `SHADOWBOOK_ADMIN_TOKEN` |
 | `--no-rate-limit` | off | |
 | `--no-address-rate-limit` | off | Requests are then only counted for `userRateLimit` |
+| `--chaos-http-error-rate <RATE>` | `0` | Share of `/info` and `/exchange` requests answered `429` (body `null`) or `502`, alternately, unprocessed |
+| `--chaos-lost-reply-rate <RATE>` | `0` | Share of `/exchange` requests processed but answered `502` |
+| `--chaos-ws-drop-secs <SECS>` | off | Drop each websocket, without a close frame, after a random 0.5x-1.5x of this |
 | `-v, --verbose` | warnings only | Repeat: `-v` info, `-vv` debug, `-vvv` trace |
 | `--log-json` | off | Log as JSON lines |
 
@@ -193,3 +209,6 @@ Served under `/shadowbook/` on the same listener. Loopback callers only, unless 
 | `GET /shadowbook/events` | NDJSON stream |
 | `GET /shadowbook/recordings` | |
 | `POST /shadowbook/annotate` | `{user, kind, text, ...}` |
+| `GET /shadowbook/chaos` | Fault injection settings and counts of what was injected |
+| `POST /shadowbook/chaos` | `{httpErrorRate?, lostReplyRate?, wsDropSecs?}`; omitted keys are off, `{}` turns it all off |
+| `POST /shadowbook/chaos/drop-websockets` | Drops every open websocket now; answers `{dropped}` |

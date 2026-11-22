@@ -240,6 +240,8 @@ pub struct AppState {
     pub started: Instant,
     /// The REST IP rate limit.
     pub limiter: crate::ratelimit::IpLimiter,
+    /// Fault injection (off unless configured).
+    pub chaos: crate::chaos::Chaos,
     /// Held while an action from a signer with no account yet is resolved and its account is
     /// opened, so that concurrent first actions of one wallet (a bot firing its startup orders
     /// in parallel) agree on one account instead of each opening one on a different candidate.

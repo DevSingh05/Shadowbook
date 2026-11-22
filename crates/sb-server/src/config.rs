@@ -221,6 +221,8 @@ pub struct ServerConfig {
     /// Token for the admin API (`Authorization: Bearer <token>`). Without one, only loopback
     /// callers may use it.
     pub admin_token: Option<String>,
+    /// Fault injection: refused requests, lost replies, dropped websockets ([`crate::chaos`]).
+    pub chaos: crate::chaos::ChaosSettings,
 }
 
 impl Default for ServerConfig {
@@ -257,6 +259,7 @@ impl Default for ServerConfig {
             liquidation_partial_threshold: Decimal::from(100_000),
             ip_rate_limit: true,
             admin_token: None,
+            chaos: crate::chaos::ChaosSettings::default(),
         }
     }
 }

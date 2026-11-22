@@ -139,6 +139,13 @@ pub async fn serve(socket: WebSocket, state: Shared) {
     };
     let mut tick = tokio::time::interval(Duration::from_millis(250));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Fault injection: a drop time for this connection, and the "drop everything" signal.
+    let drop_at = conn
+        .state
+        .chaos
+        .ws_lifetime()
+        .map(|d| tokio::time::Instant::now() + d);
+    let mut drops = conn.state.chaos.drops();
     loop {
         let before = conn.deadline;
         let flow = tokio::select! {
@@ -172,6 +179,14 @@ pub async fn serve(socket: WebSocket, state: Shared) {
                 conn.on_tick(idle).await;
                 Flow::Continue
             },
+            _ = async { tokio::time::sleep_until(drop_at.unwrap_or_else(tokio::time::Instant::now)).await }, if drop_at.is_some() => {
+                conn.state.chaos.note_ws_drop();
+                return;
+            }
+            Ok(()) = drops.recv() => {
+                conn.state.chaos.note_ws_drop();
+                return;
+            }
             _ = tokio::time::sleep_until(tokio::time::Instant::from_std(before)) => {
                 let _ = sink
                     .send(Message::Close(Some(CloseFrame { code: 1000, reason: "Inactive".into() })))

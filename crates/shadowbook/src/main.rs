@@ -169,6 +169,10 @@ Config file (TOML), every key optional:
   ip_rate_limit = true             # mainnet's 1200 weight/min per IP, 429 + null past it
   address_rate_limit = true        # mainnet's 10000 + 1 per USDC traded actions per address
   admin_token = \"...\"            # admin API from any address with Authorization: Bearer
+  [chaos]                          # fault injection, all off by default
+  http_error_rate = 0.02           # share of requests answered 429 / 502, unprocessed
+  lost_reply_rate = 0.01           # share of /exchange requests processed, answered 502
+  ws_drop_secs = 300               # drop each websocket after 0.5x-1.5x of this
   [replay]
   recording = \"fixtures/ws/BTC.all.jsonl\"
   pace = \"recorded\"               # recorded | fast
@@ -180,6 +184,8 @@ Admin API (loopback callers only, unless admin_token is set; then the token is r
   GET  /shadowbook/events (NDJSON stream)      POST /shadowbook/agents {master, agent, name?}
   DELETE /shadowbook/agents/<addr>             POST /shadowbook/mark {coin, markPx}
   GET  /shadowbook/recordings                  POST /shadowbook/annotate {user, kind, text, ...}
+  GET  /shadowbook/chaos                       POST /shadowbook/chaos {httpErrorRate?, lostReplyRate?, wsDropSecs?}
+                                               POST /shadowbook/chaos/drop-websockets
                                                (annotate is open to any caller)";
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -327,6 +333,21 @@ struct ServeArgs {
     #[arg(long, action = ArgAction::SetTrue)]
     no_address_rate_limit: bool,
 
+    /// Fault injection: answer this share (0-1) of /info and /exchange requests with 429 or 502,
+    /// unprocessed. Tests a bot's retry logic.
+    #[arg(long, value_name = "RATE")]
+    chaos_http_error_rate: Option<f64>,
+
+    /// Fault injection: process this share (0-1) of /exchange requests but answer them with 502,
+    /// so the bot cannot tell whether its order went through.
+    #[arg(long, value_name = "RATE")]
+    chaos_lost_reply_rate: Option<f64>,
+
+    /// Fault injection: drop each websocket connection, without a close frame, after a random
+    /// 0.5x-1.5x of this many seconds. Tests reconnect and resubscribe logic.
+    #[arg(long, value_name = "SECS")]
+    chaos_ws_drop_secs: Option<f64>,
+
     /// More logging: -v info, -vv debug, -vvv trace. The default prints warnings only.
     #[arg(short, long, action = ArgAction::Count)]
     verbose: u8,
@@ -420,6 +441,20 @@ fn build_config(args: &ServeArgs) -> anyhow::Result<ServerConfig> {
     if args.no_address_rate_limit {
         cfg.address_rate_limit = false;
     }
+    if let Some(v) = args.chaos_http_error_rate {
+        cfg.chaos.http_error_rate = v;
+    }
+    if let Some(v) = args.chaos_lost_reply_rate {
+        cfg.chaos.lost_reply_rate = v;
+    }
+    if let Some(v) = args.chaos_ws_drop_secs {
+        cfg.chaos.ws_drop_secs = Some(v);
+    }
+    cfg.chaos = cfg
+        .chaos
+        .clone()
+        .validated()
+        .map_err(|e| anyhow::anyhow!("fault injection: {e}"))?;
     if let Some(v) = args.default_source {
         cfg.default_source = match v {
             SourceArg::Mainnet => DefaultSource::Mainnet,

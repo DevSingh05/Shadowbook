@@ -16,6 +16,7 @@
 #![warn(missing_docs)]
 
 pub mod admin;
+pub mod chaos;
 pub mod config;
 pub mod exchange;
 pub mod format;
@@ -230,6 +231,7 @@ impl Server {
             registry: Mutex::new(registry),
             started: Instant::now(),
             limiter: ratelimit::IpLimiter::default(),
+            chaos: chaos::Chaos::new(cfg.chaos.clone()),
             signup: tokio::sync::Mutex::new(()),
             cfg: cfg.clone(),
         });

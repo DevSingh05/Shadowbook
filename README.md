@@ -145,6 +145,22 @@ starting_balance = "50000"
 
 The admin API under `/shadowbook/` (health, accounts, funding, agents, mark override, event stream, recordings) answers loopback callers only unless a token is set. Every key and flag with its default: [docs/configuration.md](docs/configuration.md), or `shadowbook serve --help`.
 
+## Break it on purpose
+
+Mainnet drops websockets and answers `429` or `502` now and then. Testnet cannot do that on demand; Shadowbook can, so a bot's retry and reconnect code gets exercised before it matters:
+
+```sh
+shadowbook serve --chaos-ws-drop-secs 120 --chaos-http-error-rate 0.02 --chaos-lost-reply-rate 0.01
+curl -X POST localhost:3001/shadowbook/chaos/drop-websockets      # drop every websocket now
+curl -X POST localhost:3001/shadowbook/chaos -d '{"httpErrorRate":0.1}' -H 'content-type: application/json'
+```
+
+- `--chaos-http-error-rate`: that share of `/info` and `/exchange` requests gets `429` (body `null`, as mainnet) or `502`, unprocessed.
+- `--chaos-lost-reply-rate`: that share of `/exchange` requests is carried out but answered `502`, the case where a bot cannot tell if its order went in. Bots that simply resend place duplicates.
+- `--chaos-ws-drop-secs`: each websocket is cut without a close frame after a random 0.5x to 1.5x of this many seconds.
+
+For example, the official Python SDK (0.24) does not reconnect: after one drop its websocket thread exits and subscriptions go quiet with only an `ERROR:websocket: Connection to remote host was lost` log line. Faults never reach the engine, so recordings and replays are unaffected. `GET /shadowbook/chaos` shows the settings and counts.
+
 ## Flight Recorder
 
 Every run is logged: what the market did, what the bot asked for, what filled. The engine is deterministic, so a recording replays to exactly the same state.
