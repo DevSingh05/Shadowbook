@@ -1028,15 +1028,18 @@ impl Conn {
                 ))
             }
             Subscription::ActiveAssetCtx { coin } if state.market.asset(coin)?.is_spot() => {
+                // spotMetaAndAssetCtxs weighs 20: re-read every second it alone would spend the
+                // IP's whole 1200/min budget. The slow fields come from a read at most
+                // SPOT_ASSET_CTXS_INTERVAL old; the mid, the field that moves, from the live book.
                 let request = json!({"type": "spotMetaAndAssetCtxs"});
-                let up = state
-                    .market
-                    .upstream(&request, Duration::from_secs(1))
-                    .await;
+                let up = state.market.upstream(&request, SPOT_ASSET_CTXS_INTERVAL).await;
                 let (_, ctxs): sb_types::info::SpotMetaAndAssetCtxs =
                     serde_json::from_slice(&up.body).ok()?;
                 // Not aligned with the universe: join on the coin (`info.md` 4.9).
-                let ctx = ctxs.into_iter().find(|c| c.coin == *coin)?;
+                let mut ctx = ctxs.into_iter().find(|c| c.coin == *coin)?;
+                if let Some(mid) = state.market.cache().mid(coin) {
+                    ctx.mid_px = Some(Num(mid.normalize()));
+                }
                 Some(frame(&ServerMessage::ActiveSpotAssetCtx(
                     sb_types::ws::WsActiveSpotAssetCtx {
                         coin: coin.clone(),
