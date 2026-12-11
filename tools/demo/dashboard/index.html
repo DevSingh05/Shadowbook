@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shadowbook Pit Wall</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Inter:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #0b0b0d; --panel: #131317; --line: #24242b; --text: #e8e8ec; --dim: #8a8a96;
+    --red: #e10600; --bid: #1fd286; --ask: #ff4d5e; --amber: #ffb020; --blue: #4aa8ff;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.4 Inter, system-ui, sans-serif; }
+  .mono { font-family: "JetBrains Mono", ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+  header { display: flex; align-items: center; gap: 18px; padding: 12px 18px; border-bottom: 2px solid var(--red); flex-wrap: wrap; }
+  .brand { font-weight: 800; letter-spacing: .08em; text-transform: uppercase; font-size: 15px; }
+  .brand span { color: var(--red); }
+  .lights { display: flex; gap: 5px; }
+  .lights i { width: 10px; height: 10px; border-radius: 50%; background: #2a2a30; display: block; }
+  .lights.on i { background: var(--red); box-shadow: 0 0 8px var(--red); }
+  .lights.ok i { background: var(--bid); box-shadow: 0 0 8px var(--bid); }
+  .stat { display: flex; flex-direction: column; }
+  .stat b { font-size: 10px; color: var(--dim); text-transform: uppercase; letter-spacing: .1em; font-weight: 600; }
+  .stat span { font-size: 15px; }
+  .grow { flex: 1; }
+  select { background: var(--panel); color: var(--text); border: 1px solid var(--line); padding: 6px 8px; font: 12px "JetBrains Mono", monospace; max-width: 260px; }
+  main { display: grid; gap: 12px; padding: 12px; grid-template-columns: 300px 1fr 340px; grid-template-rows: auto auto auto; }
+  .panel { background: var(--panel); border: 1px solid var(--line); position: relative; min-width: 0; }
+  .panel::before { content: ""; position: absolute; top: -1px; left: -1px; width: 14px; height: 14px; border-top: 2px solid var(--red); border-left: 2px solid var(--red); }
+  .panel h2 { margin: 0; padding: 9px 12px; font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--dim); border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; }
+  .panel h2 em { font-style: normal; color: var(--text); }
+  #book { grid-row: 1 / span 3; }
+  #chart { grid-column: 2; }
+  #equity { grid-column: 2; }
+  #account { grid-column: 3; }
+  #orders { grid-column: 3; }
+  #fills { grid-column: 2 / span 2; }
+  canvas { display: block; width: 100%; }
+  table { width: 100%; border-collapse: collapse; }
+  td, th { padding: 4px 10px; text-align: right; white-space: nowrap; }
+  th { color: var(--dim); font-weight: 600; font-size: 10px; text-transform: uppercase; letter-spacing: .08em; }
+  td:first-child, th:first-child { text-align: left; }
+  .ladder td { padding: 2px 10px; position: relative; }
+  .ladder .bar { position: absolute; top: 1px; bottom: 1px; right: 0; opacity: .18; }
+  .ladder tr.mine td { outline: 1px solid var(--amber); outline-offset: -1px; }
+  .spread td { color: var(--dim); text-align: center !important; padding: 6px; font-size: 11px; }
+  .bid { color: var(--bid); } .ask { color: var(--ask); } .dim { color: var(--dim); } .amber { color: var(--amber); }
+  .kv { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; padding: 12px; }
+  .kv b { color: var(--dim); font-weight: 400; }
+  .big { font-size: 26px; font-weight: 600; padding: 12px 12px 0; }
+  .scroll { max-height: 260px; overflow: auto; }
+  .tag { font-size: 10px; padding: 1px 5px; border: 1px solid var(--line); color: var(--dim); }
+  .tag.taker { color: var(--blue); border-color: var(--blue); }
+  .tag.maker { color: var(--amber); border-color: var(--amber); }
+  .empty { padding: 14px 12px; color: var(--dim); }
+  .legend { display: flex; gap: 14px; padding: 6px 12px; color: var(--dim); font-size: 11px; }
+  .legend i { display: inline-block; width: 10px; height: 2px; vertical-align: middle; margin-right: 5px; }
+  @media (max-width: 1100px) {
+    main { grid-template-columns: 1fr; }
+    #book, #chart, #equity, #account, #orders, #fills { grid-column: 1; grid-row: auto; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="lights" id="lights"><i></i><i></i><i></i><i></i><i></i></div>
+  <div class="brand">Shadow<span>book</span> · Pit Wall</div>
+  <div class="stat"><b>Coin</b><select id="coin"><option>BTC</option><option>ETH</option><option>SOL</option></select></div>
+  <div class="stat"><b id="midlabel">BTC mid</b><span class="mono" id="mid">–</span></div>
+  <div class="stat"><b>Feed</b><span class="mono" id="feed">–</span></div>
+  <div class="stat"><b>Events</b><span class="mono" id="events">–</span></div>
+  <div class="stat"><b>Gaps</b><span class="mono" id="gaps">–</span></div>
+  <div class="stat"><b>Engine time</b><span class="mono" id="etime">–</span></div>
+  <div class="grow"></div>
+  <div class="stat"><b>Account</b><select id="acct"></select></div>
+</header>
+<main>
+  <section class="panel" id="book">
+    <h2>Order book <em class="mono" id="booklabel">BTC · live mainnet</em></h2>
+    <table class="ladder mono"><tbody id="ladder"></tbody></table>
+  </section>
+  <section class="panel" id="chart">
+    <h2>Price <em class="mono" id="chartinfo"></em></h2>
+    <canvas id="pc" data-h="260"></canvas>
+    <div class="legend"><span><i style="background:var(--text)"></i>mid</span><span><i style="background:var(--amber)"></i>resting order</span><span><i style="background:var(--ask)"></i>stop / take profit</span><span>▲▼ fills</span></div>
+  </section>
+  <section class="panel" id="account">
+    <h2>Account <em class="mono">paper USDC</em></h2>
+    <div class="big mono" id="eq">–</div>
+    <div class="kv mono" id="kv"></div>
+  </section>
+  <section class="panel" id="equity">
+    <h2>Equity <em class="mono" id="pnl"></em></h2>
+    <canvas id="ec" data-h="150"></canvas>
+  </section>
+  <section class="panel" id="orders">
+    <h2>Open orders <em class="mono" id="ocount"></em></h2>
+    <div class="scroll"><table class="mono"><thead><tr><th>Coin</th><th>Type</th><th>Side</th><th>Price</th><th>Size</th></tr></thead><tbody id="olist"></tbody></table></div>
+  </section>
+  <section class="panel" id="fills">
+    <h2>Fills <em class="mono" id="fcount"></em></h2>
+    <div class="scroll"><table class="mono"><thead><tr><th>Time</th><th>Coin</th><th>Direction</th><th>Price</th><th>Size</th><th>Liquidity</th><th>Fee</th><th>Closed PnL</th></tr></thead><tbody id="flist"></tbody></table></div>
+  </section>
+</main>
+<script>
+const API = new URLSearchParams(location.search).get("api") || "http://127.0.0.1:3001";
+const $ = id => document.getElementById(id);
+const fmt = (v, d = 2) => v == null || isNaN(v) ? "–" : Number(v).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+const info = body => fetch(API + "/info", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then(r => r.json());
+const admin = path => fetch(API + "/shadowbook/" + path).then(r => r.json());
+
+let user = new URLSearchParams(location.search).get("user");
+const COINS = ["BTC", "ETH", "SOL"];
+let coin = new URLSearchParams(location.search).get("coin") || "BTC";
+let pd = 0;           // price decimals of the selected coin, read from its book
+const px = (v, extra = 0) => fmt(v, pd + extra);
+const midsBy = {};    // coin -> [[t, mid]], kept for every coin so switching shows history
+let mids = [];        // the selected coin's series
+const equity = {};    // user -> [[t, eq]]
+let lastFills = [], lastOrders = [], lastSt = null, lastBook = null, n = 0;
+
+$("acct").onchange = e => { user = e.target.value; };
+$("coin").value = coin;
+$("coin").onchange = e => { coin = e.target.value; lastSt = null; tick(); };
+
+async function pickDefault(accounts) {
+  if (user) return;
+  try { const b = await fetch("bot.json?" + Date.now()).then(r => r.json()); if (accounts.some(a => a.address === b.address)) { user = b.address; return; } } catch (_) {}
+  if (accounts.length) user = accounts[accounts.length - 1].address;
+}
+
+function drawLadder(book, mine) {
+  const [bids, asks] = book.levels;
+  const n = 12, a = asks.slice(0, n).reverse(), b = bids.slice(0, n);
+  const max = Math.max(...a.concat(b).map(l => +l.sz), 1e-9);
+  const row = (l, cls) => {
+    const w = (+l.sz / max * 100).toFixed(1);
+    const m = mine.has(+l.px) ? " class='mine'" : "";
+    return `<tr${m}><td class="${cls}">${px(l.px)}</td><td>${(+l.sz).toFixed(5)}<span class="bar" style="width:${w}%;background:var(--${cls})"></span></td></tr>`;
+  };
+  const spread = asks[0] && bids[0] ? (+asks[0].px - +bids[0].px) : null;
+  $("ladder").innerHTML = a.map(l => row(l, "ask")).join("") +
+    `<tr class="spread"><td colspan="2">spread ${px(spread)} · mid ${px((+asks[0].px + +bids[0].px) / 2, 1)}</td></tr>` +
+    b.map(l => row(l, "bid")).join("");
+}
+
+function setupCanvas(c) {
+  const dpr = devicePixelRatio || 1, w = c.clientWidth, h = +c.dataset.h;
+  c.width = w * dpr; c.height = h * dpr; c.style.height = h + "px";
+  const g = c.getContext("2d"); g.scale(dpr, dpr); return [g, w, h];
+}
+
+function drawPrice() {
+  const c = $("pc"), [g, w, h] = setupCanvas(c);
+  if (mids.length < 2) return;
+  const t0 = mids[0][0], t1 = mids[mids.length - 1][0];
+  const fills = lastFills.filter(f => f.coin === coin && f.time >= t0);
+  const lines = lastOrders.filter(o => o.coin === coin).map(o => ({ px: +(o.isTrigger ? o.triggerPx : o.limitPx), trig: o.isTrigger }));
+  let lo = Math.min(...mids.map(m => m[1]), ...fills.map(f => +f.px)), hi = Math.max(...mids.map(m => m[1]), ...fills.map(f => +f.px));
+  lines.forEach(l => { if (Math.abs(l.px - mids[mids.length - 1][1]) < (hi - lo) * 1.5 + mids[mids.length - 1][1] * 0.001) { lo = Math.min(lo, l.px); hi = Math.max(hi, l.px); } });
+  const pad = (hi - lo) * 0.08 || 5 * 10 ** -pd; lo -= pad; hi += pad;
+  const X = t => 50 + (t - t0) / Math.max(t1 - t0, 1) * (w - 60), Y = p => 10 + (hi - p) / (hi - lo) * (h - 30);
+  g.strokeStyle = "#24242b"; g.fillStyle = "#8a8a96"; g.font = "10px JetBrains Mono"; g.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) { const p = lo + (hi - lo) * i / 4, y = Y(p); g.beginPath(); g.moveTo(50, y); g.lineTo(w - 10, y); g.stroke(); g.fillText(px(p), 2, y + 3); }
+  lines.forEach(l => { const y = Y(l.px); if (y < 0 || y > h) return; g.setLineDash(l.trig ? [4, 4] : [2, 2]); g.strokeStyle = l.trig ? "#ff4d5e" : "#ffb020"; g.beginPath(); g.moveTo(50, y); g.lineTo(w - 10, y); g.stroke(); });
+  g.setLineDash([]); g.strokeStyle = "#e8e8ec"; g.lineWidth = 1.5; g.beginPath();
+  mids.forEach(([t, p], i) => i ? g.lineTo(X(t), Y(p)) : g.moveTo(X(t), Y(p))); g.stroke();
+  fills.forEach(f => { const x = X(f.time), y = Y(+f.px), up = f.side === "B"; g.fillStyle = up ? "#1fd286" : "#ff4d5e"; g.beginPath(); g.moveTo(x, y + (up ? -1 : 1)); g.lineTo(x - 5, y + (up ? 8 : -8)); g.lineTo(x + 5, y + (up ? 8 : -8)); g.fill(); });
+  $("chartinfo").textContent = `last ${Math.round((t1 - t0) / 1000)} s`;
+}
+
+function drawEquity() {
+  const c = $("ec"), [g, w, h] = setupCanvas(c), s = equity[user] || [];
+  if (s.length < 2) return;
+  const vals = s.map(e => e[1]), lo = Math.min(...vals), hi = Math.max(...vals), span = (hi - lo) || 0.01;
+  const X = i => 50 + i / (s.length - 1) * (w - 60), Y = v => 10 + (hi - v) / span * (h - 25);
+  g.fillStyle = "#8a8a96"; g.font = "10px JetBrains Mono"; g.fillText(fmt(hi, 2), 2, 14); g.fillText(fmt(lo, 2), 2, h - 12);
+  const grad = g.createLinearGradient(0, 0, 0, h); grad.addColorStop(0, "rgba(225,6,0,.35)"); grad.addColorStop(1, "rgba(225,6,0,0)");
+  g.beginPath(); s.forEach((e, i) => i ? g.lineTo(X(i), Y(e[1])) : g.moveTo(X(i), Y(e[1]))); g.lineTo(X(s.length - 1), h); g.lineTo(X(0), h); g.closePath(); g.fillStyle = grad; g.fill();
+  g.beginPath(); s.forEach((e, i) => i ? g.lineTo(X(i), Y(e[1])) : g.moveTo(X(i), Y(e[1]))); g.strokeStyle = "#e10600"; g.lineWidth = 1.5; g.stroke();
+  const pnl = vals[vals.length - 1] - 10000; $("pnl").innerHTML = `<span class="${pnl >= 0 ? "bid" : "ask"}">${pnl >= 0 ? "+" : ""}${fmt(pnl, 4)} USDC</span>`;
+}
+
+async function tick() {
+  try {
+    const [health, accounts, ...books] = await Promise.all([admin("health"), admin("accounts"), ...COINS.map(c => info({ type: "l2Book", coin: c }).catch(() => null))]);
+    COINS.forEach((c, i) => {
+      const lv = books[i] && books[i].levels;
+      if (!lv || !lv[0].length || !lv[1].length) return;
+      const m = midsBy[c] ||= []; m.push([Date.now(), (+lv[0][0].px + +lv[1][0].px) / 2]); if (m.length > 600) m.shift();
+    });
+    const book = books[COINS.indexOf(coin)];
+    if (!book || !book.levels) throw new Error("no " + coin + " book");
+    mids = midsBy[coin] || [];
+    pd = Math.max(0, ...book.levels[0].concat(book.levels[1]).slice(0, 40).map(l => (String(l.px).split(".")[1] || "").replace(/0+$/, "").length));
+    $("midlabel").textContent = coin + " mid"; $("booklabel").textContent = coin + " · " + ((health.feed || {}).mode === "replay" ? "recorded" : "live mainnet");
+    const f = health.feed || {};
+    $("lights").className = "lights " + (f.connected || f.mode === "replay" ? "ok" : "on");
+    $("feed").textContent = f.mode === "replay" ? "replay" : (f.connected ? "connected" : "reconnecting");
+    $("events").textContent = fmt(f.events, 0); $("gaps").textContent = f.gaps ?? "–";
+    $("etime").textContent = health.engine ? new Date(health.engine.timeMs).toISOString().slice(11, 19) + " UTC" : "–";
+    await pickDefault(accounts);
+    const opts = accounts.map(a => `<option value="${a.address}"${a.address === user ? " selected" : ""}>${a.address.slice(0, 8)}…${a.address.slice(-4)} · ${fmt(a.accountValue, 2)}</option>`).join("");
+    if ($("acct").innerHTML !== opts) $("acct").innerHTML = opts;
+
+    const [b0, a0] = [book.levels[0][0], book.levels[1][0]];
+    const mid = (+b0.px + +a0.px) / 2;
+    $("mid").textContent = px(mid, 1);
+
+    if (user && (n++ % 2 === 0 || !lastSt)) {
+      let [st, orders, fills] = await Promise.all([info({ type: "clearinghouseState", user }), info({ type: "frontendOpenOrders", user }), info({ type: "userFills", user })]);
+      if (!Array.isArray(orders)) orders = []; if (!Array.isArray(fills)) fills = []; lastOrders = orders; lastFills = fills; lastSt = st;
+      const eq = +st.marginSummary.accountValue; (equity[user] ||= []).push([Date.now(), eq]); if (equity[user].length > 900) equity[user].shift();
+      $("eq").textContent = fmt(eq, 4);
+      const p = (st.assetPositions.find(x => x.position.coin === coin) || {}).position;
+      $("kv").innerHTML = [
+        [coin + " position", p ? `<span class="${+p.szi > 0 ? "bid" : "ask"}">${p.szi} ${coin}</span>` : "flat"],
+        ["Entry", p ? px(p.entryPx, 1) : "–"],
+        ["Unrealized PnL", p ? `<span class="${+p.unrealizedPnl >= 0 ? "bid" : "ask"}">${fmt(p.unrealizedPnl, 4)}</span>` : "–"],
+        ["Leverage", p ? `${p.leverage.value}x ${p.leverage.type}` : "–"],
+        ["Liquidation", p && p.liquidationPx ? px(p.liquidationPx) : "–"],
+        ["Margin used", fmt(st.marginSummary.totalMarginUsed, 2)],
+        ["Withdrawable", fmt(st.withdrawable, 2)],
+      ].map(([k, v]) => `<b>${k}</b><span>${v}</span>`).join("");
+      $("ocount").textContent = orders.length;
+      $("olist").innerHTML = orders.length ? orders.map(o => `<tr><td>${o.coin}</td><td>${o.orderType}</td><td class="${o.side === "B" ? "bid" : "ask"}">${o.side === "B" ? "buy" : "sell"}</td><td>${+(o.isTrigger ? o.triggerPx : o.limitPx)}</td><td>${o.sz}</td></tr>`).join("") : `<tr><td colspan="5" class="empty">no open orders</td></tr>`;
+      $("fcount").textContent = fills.length;
+      $("flist").innerHTML = fills.length ? fills.slice(0, 60).map(x => `<tr><td class="dim">${new Date(x.time).toLocaleTimeString()}</td><td>${x.coin}</td><td class="${x.side === "B" ? "bid" : "ask"}">${x.dir}</td><td>${+x.px}</td><td>${x.sz}</td><td><span class="tag ${x.crossed ? "taker" : "maker"}">${x.crossed ? "taker · book walk" : "maker · queue"}</span></td><td>${(+x.fee).toFixed(4)}</td><td class="${+x.closedPnl > 0 ? "bid" : +x.closedPnl < 0 ? "ask" : "dim"}">${(+x.closedPnl).toFixed(4)}</td></tr>`).join("") : `<tr><td colspan="8" class="empty">no fills yet</td></tr>`;
+      const mine = new Set(orders.filter(o => !o.isTrigger && o.coin === coin).map(o => +o.limitPx));
+      drawLadder(book, mine);
+    } else drawLadder(book, new Set(lastOrders.filter(o => !o.isTrigger && o.coin === coin).map(o => +o.limitPx)));
+    drawPrice(); drawEquity();
+  } catch (e) {
+    console.error("tick", e);
+    if (e instanceof TypeError && String(e).includes("fetch")) { $("lights").className = "lights on"; $("feed").textContent = "server down"; }
+  }
+}
+tick(); setInterval(tick, 1000);
+addEventListener("resize", () => { drawPrice(); drawEquity(); });
+</script>
+</body>
+</html>
