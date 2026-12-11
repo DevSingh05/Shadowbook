@@ -203,6 +203,7 @@ Served under `/shadowbook/` on the same listener. Loopback callers only, unless 
 | `POST /shadowbook/accounts` | `{address, balance?}` |
 | `POST /shadowbook/accounts/<addr>/fund` | `{amount}` |
 | `POST /shadowbook/accounts/<addr>/reset` | `{balance?}` |
+| `GET /shadowbook/accounts/<addr>/queue` | The open orders, each with the estimate of its place in the queue (`null` for trigger orders) |
 | `POST /shadowbook/agents` | `{master, agent, name?}` |
 | `DELETE /shadowbook/agents/<addr>` | |
 | `POST /shadowbook/mark` | `{coin, markPx}` |

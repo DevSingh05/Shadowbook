@@ -45,6 +45,7 @@ pub fn router(state: Shared) -> Router<Shared> {
         .route("/health", get(health))
         .route("/config", get(config))
         .route("/accounts", get(accounts).post(create_account))
+        .route("/accounts/{address}/queue", get(queue))
         .route("/accounts/{address}/fund", post(fund))
         .route("/accounts/{address}/fees", post(fee_discounts))
         .route("/oi-cap", post(oi_cap))
@@ -231,6 +232,38 @@ async fn accounts(State(state): State<Shared>) -> Response {
         }
     }
     Json(rows).into_response()
+}
+
+/// `GET /shadowbook/accounts/<addr>/queue`: the account's open orders, each with the engine's
+/// estimate of its place in the queue (`null` for triggers and prices never seen in the book).
+async fn queue(State(state): State<Shared>, Path(addr): Path<String>) -> Response {
+    let addr = match address(&addr) {
+        Ok(a) => a,
+        Err(r) => return *r,
+    };
+    let rows = state
+        .rt
+        .view(move |e| {
+            e.open_orders(&addr)
+                .iter()
+                .map(|o| {
+                    let v = serde_json::to_value(o).unwrap_or(Value::Null);
+                    json!({
+                        "oid": v["oid"],
+                        "coin": v["coin"],
+                        "side": v["side"],
+                        "limitPx": v["limit_px"],
+                        "sz": v["sz"],
+                        "queue": v["queue"],
+                    })
+                })
+                .collect::<Vec<Value>>()
+        })
+        .await;
+    match rows {
+        Ok(rows) => Json(rows).into_response(),
+        Err(e) => unavailable(e),
+    }
 }
 
 async fn run(state: &Shared, addr: &str, command: Command) -> Result<(), Rejection> {

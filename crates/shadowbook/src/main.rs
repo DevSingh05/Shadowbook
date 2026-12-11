@@ -185,7 +185,7 @@ Admin API (loopback callers only, unless admin_token is set; then the token is r
   DELETE /shadowbook/agents/<addr>             POST /shadowbook/mark {coin, markPx}
   GET  /shadowbook/recordings                  POST /shadowbook/annotate {user, kind, text, ...}
   GET  /shadowbook/chaos                       POST /shadowbook/chaos {httpErrorRate?, lostReplyRate?, wsDropSecs?}
-                                               POST /shadowbook/chaos/drop-websockets
+  GET  /shadowbook/accounts/<addr>/queue       POST /shadowbook/chaos/drop-websockets
                                                (annotate is open to any caller)";
 
 #[derive(Clone, Copy, ValueEnum)]
