@@ -14,6 +14,7 @@
 A paper exchange that answers like Hyperliquid, so your bot can lose imaginary money first.
 
 ![status](https://img.shields.io/badge/status-private%20beta-yellow)
+[![ci](https://github.com/DevSingh05/Shadowbook/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/DevSingh05/Shadowbook/actions/workflows/ci.yml)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 ![rust](https://img.shields.io/badge/built%20with-Rust-b7410e)
 

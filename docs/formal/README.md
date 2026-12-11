@@ -56,6 +56,8 @@ cd docs/formal
 java -cp tla2tools.jar tlc2.TLC -config FeedBookSync.cfg FeedBookSync.tla
 ```
 
+CI runs this on every push (the `formal` job in `.github/workflows/ci.yml`), with the checker pinned by checksum.
+
 ### What is next
 
 Replace the four fields in `CoinState` with one enum of the three states, so the combinations
