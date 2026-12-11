@@ -60,7 +60,15 @@ print(exchange.market_open("BTC", True, 0.001))                 # fills against 
 {'status': 'ok', 'response': {'type': 'order', 'data': {'statuses': [{'filled': {'totalSz': '0.001', 'avgPx': '59240.0', 'oid': 1}}]}}}
 ```
 
-Then watch the session:
+Then watch it live in the terminal dashboard (Node 24+):
+
+```sh
+cd tools/json-render-tui && npm ci --ignore-scripts && npm start
+```
+
+It shows the mirrored book, your orders with their estimated place in the queue, and every fill with where its liquidity came from. See [Dashboard](#dashboard). Or run the whole thing, bot included, with one command: `tools/demo/demo.sh start`.
+
+To scrub back through a session afterwards:
 
 ```sh
 shadowbook scope               # the newest session; or: shadowbook scope --live
@@ -187,6 +195,29 @@ requests.post(f"{base_url}/shadowbook/annotate", json={
 ```
 
 `kind` is `observation`, `prompt`, `response`, `decision` or `note`; `time` defaults to engine time. Over the websocket, send a `post` request of type `annotate` with the same payload. `tools/annotate_order.py` places an order with the Python SDK and annotates it.
+
+## Dashboard
+
+`tools/json-render-tui` is a terminal dashboard for a running server, built with [`@json-render/tui`](https://github.com/vercel-labs/json-render). It reads the same API a bot does, once a second, and redraws.
+
+```sh
+cd tools/json-render-tui && npm ci --ignore-scripts && npm start      # SB_URL=http://host:port for another server
+```
+
+| Tab | Shows |
+|---|---|
+| Overview | Mid price, equity, PnL and fills as large numbers; a liquidity heat strip; the price with your fills and orders on it; the book ladder; open orders with a queue bar |
+| Order book | 20 levels a side, a depth chart, imbalance, spread history |
+| Fills | Queue fills against book-walk fills, the trade tape, every fill |
+| Accounts | Every paper account; pick one and the dashboard follows it |
+| Health & chaos | Feed status, gaps, the recording, and the [fault injection](#break-it-on-purpose) buttons |
+| Customize | Which metrics the Overview shows |
+
+`←` `→` switch tabs; `Tab` then `←` `→` switches coin (BTC, ETH, SOL by default).
+
+Each resting order shows `ahead~ 2.555 of 16.4 BTC`: of the size at its price, how much the engine estimates is in front of it. That is the queue model on screen, and it is an estimate (see [Accuracy](#accuracy)). The numbers come from `GET /shadowbook/accounts/<addr>/queue`.
+
+`tools/demo/demo.sh` wraps the rest: `start` (server, a demo bot on three coins, this dashboard and a web one), `replay`, `backtest` (the bot against the bundled recording at 20x) and `recorded` (that recording at a speed you can watch). Details in [tools/demo](tools/demo/) and [tools/json-render-tui](tools/json-render-tui/).
 
 ## Scope
 
