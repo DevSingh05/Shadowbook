@@ -98,12 +98,12 @@ case "${1:-}" in
     "$BIN" serve --replay "$FIXTURE" --replay-pace recorded --replay-speed "$SPEED" \
       --no-rate-limit --listen 127.0.0.1:3003 --record "$OUT/rec" >"$OUT/server.log" 2>&1 &
     SRV=$!
-    trap 'kill -INT "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null' EXIT
+    trap 'kill -TERM "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null' EXIT
     wait_for "$BT" && kill -0 "$SRV" || exit 1
     T0=$(date +%s)
     (cd "$D" && "$PY" demo_bot.py --base-url "$BT" --coins BTC --sleep 0 --until-feed-ends --quiet --minutes 10) || exit 1
     T1=$(date +%s)
-    kill -INT "$SRV" && wait "$SRV" || exit 1
+    kill -TERM "$SRV" && wait "$SRV" || exit 1
     trap - EXIT
     echo "  190 s of market in $((T1 - T0)) s"; echo
     "$BIN" report latest --dir "$OUT/rec"

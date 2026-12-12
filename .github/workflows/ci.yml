@@ -87,6 +87,7 @@ jobs:
         run: node test/frames.mjs
 
       - name: Demo backtest trades and replays deterministically
+        timeout-minutes: 4
         run: |
           bash -n tools/demo/demo.sh
           tools/demo/demo.sh backtest | tee "$RUNNER_TEMP/backtest.txt"
