@@ -2556,6 +2556,7 @@ dependencies = [
 name = "sb-feed"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "futures-util",
  "reqwest",
  "rust_decimal",
@@ -2854,6 +2855,7 @@ dependencies = [
  "anyhow",
  "clap",
  "rust_decimal",
+ "sb-feed",
  "sb-recorder",
  "sb-server",
  "sb-tui",

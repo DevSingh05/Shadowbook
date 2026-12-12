@@ -7,6 +7,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+sb-feed = { version = "0.1.0", path = "../sb-feed" }
 anyhow = "1.0.104"
 clap = { version = "4.6.9", features = ["derive", "env"] }
 rust_decimal = "1.43.0"

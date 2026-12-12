@@ -1,5 +1,7 @@
 //! The `shadowbook` command line.
 
+mod record;
+
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
@@ -22,6 +24,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Record one public market into a new directory of hourly gzip files.
+    Record(record::RecordArgs),
+
     /// Run the server.
     ///
     /// Serves POST /info, POST /exchange and GET /ws like api.hyperliquid.xyz, plus an admin
@@ -306,6 +311,12 @@ struct ServeArgs {
     /// Run against a recording (fixtures/ws/*.all.jsonl format) instead of mainnet.
     #[arg(long, value_name = "RECORDING")]
     replay: Option<PathBuf>,
+    /// First exchange timestamp (epoch ms) to include from an hourly archive.
+    #[arg(long, requires = "replay")]
+    replay_from_ms: Option<u64>,
+    /// End exchange timestamp (epoch ms, exclusive) of an archive replay.
+    #[arg(long, requires = "replay")]
+    replay_to_ms: Option<u64>,
 
     /// How a replay is paced [default: recorded].
     #[arg(long, value_enum, value_name = "PACE", requires = "replay")]
@@ -478,6 +489,8 @@ fn build_config(args: &ServeArgs) -> anyhow::Result<ServerConfig> {
             info_fixtures: base.and_then(|r| r.info_fixtures),
         });
     }
+    cfg.replay_from_ms = args.replay_from_ms.or(cfg.replay_from_ms);
+    cfg.replay_to_ms = args.replay_to_ms.or(cfg.replay_to_ms);
     if let Some(replay) = &mut cfg.replay {
         if let Some(p) = args.replay_pace {
             replay.pace = match p {
@@ -631,6 +644,7 @@ fn explain_start_error(err: anyhow::Error, cfg: &ServerConfig) -> anyhow::Error 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     match Cli::parse().command {
+        Cmd::Record(args) => record::run(args).await,
         Cmd::Serve(args) => serve(*args).await,
         Cmd::Replay(args) => replay(&args),
         Cmd::Scope(args) => scope(&args),

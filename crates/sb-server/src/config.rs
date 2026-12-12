@@ -197,6 +197,10 @@ pub struct ServerConfig {
     pub record_checkpoint_secs: u64,
     /// Replay a recording instead of connecting to mainnet.
     pub replay: Option<ReplayConfig>,
+    /// Inclusive exchange-time start of an hourly replay (epoch ms).
+    pub replay_from_ms: Option<u64>,
+    /// Exclusive exchange-time end of an hourly replay (epoch ms).
+    pub replay_to_ms: Option<u64>,
     /// A coin with no upstream frame for this long is stale: orders in it are refused.
     pub stale_after_ms: u64,
     /// Most coins subscribed upstream at once (each costs five of the 1000 websocket
@@ -253,6 +257,8 @@ impl Default for ServerConfig {
             record_segment_mb: 256,
             record_checkpoint_secs: 60,
             replay: None,
+            replay_from_ms: None,
+            replay_to_ms: None,
             stale_after_ms: 10_000,
             max_coins: 50,
             request_timeout_ms: 15_000,

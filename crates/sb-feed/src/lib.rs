@@ -42,6 +42,7 @@
 //! - A zero-size entry in a diff is read as a removal ([`book::zero_size_removes_level`]).
 //! - Margin table ids below 50 are implicit single tiers ([`meta::FIRST_EXPLICIT_MARGIN_TABLE_ID`]).
 
+pub mod archive;
 pub mod book;
 pub mod cache;
 pub mod config;

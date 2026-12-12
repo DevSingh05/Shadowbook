@@ -175,7 +175,8 @@ pub fn spawn_replay(
 /// A single-reader replay with an explicit release boundary. The decoding core
 /// reads ahead to reorder frames. Never expose that cache to a strategy.
 pub struct SteppedReplay {
-    source: Replay<BufReader<File>>,
+    source: Box<dyn Iterator<Item = Result<MarketEvent, FeedError>> + Send>,
+    decoded: MarketCache,
     next: Option<MarketEvent>,
     visible: MarketCache,
 }
@@ -183,13 +184,42 @@ pub struct SteppedReplay {
 impl SteppedReplay {
     /// Open a recording and prime one event without publishing anything.
     pub fn open(path: &Path) -> Result<Self, FeedError> {
-        let mut source = Replay::open(path, CoreConfig::default())?;
+        Self::window(path, None, None)
+    }
+
+    /// Read a half-open exchange-time window from an hourly archive. Raw
+    /// websocket fixtures retain their original full-recording behaviour.
+    pub fn window(path: &Path, from: Option<u64>, until: Option<u64>) -> Result<Self, FeedError> {
+        if path.is_dir() {
+            let source = crate::archive::ArchiveReader::open(
+                path,
+                from.unwrap_or(0),
+                until.unwrap_or(u64::MAX),
+            )?;
+            let decoded = source.cache.clone();
+            return Self::new(source, decoded);
+        }
+        if from.is_some() || until.is_some() {
+            return Err(FeedError::Decode(
+                "time windows require an hourly archive directory".into(),
+            ));
+        }
+        let source = Replay::open(path, CoreConfig::default())?;
+        let decoded = source.cache().clone();
+        Self::new(source, decoded)
+    }
+
+    fn new(
+        mut source: impl Iterator<Item = Result<MarketEvent, FeedError>> + Send + 'static,
+        decoded: MarketCache,
+    ) -> Result<Self, FeedError> {
         let next = source.next().transpose()?;
         if next.is_none() {
             return Err(FeedError::Decode("no market events in recording".into()));
         }
         Ok(Self {
-            source,
+            source: Box::new(source),
+            decoded,
             next,
             visible: MarketCache::new(),
         })
@@ -242,13 +272,7 @@ impl SteppedReplay {
                     }
                     MarketEvent::Trade { tid, hash, .. } => {
                         // Recover the participant addresses only for this released print.
-                        if let Some(mut row) = self
-                            .source
-                            .cache()
-                            .recent_trades(coin)
-                            .into_iter()
-                            .find(|t| t.tid == *tid && t.hash == *hash)
-                        {
+                        if let Some(mut row) = self.decoded.trade(coin, *tid, hash) {
                             row.time = time;
                             c.trades.push_back(row);
                             if c.trades.len() > CoreConfig::default().recent_trades {
@@ -265,7 +289,14 @@ impl SteppedReplay {
                         ..
                     } => {
                         // MarketEvent has no daily statistics or impact-price series.
-                        c.ctx = Some(PerpAssetCtx {
+                        let recorded = self.decoded.ctx(coin).filter(|ctx| {
+                            ctx.mark_px.get() == *mark_px
+                                && ctx.oracle_px.get() == *oracle_px
+                                && ctx.mid_px.map(Num::get) == *mid_px
+                                && ctx.funding.get() == *funding
+                                && ctx.open_interest.get() == *open_interest
+                        });
+                        c.ctx = recorded.or(Some(PerpAssetCtx {
                             funding: Num(*funding),
                             open_interest: Num(*open_interest),
                             mark_px: Num(*mark_px),
@@ -276,7 +307,7 @@ impl SteppedReplay {
                             day_base_vlm: Num::ZERO,
                             premium: None,
                             impact_pxs: None,
-                        });
+                        }));
                     }
                     MarketEvent::Gap { .. } => {
                         c.book = None;
@@ -294,4 +325,48 @@ impl SteppedReplay {
         self.next = self.source.next().transpose()?;
         Ok(Some(event))
     }
+}
+
+/// Drive an hourly archive at recorded speed or as quickly as possible.
+/// A read error must reach the engine as a gap, never a silently truncated run.
+pub fn spawn_archive(mut source: SteppedReplay, pace: Pace) -> mpsc::Receiver<MarketEvent> {
+    let (tx, rx) = mpsc::channel(1024);
+    tokio::spawn(async move {
+        let start = tokio::time::Instant::now();
+        let first = source.next_time().unwrap_or_default();
+        while let Some(at) = source.next_time() {
+            if let Pace::Recorded { speed } = pace {
+                let offset = at.saturating_sub(first);
+                let speed = if speed.is_finite() && speed > 0.0 {
+                    speed
+                } else {
+                    1.0
+                };
+                tokio::time::sleep_until(
+                    start + Duration::from_secs_f64(offset as f64 / 1000.0 / speed),
+                )
+                .await;
+            }
+            match source.release() {
+                Ok(Some(event)) => {
+                    if tx.send(event).await.is_err() {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    tracing::error!(%e, "archive replay stopped");
+                    let _ = tx
+                        .send(MarketEvent::Gap {
+                            coin: None,
+                            time_ms: at,
+                            reason: e.to_string(),
+                        })
+                        .await;
+                    break;
+                }
+            }
+        }
+    });
+    rx
 }

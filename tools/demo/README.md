@@ -15,7 +15,7 @@ tools/demo/demo.sh start
 | `demo.sh tui` | The terminal dashboard on the live server |
 | `demo.sh scope` | The built-in telemetry TUI, following the live session |
 | `demo.sh replay` | Replays the session `start` is recording, checks it is deterministic, prints the report |
-| `demo.sh backtest [speed]` | The bot against the bundled BTC recording at 20x (or `speed`), then the report |
+| `demo.sh backtest [speed]` | A repeatable BTC backtest. An explicit speed selects wall-clock playback instead |
 | `demo.sh recorded` | A second server on port 3002 playing that recording at half speed, a bot on it, and the terminal dashboard |
 | `demo.sh stop` | Stops everything the demo started |
 
@@ -27,19 +27,53 @@ its attach command, or print separate commands when tmux is unavailable. Set `SB
 ## What the pieces are
 
 - **`demo_bot.py`** quotes a bid and an ask at the touch, now and then takes liquidity in a
-  random direction, and keeps a stop loss and a take profit on its position. Its key is random
-  and thrown away. `--coins`, `--sleep` and `--until-feed-ends` are what `backtest` uses.
+  random direction, and keeps a stop loss and a take profit on its position. Live demos use a fresh key. The strategy-clock demo uses a publicly known test key only on a local replay. Never fund that address. `--coins`, `--sleep` and `--until-feed-ends` are what `backtest` uses.
 - **`dashboard/index.html`** is a single page that polls the server: the book ladder, a price
   chart with fills and orders, the account, a deposit-adjusted PnL curve, open orders and fills, with a coin
   and an account selector. Serve the folder with any static server.
 
 ## Reading the backtest
 
-`backtest` plays 3 minutes 10 seconds of recorded BTC market data fast and lets the bot decide
-as quickly as it can. Fills use the same rules as a live run. Two things to know:
+`demo.sh backtest` uses the strategy clock. The server pauses at the first book,
+and the bot asks for the next one after each decision. A synchronous order,
+modify or cancel advances through its simulated latency before returning.
+Market events during that delay still affect fills. A slow computation between
+orders costs no exchange time.
 
-- **Results differ from run to run.** The bot runs on a real clock, so its timing against the
-  sped-up market shifts, and it places some orders at random. The "deterministic" line means
-  that run's recording replays identically, not that two backtests agree.
-- **Speed is capped by the bot.** At 20x it makes roughly one decision per 1.6 seconds of market
-  time.
+The demo fixes the random seed, test identity and signing nonces. On the bundled
+190-second BTC tape, two local runs each made 122 decisions and 54 fills and
+produced byte-identical session files. CI compares the files from two fresh
+directories. `demo.sh backtest 20` keeps the original wall-clock mode for testing
+how quickly a bot can react to accelerated playback.
+
+### Drive another Python strategy
+
+From the checkout, start a dedicated server.
+
+```sh
+shadowbook serve --replay fixtures/ws/BTC.all.jsonl --replay-pace strategy \
+  --no-persist --no-rate-limit --record ./data/trial-1
+```
+
+Wrap a single-threaded SDK loop in the clock context. The adapter uses the
+SDK's timestamp function for deterministic nonces and restores it on exit.
+Use a dedicated process and a repeatable test-only wallet.
+
+```python
+from tools.demo.strategy_clock import StrategyClock
+from hyperliquid.info import Info
+
+url = "http://127.0.0.1:3001"
+with StrategyClock(url) as clock:
+    info = Info(url, skip_ws=True)
+    while not clock.ended:
+        book = info.l2_snapshot("BTC")
+        print(book["time"], book["levels"][0][0]["px"])
+        # Run one strategy decision here, including any synchronous orders.
+        clock.advance()
+```
+
+Use `clock.advance(to_ms=timestamp)` to request a particular exchange time.
+Pass `admin_token=...` to `StrategyClock` when the admin API requires it.
+For byte comparisons use separate, empty recording directories. Reusing
+one directory adds a session suffix to prevent overwriting the previous run.

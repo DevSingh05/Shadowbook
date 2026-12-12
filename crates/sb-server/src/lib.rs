@@ -197,7 +197,7 @@ impl Server {
 
         let timeout = Duration::from_millis(cfg.request_timeout_ms);
         let (events, market, strategy) = match &cfg.replay {
-            Some(replay) => start_replay(replay, timeout)?,
+            Some(replay) => start_replay(replay, timeout, cfg.replay_from_ms, cfg.replay_to_ms)?,
             None => {
                 let feed_cfg = FeedConfig {
                     http_url: cfg.upstream_http.clone(),
@@ -425,11 +425,16 @@ async fn save_snapshot(state: &Shared, dir: &Path) -> Result<(), ServerError> {
 fn start_replay(
     replay: &ReplayConfig,
     timeout: Duration,
+    from: Option<u64>,
+    until: Option<u64>,
 ) -> Result<(mpsc::Receiver<MarketEvent>, Market, Option<SteppedReplay>), ServerError> {
-    let dir = replay
-        .info_fixtures
-        .clone()
-        .unwrap_or_else(|| market::default_fixtures_dir(&replay.recording));
+    let dir = replay.info_fixtures.clone().unwrap_or_else(|| {
+        if replay.recording.is_dir() {
+            replay.recording.join("info")
+        } else {
+            market::default_fixtures_dir(&replay.recording)
+        }
+    });
     let fixtures =
         Fixtures::load(&dir).map_err(io(format!("reading info fixtures in {}", dir.display())))?;
     let parse = |name: &str| -> Result<Option<serde_json::Value>, ServerError> {
@@ -471,7 +476,7 @@ fn start_replay(
 
     let pace = match replay.pace {
         ReplayPace::Strategy => {
-            let strategy = SteppedReplay::open(&replay.recording)?;
+            let strategy = SteppedReplay::window(&replay.recording, from, until)?;
             let cache = strategy.visible().clone();
             cache.set_meta(metas, assets);
             return Ok((
@@ -485,8 +490,13 @@ fn start_replay(
             speed: replay.speed,
         },
     };
-    let (mut recorded, cache) =
-        sb_feed::spawn_replay(&replay.recording, CoreConfig::default(), pace)?;
+    let (mut recorded, cache) = if replay.recording.is_dir() || from.is_some() || until.is_some() {
+        let source = SteppedReplay::window(&replay.recording, from, until)?;
+        let cache = source.visible().clone();
+        (sb_feed::replay::spawn_archive(source, pace), cache)
+    } else {
+        sb_feed::spawn_replay(&replay.recording, CoreConfig::default(), pace)?
+    };
     cache.set_meta(metas, assets.clone());
     let (tx, rx) = mpsc::channel(1024);
     tokio::spawn(async move {

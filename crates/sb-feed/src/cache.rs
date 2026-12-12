@@ -83,6 +83,17 @@ impl MarketCache {
         self.read().coins.get(coin).and_then(|c| c.ctx.clone())
     }
 
+    pub(crate) fn trade(&self, coin: &str, tid: u64, hash: &str) -> Option<WsTrade> {
+        self.read()
+            .coins
+            .get(coin)?
+            .trades
+            .iter()
+            .rev()
+            .find(|t| t.tid == tid && t.hash == hash)
+            .cloned()
+    }
+
     /// Recent trades of a coin, oldest first.
     pub fn recent_trades(&self, coin: &str) -> Vec<WsTrade> {
         self.read()

@@ -230,3 +230,22 @@ Served under `/shadowbook/` on the same listener. Loopback callers only, unless 
 | `GET /shadowbook/chaos` | Fault injection settings and counts of what was injected |
 | `POST /shadowbook/chaos` | `{httpErrorRate?, lostReplyRate?, wsDropSecs?}`; omitted keys are off, `{}` turns it all off |
 | `POST /shadowbook/chaos/drop-websockets` | Drops every open websocket now; answers `{dropped}` |
+
+### Continuous market archives
+
+Run `shadowbook record --coin BTC --out data/markets --duration-secs 86400`
+for one day, or omit the duration and run under a process supervisor. Send
+SIGTERM or Ctrl-C for a clean close. Each invocation prints its own new run
+directory and stores public bootstrap replies under `info/`. UTC hour filenames
+index independent gzip streams of normalized market events. Feed gaps are
+preserved. A silent interval longer than ten seconds also produces a gap.
+
+Use `shadowbook serve --replay RUN_DIR --replay-pace strategy` on a completed
+run. Add `--replay-from-ms START --replay-to-ms END` for a window in Unix
+milliseconds, including START and excluding END. The first full book in
+that window starts strategy playback. Recorded and fast pacing also work.
+A hard stop can leave the final gzip stream incomplete.
+
+`--retain-hours 24` moves older completed hours of this run into its
+`archive/` subdirectory. This bounds the active index only. Monitor free
+disk space separately because archived data stays on disk.
