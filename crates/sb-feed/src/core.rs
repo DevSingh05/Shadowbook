@@ -163,17 +163,30 @@ impl Ord for Held {
     }
 }
 
+/// Exactly the three reachable states of docs/formal/FeedBookSync.tla.
+/// Only a resync can adopt a tick-aligned full l2Book frame. After a
+/// disconnect the on-subscribe frame has unknown alignment.
+#[derive(Default)]
+enum BookSync {
+    #[default]
+    NoBook,
+    Synced(BookState),
+    Resyncing {
+        since_ms: u64,
+    },
+}
+
+enum BookAction {
+    Snapshot(BookState),
+    Diverged(u64),
+    ResyncTimeout(u64),
+    Disconnected,
+    Stale,
+}
+
 #[derive(Default)]
 struct CoinState {
-    book: Option<BookState>,
-    /// Diffs are ignored until a snapshot arrives. False only while `book` is in sync.
-    in_sync: bool,
-    /// While out of sync after a bad diff, a full `l2Book` stream frame may serve as the
-    /// snapshot (it is tick-aligned like the diffs). Not set after a reconnect, where the
-    /// `l2Book` frame is an on-subscribe snapshot of unknown alignment.
-    adopt_l2book: bool,
-    /// When the pending book resync was requested, local ms.
-    resync_since: Option<u64>,
+    sync: BookSync,
     history: VecDeque<BookState>,
     pending_verify: Vec<L2Book>,
     /// The next `trades` frame is the on-subscribe snapshot.
@@ -209,9 +222,19 @@ impl CoinState {
         true
     }
 
-    fn lose_book(&mut self) {
-        self.book = None;
-        self.in_sync = false;
+    fn transition(&mut self, action: BookAction) {
+        use BookAction::*;
+        self.sync = match action {
+            Snapshot(book) => BookSync::Synced(book),
+            Diverged(since_ms) if matches!(self.sync, BookSync::Synced(_)) => {
+                BookSync::Resyncing { since_ms }
+            }
+            ResyncTimeout(since_ms) if matches!(self.sync, BookSync::Resyncing { .. }) => {
+                BookSync::Resyncing { since_ms }
+            }
+            Disconnected | Stale => BookSync::NoBook,
+            Diverged(_) | ResyncTimeout(_) => return,
+        };
         self.history.clear();
         self.pending_verify.clear();
     }
@@ -307,7 +330,9 @@ impl FeedCore {
 
     /// Whether the coin's book is in sync with upstream.
     pub fn is_in_sync(&self, coin: &str) -> bool {
-        self.coins.get(coin).is_some_and(|c| c.in_sync)
+        self.coins
+            .get(coin)
+            .is_some_and(|c| matches!(c.sync, BookSync::Synced(_)))
     }
 
     /// Starts tracking a coin (call when its subscriptions are sent).
@@ -492,9 +517,7 @@ impl FeedCore {
     pub fn on_disconnected(&mut self, now_ms: u64, reason: &str) -> Vec<MarketEvent> {
         let mut out = self.flush();
         for st in self.coins.values_mut() {
-            st.lose_book();
-            st.adopt_l2book = false;
-            st.resync_since = None;
+            st.transition(BookAction::Disconnected);
             st.trades_snapshot_pending = true;
             st.last_frame_local_ms = now_ms;
         }
@@ -585,16 +608,13 @@ impl FeedCore {
         for (coin, st) in &mut self.coins {
             let silent = now_ms.saturating_sub(st.last_frame_local_ms);
             if silent >= self.cfg.stale_after_ms {
-                st.lose_book();
-                st.adopt_l2book = false;
-                st.resync_since = None;
+                st.transition(BookAction::Stale);
                 st.last_frame_local_ms = now_ms;
                 stale.push((coin.clone(), silent));
-            } else if let Some(since) = st.resync_since
-                && !st.in_sync
+            } else if let BookSync::Resyncing { since_ms: since } = st.sync
                 && now_ms.saturating_sub(since) >= self.cfg.resync_timeout_ms
             {
-                st.resync_since = Some(now_ms);
+                st.transition(BookAction::ResyncTimeout(now_ms));
                 signals.push(Signal::ResyncBook {
                     coin: coin.clone(),
                     reason: "no snapshot after the last resync request".to_string(),
@@ -627,11 +647,7 @@ impl FeedCore {
         let Some(st) = self.coins.get_mut(&book.coin) else {
             return;
         };
-        st.lose_book();
-        st.in_sync = true;
-        st.adopt_l2book = false;
-        st.resync_since = None;
-        st.book = Some(state.clone());
+        st.transition(BookAction::Snapshot(state.clone()));
         self.cache.update(&book.coin, |c| {
             c.book = Some(book.clone());
             c.updated_local_ms = now_ms;
@@ -649,7 +665,7 @@ impl FeedCore {
         let Some(st) = self.coins.get_mut(&diff.c) else {
             return;
         };
-        let Some(book) = st.book.as_mut().filter(|_| st.in_sync) else {
+        let BookSync::Synced(book) = &mut st.sync else {
             self.stats.diffs_while_awaiting += 1;
             return;
         };
@@ -729,8 +745,8 @@ impl FeedCore {
             return;
         };
         let depth = depth_of(&frame);
-        let Some(book) = st.book.as_mut().filter(|_| st.in_sync) else {
-            if st.adopt_l2book && !frame.fast {
+        let BookSync::Synced(book) = &mut st.sync else {
+            if matches!(st.sync, BookSync::Resyncing { .. }) && !frame.fast {
                 self.on_snapshot(now_ms, frame, signals);
             }
             return;
@@ -984,9 +1000,7 @@ impl FeedCore {
 
     fn resync_book(&mut self, now_ms: u64, coin: &str, time: u64, reason: String) -> Signal {
         if let Some(st) = self.coins.get_mut(coin) {
-            st.lose_book();
-            st.adopt_l2book = true;
-            st.resync_since = Some(now_ms);
+            st.transition(BookAction::Diverged(now_ms));
         }
         self.cache.update(coin, |c| c.book = None);
         self.stats.book_resyncs += 1;
@@ -1006,7 +1020,7 @@ impl FeedCore {
         let coins: Vec<(String, u64)> = self
             .coins
             .iter()
-            .filter(|(_, s)| s.in_sync)
+            .filter(|(_, s)| matches!(s.sync, BookSync::Synced(_)))
             .map(|(c, s)| (c.clone(), s.max_seen_time))
             .collect();
         coins

@@ -353,3 +353,68 @@ fn garbage_frames_are_counted_not_fatal() {
     assert!(matches!(signals.as_slice(), [Signal::ResyncBook { coin, .. }] if coin == "X"));
     assert!(!c.is_in_sync("X") && c.cache().book("X").is_none());
 }
+
+#[test]
+fn random_book_actions_agree_with_the_model_and_engine() {
+    let mut c = core();
+    c.add_coin("X", 0);
+    let (mut synced, mut resyncing, mut gap) = (false, false, true);
+    let mut seed = 42u32;
+    let mut now = 0;
+    for step in 0..5000 {
+        now += 1;
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let mut events = vec![];
+        match seed >> 29 {
+            0 | 1 => {
+                c.on_value(now, json!({"channel":"l2","data":{"s":snapshot("X",now)}}));
+                (synced, resyncing) = (true, false);
+            }
+            i @ (2 | 3) => {
+                let remove = if i == 2 { vec![99] } else { vec![] };
+                c.on_value(now, json!({"channel":"l2","data":{"u":{"c":"X","t":now,"l":[[],[]],"r":[remove,[]]}}}));
+                if synced && i == 2 {
+                    (synced, resyncing) = (false, true);
+                }
+            }
+            4 => {
+                c.on_value(now, json!({"channel":"l2Book","data":snapshot("X",now)}));
+                if resyncing {
+                    (synced, resyncing) = (true, false);
+                }
+            }
+            5 => {
+                events = c.on_disconnected(now, "test");
+                (synced, resyncing) = (false, false);
+            }
+            6 => {
+                now += 10000;
+                c.check_stale(now);
+                (synced, resyncing) = (false, false);
+            }
+            _ => {
+                // Keep the stream alive while a snapshot request times out.
+                now += 5000;
+                c.on_value(now, bbo(now));
+                let signals = c.check_stale(now);
+                assert_eq!(
+                    signals
+                        .iter()
+                        .any(|s| matches!(s, Signal::ResyncBook { .. })),
+                    resyncing
+                );
+            }
+        }
+        events.extend(c.flush());
+        for event in events {
+            match event {
+                MarketEvent::Gap { .. } => gap = true,
+                MarketEvent::Book { .. } => gap = false,
+                _ => {}
+            }
+        }
+        assert_eq!(c.is_in_sync("X"), synced, "step {step}");
+        assert_eq!(c.cache().book("X").is_some(), synced, "step {step}");
+        assert_eq!(gap, !synced, "engine at step {step}");
+    }
+}

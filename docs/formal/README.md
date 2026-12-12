@@ -8,17 +8,11 @@ explicit, state the rules it must obey, and have a tool try every sequence of ev
 
 ## FeedBookSync
 
-The market data feed keeps one order book per coin in step with Hyperliquid. In
-`crates/sb-feed/src/core.rs` (`CoinState`) that state is four separate fields:
-
-| Field | Meaning |
-|---|---|
-| `book: Option<BookState>` | The local copy of the book |
-| `in_sync: bool` | Diffs may be applied to it |
-| `adopt_l2book: bool` | A full `l2Book` frame may serve as the next snapshot |
-| `resync_since: Option<u64>` | When a fresh snapshot was requested |
-
-Four fields allow 16 combinations. The code only means three:
+The market data feed keeps one order book per coin in step with Hyperliquid. The Rust `BookSync` enum in `crates/sb-feed/src/core.rs` represents exactly the three
+reachable combinations of the model's four variables. `CoinState::transition` handles
+the five state-changing actions and retries. The randomized test in
+`crates/sb-feed/tests/core.rs` feeds frames, timeouts and disconnects into the real
+core and checks the cache, sync flag and emitted engine events after each step.
 
 | State | book | in sync | adopt | resync pending |
 |---|---|---|---|---|
@@ -57,8 +51,3 @@ java -cp tla2tools.jar tlc2.TLC -config FeedBookSync.cfg FeedBookSync.tla
 ```
 
 CI runs this on every push (the `formal` job in `.github/workflows/ci.yml`), with the checker pinned by checksum.
-
-### What is next
-
-Replace the four fields in `CoinState` with one enum of the three states, so the combinations
-the model rules out cannot be written in the Rust either.
