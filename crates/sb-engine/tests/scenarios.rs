@@ -345,7 +345,7 @@ fn ioc_walks_levels_up_to_the_limit_and_cancels_the_rest() {
         }
     )));
 
-    // The liquidity this taker used is gone until the level is sampled again.
+    // The liquidity this taker used is gone until the level is replenished.
     let msg = h.err(A, limit(BTC, Side::Bid, dec!(59120), dec!(0.1), Tif::Ioc));
     assert_eq!(
         msg,
@@ -356,6 +356,16 @@ fn ioc_walks_levels_up_to_the_limit_and_cancels_the_rest() {
         1100,
         (dec!(59118), dec!(1)),
         (dec!(59119), dec!(0.5)),
+    ));
+    assert_eq!(
+        h.err(A, limit(BTC, Side::Bid, dec!(59120), dec!(0.1), Tif::Ioc)),
+        msg
+    );
+    h.ev(bbo(
+        BTC,
+        1200,
+        (dec!(59118), dec!(1)),
+        (dec!(59119), dec!(0.6)),
     ));
     let (st, _) = h.place(A, limit(BTC, Side::Bid, dec!(59120), dec!(0.1), Tif::Ioc));
     assert!(matches!(st, PlaceStatus::Filled { .. }));

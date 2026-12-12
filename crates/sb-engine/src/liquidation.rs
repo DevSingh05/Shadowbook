@@ -295,14 +295,14 @@ impl Engine {
                     };
                     let cp_order =
                         self.system_order(&cp, &coin, side.opposite(), mark, q, cp_liq, fx);
-                    self.fill(order.oid, mark, q, true, now, &hash, None, fx);
-                    self.fill(cp_order.oid, mark, q, false, now, &hash, None, fx);
+                    self.fill(order.oid, mark, q, true, false, now, &hash, None, fx);
+                    self.fill(cp_order.oid, mark, q, false, false, now, &hash, None, fx);
                     self.sweep_reduce_only(&cp, &coin, fx);
                     left -= q;
                 }
             }
             if left > zero {
-                self.fill(order.oid, mark, left, true, now, &hash, None, fx);
+                self.fill(order.oid, mark, left, true, false, now, &hash, None, fx);
             }
             closed += szi.abs() * mark;
         }

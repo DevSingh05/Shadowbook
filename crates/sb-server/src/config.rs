@@ -170,6 +170,8 @@ pub struct ServerConfig {
     pub address_rate_limit: bool,
     /// Share of unexplained level shrinkage assumed to be ahead of a resting paper order.
     pub cancel_share: Decimal,
+    /// Fraction of each level unavailable to large takers in the optional stress model.
+    pub impact_share: Decimal,
     /// Reject orders whose builder was not approved with `approveBuilderFee` (mainnet behaviour).
     /// Off by default because nofx, ccxt and Hummingbot attach a builder unasked.
     pub strict_builder: bool,
@@ -239,6 +241,7 @@ impl Default for ServerConfig {
             latency_jitter_ms: None,
             address_rate_limit: true,
             cancel_share: Decimal::new(5, 1),
+            impact_share: Decimal::ZERO,
             strict_builder: false,
             default_source: DefaultSource::Testnet,
             data_dir: None,

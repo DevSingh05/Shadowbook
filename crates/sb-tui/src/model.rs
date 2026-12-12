@@ -19,6 +19,8 @@ use sb_recorder::{Annotation, Error, Input, Session, StateAt};
 pub enum Liquidity {
     /// The order crossed the book.
     Taker,
+    /// Large taker under the optional depth stress scenario.
+    Impact,
     /// A resting order reached the front of the estimated queue.
     Queue,
     /// A resting order filled thanks to inferred hidden turnover (issue #39).
@@ -32,6 +34,8 @@ impl Liquidity {
     pub fn of(fill: &Fill) -> Self {
         if fill.liquidation.is_some() {
             Liquidity::Liquidation
+        } else if fill.modelled {
+            Liquidity::Impact
         } else if fill.crossed {
             Liquidity::Taker
         } else if fill
@@ -49,6 +53,7 @@ impl Liquidity {
     pub fn label(self) -> &'static str {
         match self {
             Liquidity::Taker => "TAKER",
+            Liquidity::Impact => "IMPACT~",
             Liquidity::Queue => "QUEUE~",
             Liquidity::Churn => "CHURN~",
             Liquidity::Liquidation => "LIQ",
@@ -57,7 +62,10 @@ impl Liquidity {
 
     /// True when the fill was modelled rather than certain.
     pub fn estimated(self) -> bool {
-        matches!(self, Liquidity::Queue | Liquidity::Churn)
+        matches!(
+            self,
+            Liquidity::Queue | Liquidity::Churn | Liquidity::Impact
+        )
     }
 }
 

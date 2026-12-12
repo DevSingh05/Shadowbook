@@ -1,5 +1,5 @@
 //! The mirrored view of one coin's market: the visible book, the reference prices and how much of
-//! each level paper takers have already used since it was last sampled.
+//! each level paper takers have already used from the displayed book.
 
 use rust_decimal::Decimal;
 use sb_core::{Level, Px, Side, Sz, TimeMs};
@@ -35,7 +35,7 @@ pub struct Market {
     /// [`PRIORITY_WINDOW_MS`] ago, so it holds a handful of snapshots.
     #[serde(default)]
     history: Vec<Snapshot>,
-    /// Size paper takers took from bid levels since those levels were last sampled.
+    /// Size paper takers took from bid levels that has not yet turned over.
     used_bids: Vec<(Px, Sz)>,
     /// Same for asks.
     used_asks: Vec<(Px, Sz)>,
@@ -89,12 +89,31 @@ impl Market {
 
     /// Replace the book with a full snapshot.
     pub fn apply_book(&mut self, time_ms: TimeMs, bids: &[Level], asks: &[Level]) {
+        // Growth adds new size once. A decrease retires consumed size first.
+        for (old, new, used) in [
+            (&self.bids, bids, &mut self.used_bids),
+            (&self.asks, asks, &mut self.used_asks),
+        ] {
+            used.retain_mut(|(px, taken)| {
+                let Some(next) = new.iter().find(|l| l.px == *px) else {
+                    return false;
+                };
+                let Some(prev) = old.iter().find(|l| l.px == *px) else {
+                    return false;
+                };
+                *taken -= (prev.sz - next.sz).max(Decimal::ZERO);
+                *taken > Decimal::ZERO
+            });
+        }
         self.bids = bids.to_vec();
         self.asks = asks.to_vec();
         self.book_time = time_ms;
         self.depth_known = true;
         self.book_levels = (bids.len(), asks.len());
         self.remember(time_ms, bids.to_vec(), asks.to_vec());
+    }
+
+    pub(crate) fn forget_consumption(&mut self) {
         self.used_bids.clear();
         self.used_asks.clear();
     }
@@ -124,6 +143,10 @@ impl Market {
 
     /// Overlay the touch: levels better than the new best are gone, the best level is replaced.
     pub fn apply_bbo(&mut self, bid: Option<&Level>, ask: Option<&Level>) {
+        self.overlay(bid, ask, true);
+    }
+
+    pub(crate) fn overlay(&mut self, bid: Option<&Level>, ask: Option<&Level>, carry: bool) {
         for (side, top) in [(Side::Bid, bid), (Side::Ask, ask)] {
             let (levels, used) = self.side_mut(side);
             match top {
@@ -133,7 +156,16 @@ impl Market {
                 }
                 Some(t) => {
                     levels.retain(|l| !better(side, l.px, t.px));
-                    used.retain(|(px, _)| *px != t.px && !better(side, *px, t.px));
+                    used.retain_mut(|(px, taken)| {
+                        if *px != t.px {
+                            return !better(side, *px, t.px);
+                        }
+                        let Some(old) = levels.first().filter(|l| l.px == *px) else {
+                            return false;
+                        };
+                        *taken -= (old.sz - t.sz).max(Decimal::ZERO);
+                        carry && *taken > Decimal::ZERO
+                    });
                     match levels.first_mut() {
                         Some(l) if l.px == t.px => *l = t.clone(),
                         _ => levels.insert(0, t.clone()),
@@ -146,12 +178,24 @@ impl Market {
     /// A real trade consumed resting size on the side opposite the aggressor. Keeps the mirrored
     /// book honest between a block's trades and its book update.
     pub fn apply_trade(&mut self, time_ms: TimeMs, px: Px, sz: Sz, aggressor: Side) {
+        self.trade(time_ms, px, sz, aggressor, true);
+    }
+
+    pub(crate) fn trade(&mut self, time_ms: TimeMs, px: Px, sz: Sz, aggressor: Side, carry: bool) {
         self.last_trade_px = Some(px);
         if time_ms <= self.book_time {
             return;
         }
         let side = aggressor.opposite();
-        let (levels, _) = self.side_mut(side);
+        let (levels, used) = self.side_mut(side);
+        if carry {
+            used.retain_mut(|(price, taken)| {
+                if *price == px {
+                    *taken -= sz;
+                }
+                !better(side, *price, px) && *taken > Decimal::ZERO
+            });
+        }
         levels.retain(|l| !better(side, l.px, px));
         if let Some(l) = levels.first_mut().filter(|l| l.px == px) {
             l.sz = (l.sz - sz).max(Decimal::ZERO);
@@ -328,11 +372,20 @@ mod tests {
     }
 
     #[test]
-    fn paper_consumption_is_remembered_until_resampled() {
+    fn paper_consumption_survives_unchanged_depth_and_retires_on_turnover() {
         let mut m = book();
         m.consume(Side::Ask, dec!(101), dec!(1.5));
         assert_eq!(m.available(Side::Ask, &m.asks[0]), dec!(0.5));
         m.apply_bbo(Some(&lv(dec!(99), dec!(5))), Some(&lv(dec!(101), dec!(2))));
+        assert_eq!(m.available(Side::Ask, &m.asks[0]), dec!(0.5));
+        m.apply_book(11, &[], &[lv(dec!(101), dec!(3))]);
+        assert_eq!(m.available(Side::Ask, &m.asks[0]), dec!(1.5));
+        m.apply_trade(12, dec!(101), dec!(1), Side::Bid);
+        assert_eq!(m.available(Side::Ask, &m.asks[0]), dec!(1.5));
+        m.apply_book(13, &[], &[lv(dec!(101), dec!(2))]);
+        assert_eq!(m.available(Side::Ask, &m.asks[0]), dec!(1.5));
+        m.apply_book(14, &[], &[]);
+        m.apply_book(15, &[], &[lv(dec!(101), dec!(2))]);
         assert_eq!(m.available(Side::Ask, &m.asks[0]), dec!(2));
     }
 }

@@ -255,6 +255,9 @@ struct ServeArgs {
     /// [default: 0.5]. The main accuracy setting of resting fills.
     #[arg(long, value_name = "SHARE")]
     cancel_share: Option<Decimal>,
+    /// Stress large taker orders by withholding a fraction of each level (0 to <1).
+    #[arg(long)]
+    impact_share: Option<Decimal>,
 
     /// Never liquidate: positions survive any mark price (trigger orders still fire).
     #[arg(long, action = ArgAction::SetTrue)]
@@ -417,6 +420,9 @@ fn build_config(args: &ServeArgs) -> anyhow::Result<ServerConfig> {
     if let Some(v) = args.latency_jitter_ms {
         cfg.latency_jitter_ms = Some(v);
     }
+    if let Some(v) = args.impact_share {
+        cfg.impact_share = v;
+    }
     if let Some(v) = args.cancel_share {
         cfg.cancel_share = v;
     }
@@ -499,6 +505,10 @@ fn build_config(args: &ServeArgs) -> anyhow::Result<ServerConfig> {
     } else if args.no_record {
         cfg.record = false;
     }
+    anyhow::ensure!(
+        (Decimal::ZERO..Decimal::ONE).contains(&cfg.impact_share),
+        "impact_share must be at least 0 and below 1"
+    );
     anyhow::ensure!(
         cfg.cancel_share >= Decimal::ZERO && cfg.cancel_share <= Decimal::ONE,
         "cancel_share must be between 0 and 1"

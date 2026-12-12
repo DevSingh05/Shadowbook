@@ -53,6 +53,12 @@ pub struct EngineConfig {
     pub maker_fee_rate: Decimal,
     /// An order larger than this share of visible depth raises [`Warning::LargeOrder`].
     pub depth_warning_share: Decimal,
+    /// Carry consumption between samples. Old recordings replay with the old rule.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub carry_consumption: bool,
+    /// Fraction unavailable during a large taker walk (stress scenario).
+    #[serde(default, skip_serializing_if = "Decimal::is_zero")]
+    pub impact_share: Decimal,
     /// Levels per side the feed delivers; a side with fewer levels is fully visible.
     pub visible_levels: usize,
     /// First order id handed out.
@@ -165,6 +171,8 @@ impl Default for EngineConfig {
             taker_fee_rate: dec!(0.00045),
             maker_fee_rate: dec!(0.00015),
             depth_warning_share: dec!(0.25),
+            carry_consumption: true,
+            impact_share: Decimal::ZERO,
             visible_levels: 20,
             first_oid: 1,
             oversized_reduce_only: OversizedReduceOnly::Clip,
@@ -493,10 +501,11 @@ impl Engine {
                 bids,
                 asks,
             } => {
-                self.markets
-                    .entry(coin.clone())
-                    .or_default()
-                    .apply_book(*time_ms, bids, asks);
+                let market = self.markets.entry(coin.clone()).or_default();
+                if !self.config.carry_consumption {
+                    market.forget_consumption();
+                }
+                market.apply_book(*time_ms, bids, asks);
                 self.sample_book(coin);
                 self.on_fallback_mark(coin, &mut fx);
             }
@@ -507,7 +516,7 @@ impl Engine {
                 ask,
             } => {
                 let market = self.markets.entry(coin.clone()).or_default();
-                market.apply_bbo(bid.as_ref(), ask.as_ref());
+                market.overlay(bid.as_ref(), ask.as_ref(), self.config.carry_consumption);
                 market.note_touch(*time_ms);
                 self.sample_bbo(coin, bid.as_ref(), ask.as_ref());
                 self.on_fallback_mark(coin, &mut fx);
@@ -551,6 +560,13 @@ impl Engine {
                 }
             }
             MarketEvent::Gap { coin, reason, .. } => {
+                if self.config.carry_consumption {
+                    for (name, m) in &mut self.markets {
+                        if coin.as_ref().is_none_or(|c| c == name) {
+                            m.forget_consumption();
+                        }
+                    }
+                }
                 for o in self.orders.values_mut().filter(|o| o.status.is_open()) {
                     if coin.as_ref().is_none_or(|c| *c == o.coin)
                         && let Some(q) = o.queue.as_mut()
@@ -1492,15 +1508,26 @@ impl Engine {
         // Plan the walk through the mirrored book: level by level, capped by the limit price.
         let opp = side.opposite();
         let mut plan: Vec<(Px, Sz)> = Vec::new();
+        let mut modelled = false;
         let mut left = sz;
         if tif != Tif::Alo
             && let Some(m) = self.markets.get(&coin)
         {
+            modelled = self.config.impact_share > zero
+                && sz > m.visible_sz(opp) * self.config.depth_warning_share;
+            let decimals = self.assets.get(&coin).map_or(0, |a| a.sz_decimals);
             for level in m.side(opp) {
                 if left.is_zero() || better(opp, limit_px, level.px) {
                     break;
                 }
-                let take = m.available(opp, level).min(left);
+                let mut available = m.available(opp, level);
+                if modelled {
+                    // Stress only this walk. Never invent prices or fractional lots.
+                    available = (available
+                        * (Decimal::ONE - self.config.impact_share.min(Decimal::ONE)))
+                    .trunc_with_scale(decimals);
+                }
+                let take = available.min(left);
                 if take > zero {
                     plan.push((level.px, take));
                     left -= take;
@@ -1582,7 +1609,7 @@ impl Engine {
             if let Some(m) = self.markets.get_mut(&coin) {
                 m.consume(opp, px, take);
             }
-            self.fill(oid, px, take, true, now, hash, None, fx);
+            self.fill(oid, px, take, true, modelled, now, hash, None, fx);
             total += take;
             ntl += px * take;
         }
@@ -2151,6 +2178,7 @@ impl Engine {
         px: Px,
         sz: Sz,
         crossed: bool,
+        modelled: bool,
         time: TimeMs,
         hash: &str,
         queue: Option<QueueFillInfo>,
@@ -2164,7 +2192,7 @@ impl Engine {
         let (cloid, builder) = (order.cloid.clone(), order.builder.clone());
         let liquidation = order.liquidation.clone();
         if self.is_spot(&coin) {
-            return self.fill_spot(oid, px, sz, crossed, time, hash, queue, fx);
+            return self.fill_spot(oid, px, sz, crossed, modelled, time, hash, queue, fx);
         }
         let hip3 = self
             .assets
@@ -2278,6 +2306,7 @@ impl Engine {
             hash: hash.to_string(),
             oid,
             crossed,
+            modelled,
             fee,
             tid,
             cloid,
@@ -2308,6 +2337,7 @@ impl Engine {
         px: Px,
         sz: Sz,
         crossed: bool,
+        modelled: bool,
         time: TimeMs,
         hash: &str,
         queue: Option<QueueFillInfo>,
@@ -2394,6 +2424,7 @@ impl Engine {
             hash: hash.to_string(),
             oid,
             crossed,
+            modelled,
             fee,
             tid,
             cloid,
@@ -2462,10 +2493,13 @@ impl Engine {
         hash: &str,
         fx: &mut Vec<Effect>,
     ) {
-        self.markets
-            .entry(coin.to_string())
-            .or_default()
-            .apply_trade(time, px, sz, aggressor);
+        self.markets.entry(coin.to_string()).or_default().trade(
+            time,
+            px,
+            sz,
+            aggressor,
+            self.config.carry_consumption,
+        );
         let side = aggressor.opposite();
         // Orders at or through the trade price, in price-time priority.
         let mut reached: Vec<(Px, Oid)> = self
@@ -2530,7 +2564,17 @@ impl Engine {
                     continue;
                 }
             }
-            self.fill(oid, limit_px, fill_sz, false, time, hash, Some(info), fx);
+            self.fill(
+                oid,
+                limit_px,
+                fill_sz,
+                false,
+                false,
+                time,
+                hash,
+                Some(info),
+                fx,
+            );
             paper_used += fill_sz;
             self.sweep_reduce_only(&account, coin, fx);
         }

@@ -368,6 +368,14 @@ impl Driver {
                     self.ledger.entry(account.clone()).or_default().0 += exact;
                     match &fill.liquidation {
                         // A liquidation only ever closes: "Liquidated Cross Long" and so on.
+                        Some(l) if l.method == LiquidationMethod::Adl => {
+                            // ADL closes the counterparty against the insolvent trader at mark.
+                            assert_ne!(l.liquidated_user, *account);
+                            assert_eq!(fill.px, l.mark_px);
+                            assert!(dir.starts_with("Close"));
+                            assert_eq!(fill.dir, "Auto-Deleveraging");
+                            assert!(!fill.crossed);
+                        }
                         Some(l) => {
                             assert_eq!(l.liquidated_user, *account);
                             assert!(dir.starts_with("Close"), "liquidation flipped: {dir}");
@@ -387,10 +395,12 @@ impl Driver {
                     } else {
                         dec!(0.00015)
                     };
-                    let backstop = fill
-                        .liquidation
-                        .as_ref()
-                        .is_some_and(|l| l.method == LiquidationMethod::Backstop);
+                    let backstop = fill.liquidation.as_ref().is_some_and(|l| {
+                        matches!(
+                            l.method,
+                            LiquidationMethod::Backstop | LiquidationMethod::Adl
+                        )
+                    });
                     let fee = if backstop {
                         ZERO
                     } else {

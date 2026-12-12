@@ -41,6 +41,8 @@ pub struct AccountReport {
     pub win_rate_pct: Option<f64>,
     /// Share of volume by liquidity source, in percent.
     pub taker_pct: f64,
+    /// Share of volume from modelled large taker walks.
+    pub impact_pct: f64,
     /// Resting fills placed by the queue estimate.
     pub queue_pct: f64,
     /// Resting fills from inferred hidden turnover.
@@ -135,6 +137,9 @@ impl Report {
                 win
             );
             let mut src = format!("  volume by source  taker {:.0}%", a.taker_pct);
+            if a.impact_pct > 0.0 {
+                let _ = write!(src, " · impact~ {:.0}%", a.impact_pct);
+            }
             if a.queue_pct > 0.0 {
                 let _ = write!(src, " · queue~ {:.0}%", a.queue_pct);
             }
@@ -182,7 +187,7 @@ fn account(model: &Model, a: &str, end: u64) -> Option<AccountReport> {
     let f = |d: rust_decimal::Decimal| d.to_f64().unwrap_or(0.0);
     let (mut fills, mut volume, mut fees, mut closed) = (0, 0.0, 0.0, 0.0);
     let (mut closes, mut wins) = (0usize, 0usize);
-    let mut by = [0.0_f64; 4];
+    let mut by = [0.0_f64; 5];
     let mut coins = BTreeSet::new();
     for r in model.fills_of(a) {
         fills += 1;
@@ -201,6 +206,7 @@ fn account(model: &Model, a: &str, end: u64) -> Option<AccountReport> {
             Liquidity::Queue => 1,
             Liquidity::Churn => 2,
             Liquidity::Liquidation => 3,
+            Liquidity::Impact => 4,
         };
         by[i] += ntl;
         coins.insert(r.coin.clone());
@@ -234,6 +240,7 @@ fn account(model: &Model, a: &str, end: u64) -> Option<AccountReport> {
         closed_pnl: round(closed, 6),
         win_rate_pct: (closes > 0).then(|| round(wins as f64 / closes as f64 * 100.0, 4)),
         taker_pct: round(share(by[0]), 4),
+        impact_pct: round(share(by[4]), 4),
         queue_pct: round(share(by[1]), 4),
         churn_pct: round(share(by[2]), 4),
         liquidation_pct: round(share(by[3]), 4),

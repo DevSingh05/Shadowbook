@@ -97,6 +97,8 @@ fn engine_config(cfg: &ServerConfig, base: EngineConfig) -> EngineConfig {
         starting_balance: cfg.starting_balance,
         auto_create_accounts: cfg.auto_create,
         cancel_share: cfg.cancel_share,
+        carry_consumption: true,
+        impact_share: cfg.impact_share,
         liquidations: cfg.liquidations,
         liquidation_partial_threshold: cfg.liquidation_partial_threshold,
         address_rate_limit: cfg.address_rate_limit,

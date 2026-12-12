@@ -683,6 +683,9 @@ pub struct Fill {
     pub oid: Oid,
     /// True when this account was the taker.
     pub crossed: bool,
+    /// The optional large-taker depth stress model was applied to this walk.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub modelled: bool,
     /// Exchange fee paid (negative = rebate), truncated to 6 decimals. Excludes `builder_fee`.
     pub fee: Usd,
     /// Trade id, unique per paper fill.
