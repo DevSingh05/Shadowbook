@@ -1,6 +1,46 @@
 # Queue model accuracy
 
-Status: first measurement, 2026-11-21 (issue #28), re-run the same day after the order-count churn rule (issue #39, see "Hidden churn"). Two 31-minute recordings, one coin each. Read the limitations section before quoting any number.
+## December holdout
+
+On 2026-12-12 we recorded BTC, ETH and SOL concurrently twice, starting
+at 17:45:18 and 17:49:18 UTC. Each run lasted four minutes, including
+30 seconds to rank makers. We followed three per coin, reselecting on each
+run. No feed gaps were reported. This tests another time window. The same
+wallet may appear in both windows.
+
+These are **wrong fill/no-fill predictions** over each order's lifetime.
+The baseline always predicts no fill, so its error count equals the number
+of actual filled orders. Default uses BTC 0.8, ETH 0 and SOL 0.5 cancel
+shares. Priority applies the 400 ms jump to every order with BBO history.
+The public data does not identify the actual fee-paying orders.
+
+| Held out | Orders | Never fills | Default | Priority | Priority errors at/inside touch | Priority errors behind touch |
+|---|---:|---:|---:|---:|---:|---:|
+| BTC | 73 | 7 | 17 | 28 | 28/68 | 0/5 |
+| ETH | 138 | 6 | 24 | 31 | 31/136 | 0/2 |
+| SOL | 13 | 4 | 0 | 0 | 0/13 | no orders |
+
+All errors were at or inside the touch. With priority on, all were false
+fills. On ETH the model put too many orders at the front even with the
+cancel share at zero. The first ETH study below also lost to the baseline
+(5.39% vs 4.3% error). The short SOL result is too small to generalize.
+
+With priority on and churn fixed at zero, we fit the cancel share separately
+for each coin and distance on the first run. We minimized errors on the
+0.0–1.0 grid in 0.1 steps, preferring the default in a tie. Only BTC at
+the touch changed, from 0.8 to 1.0. Training errors fell from 29 to 28
+on 93 touch orders. The held-out count stayed at 28. We kept all defaults.
+
+To repeat the experiment, run `sb-calibrate record --coin BTC --out BTC.jsonl
+--duration-secs 240 --warmup-secs 30 --max-users 3` alongside ETH and SOL
+in two successive windows. For each window run `sb-calibrate evaluate
+BTC.jsonl ETH.jsonl SOL.jsonl --json base.json` and repeat with
+`SB_PRIORITY_JUMP=1 SB_JUMP_BBO=1` and a different output file. Sum
+`false_fills` and `missed_fills` in the `all`, `touch` and `behind` grids.
+
+## November study
+
+First measurement on 2026-11-21 (issue #28), re-run the same day after the order-count churn rule (issue #39). Two 31-minute recordings, one coin each.
 
 ## Hidden churn (issue #39)
 

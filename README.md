@@ -282,7 +282,9 @@ The demo above: the bot asks a model, buys 0.3 BTC as taker, rests a stop below 
 
 By default a market order walks the mirrored book as it stands when the order lands. What is estimated is **when a resting limit order fills**, because the public feed shows only the total size at each price, not the orders in it. Shadowbook keeps a queue position for each paper order and moves it with trades and level changes. Fills that come from this model are marked `QUEUE~` in `scope`.
 
-To measure it, `sb-calibrate` follows the real orders of market-making wallets, places a paper twin beside each one, and compares the two ([docs/accuracy.md](docs/accuracy.md)). Latest run (2026-11-21, BTC, nothing tuned on it):
+To measure it, `sb-calibrate` follows the real orders of market-making wallets, places a paper twin beside each one, and compares the two ([docs/accuracy.md](docs/accuracy.md)). **The strongest evidence is for slower BTC makers.** In a short [December holdout](docs/accuracy.md#december-holdout), BTC and ETH both lost to always predicting no fill. ETH had 24 errors in 138 orders versus 6 for that baseline. Treat ETH touch fills as especially uncertain. The public feed hides queue order and which makers paid for priority. Assuming every ETH order paid produced 31 false fills. SOL had only 13 holdout orders, too few for a conclusion.
+
+The longer BTC study from 2026-11-21, with no tuning on those orders, gives more context.
 
 | | Slower makers (ranked 6-10) | Fastest makers (top 5) |
 |---|---|---|
@@ -295,8 +297,8 @@ To measure it, `sb-calibrate` follows the real orders of market-making wallets, 
 
 Read it honestly:
 
-- **For bots like the target users, the fill rate is right.** Against slower makers, the closest thing in the data to a bot resting orders for seconds or minutes, the model's fill rate is within 0.2 points of reality. At the best price it is slightly optimistic (6.5 % vs 5.4 %).
-- **The fastest makers beat it, and a paper order should lose to them.** They pay Hyperliquid's priority fee, which lets an order placed in the last 400 ms jump the queue at its price. A paper order pays no fee, so it waits behind them, as it would on mainnet. Send the fee yourself (`"grouping": {"p": N}` on ALO orders) and Shadowbook moves your order ahead of what joined its level in the last 400 ms, without charging it, since mainnet takes the fee from staked HYPE.
+- **Slower BTC makers had similar aggregate fill rates.** Against slower makers, the closest thing in the data to a bot resting orders for seconds or minutes, the model's fill rate is within 0.2 points of reality. At the best price it is slightly optimistic (6.5 % vs 5.4 %).
+- **Some fast makers can jump the queue.** They can pay Hyperliquid's priority fee, which lets an order placed in the last 400 ms jump the queue at its price. A paper order pays no fee, so it waits behind them, as it would on mainnet. Send the fee yourself (`"grouping": {"p": N}` on ALO orders) and Shadowbook moves your order ahead of what joined its level in the last 400 ms, without charging it, since mainnet takes the fee from staked HYPE.
 - **Narrow sample.** About an hour or two per run, a handful of wallets, BTC, ETH and SOL only. Differences under about 0.3 points are noise.
 
 The per-coin settings from the first run (BTC `cancel_share` 0.8, ETH 0.0) ship as the defaults; later runs did not justify moving them.
