@@ -159,7 +159,7 @@ function drawPrice() {
   const c = $("pc"), [g, w, h] = setupCanvas(c);
   if (mids.length < 2) return;
   const t0 = mids[0][0], t1 = mids[mids.length - 1][0];
-  const fills = lastFills.filter(f => f.coin === coin && f.time >= t0);
+  const fills = lastFills.filter(f => f.coin === coin && f.time >= t0 && f.time <= t1);
   const lines = lastOrders.filter(o => o.coin === coin).map(o => ({ px: +(o.isTrigger ? o.triggerPx : o.limitPx), trig: o.isTrigger }));
   let lo = Math.min(...mids.map(m => m[1]), ...fills.map(f => +f.px)), hi = Math.max(...mids.map(m => m[1]), ...fills.map(f => +f.px));
   lines.forEach(l => { if (Math.abs(l.px - mids[mids.length - 1][1]) < (hi - lo) * 1.5 + mids[mids.length - 1][1] * 0.001) { lo = Math.min(lo, l.px); hi = Math.max(hi, l.px); } });
@@ -204,7 +204,7 @@ async function tick() {
     COINS.forEach((c, i) => {
       const lv = books[i] && books[i].levels;
       if (!lv || !lv[0].length || !lv[1].length) return;
-      const m = midsBy[c] ||= []; m.push([Date.now(), (+lv[0][0].px + +lv[1][0].px) / 2]); if (m.length > 600) m.shift();
+      const m = midsBy[c] ||= []; m.push([health.engine?.timeMs || books[i].time || Date.now(), (+lv[0][0].px + +lv[1][0].px) / 2]); if (m.length > 600) m.shift();
     });
     const book = books[COINS.indexOf(coin)];
     if (!book || !book.levels) throw new Error("no " + coin + " book");

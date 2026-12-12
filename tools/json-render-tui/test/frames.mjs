@@ -27,8 +27,7 @@ await Promise.all(cases.map(async tab => {
 for (const [keys, tab] of [["right", "book"], ["right,right,left", "book"]]) {
   const actual = await frame("overview", keys);
   const expected = readFileSync(new URL(`./${tab}.txt`, import.meta.url), "utf8");
-  // The spread history counter includes one refresh per keypress.
-  assert.equal(actual.replace(/last \d+s/g, "last 3s"), expected);
+  assert.equal(actual, expected);
 }
 
 // Exercise the actual embedded web client with the same replies and a tiny DOM.

@@ -38,11 +38,11 @@ Other clients need a little more. See [Works with](#works-with).
 
 ## Quickstart
 
-You need Rust (stable, via [rustup](https://rustup.rs)). Build and install from source:
+The installer uses stable Rust ([rustup](https://rustup.rs)) when available. Without Cargo it looks for a matching [release](https://github.com/DevSingh05/Shadowbook/releases) for macOS or Linux (glibc), on Intel/AMD x86-64 or ARM64. It checks the SHA-256 digest before installing. Until the first version is tagged, use Cargo.
 
 ```sh
 git clone https://github.com/DevSingh05/Shadowbook && cd Shadowbook
-tools/install.sh               # cargo install --path crates/shadowbook, with friendly errors
+tools/install.sh               # add --root DIR to install into DIR/bin
 shadowbook serve               # live mainnet data on http://127.0.0.1:3001
 ```
 
@@ -94,14 +94,17 @@ The signing flag matters because a client pointed at a custom URL decides by its
 
 ## Why this exists
 
-There are three ways to test a Hyperliquid bot today, and each one is bad in its own way.
+A backtest can tell you how a strategy behaved on yesterday's prices. A testnet can exercise the API. To test what a running bot does with today's liquidity, a delayed cancel, or a lost reply, point the bot at Shadowbook. It recovers the signer from the SDK request, estimates the queue with bounds, and records the run so you can replay the sequence that led to a fill.
 
-| | Market looks real | Fills are realistic | Costs nothing | Works with your existing bot |
-|---|:---:|:---:|:---:|:---:|
-| Backtest | past only | ✗ | ✓ | ✗ |
-| Testnet | ✗ | ✗ | ✓ | ✓ |
-| Mainnet with small size | ✓ | ✓ | ✗ | ✓ |
-| **Shadowbook** | ✓ | estimated, with published error | ✓ | ✓ |
+### Related projects
+
+| Project | What to try it for |
+|---|---|
+| [HyPaper](https://github.com/GigabrainGG/HyPaper) | A paper backend that [takes the wallet in the request](https://github.com/GigabrainGG/HyPaper/blob/b054fdd2cea7e1a9f5c5ba03f85a56d74f67f972/src/api/routes/exchange.ts) and [checks limit prices against the mid](https://github.com/GigabrainGG/HyPaper/blob/b054fdd2cea7e1a9f5c5ba03f85a56d74f67f972/src/engine/order.ts). Useful when you control the client and want to skip signing. |
+| [slick-sim](https://github.com/SlickQuant/slick-sim) | A local exchange simulator with a [FIFO matching engine](https://github.com/SlickQuant/slick-sim/blob/c8240d214a64e12b1fece2a9b0427011a713d5fe/src/matching_engine/fifo_matching_engine.cpp) that matches against the front of a price queue. Shadowbook infers the volume ahead from public depth changes and trade prints, then [scores that estimate](docs/accuracy.md) against actual maker fills. |
+| [hftbacktest](https://github.com/nkaz001/hftbacktest) | Historical simulations with a choice of [conservative and probability-based queue models](https://github.com/nkaz001/hftbacktest/blob/5f3ec40b2afb764e0fea112f941ed85523ef4e88/hftbacktest/src/backtest/models/queue.rs). Shadowbook's focus is testing a running Hyperliquid client through its HTTP and websocket interfaces. |
+
+For a hosted strategy workflow, [Keel](https://usekeel.io/paper-trading) runs saved rules on a candle schedule and [Senpi HyperSim](https://senpi.ai/resources/learn/ai-trading-simulations-on-hyperliquid) runs agent-built strategies. Those links describe the products' own workflows.
 
 ## How it works
 
@@ -199,6 +202,9 @@ requests.post(f"{base_url}/shadowbook/annotate", json={
 
 ## Dashboard
 
+![Shadowbook terminal showing a BTC replay, trade markers, the depth ladder, and two resting orders with queue bounds](docs/img/dashboard.png)
+
+
 `tools/json-render-tui` is a terminal dashboard for a running server, built with [`@json-render/tui`](https://github.com/vercel-labs/json-render). It reads the same API a bot does, once a second, and redraws.
 
 ```sh
@@ -216,7 +222,7 @@ cd tools/json-render-tui && npm ci --ignore-scripts && npm start      # SB_URL=h
 
 `←` `→` switch tabs; `Tab` then `←` `→` switches coin (BTC, ETH, SOL by default).
 
-Each resting order shows `ahead~ 2.555 of 16.4 BTC`: of the size at its price, how much the engine estimates is in front of it. That is the queue model on screen, and it is an estimate (see [Accuracy](#accuracy)). The numbers come from `GET /shadowbook/accounts/<addr>/queue`.
+Each resting order shows `ahead~ 2.555 of 16.4 BTC`: of the size at its price, how much the engine estimates is in front of it. That is the queue model on screen, and it is an estimate (see [Accuracy](#accuracy)). The shaded band spans the queue bounds and the vertical line marks the estimate. The numbers come from `GET /shadowbook/accounts/<addr>/queue`. Both dashboards, `scope` and `report` exclude net deposits from session PnL.
 
 `tools/demo/demo.sh` wraps the rest: `start` (server, a demo bot on three coins, this dashboard and a web one), `replay`, `backtest` (the bot against the bundled recording at 20x) and `recorded` (that recording at a speed you can watch). Details in [tools/demo](tools/demo/) and [tools/json-render-tui](tools/json-render-tui/).
 

@@ -208,6 +208,7 @@ const hist = { t: {} as Series, mid: {} as Series, spread: {} as Series, eq: {} 
 const hm = () => hist.mid[COIN] ?? [];
 const hsp = () => hist.spread[COIN] ?? [];
 const ht = () => hist.t[COIN] ?? [];
+const span = () => Math.round(((ht().at(-1) ?? 0) - (ht()[0] ?? 0)) / 1000);
 const push = (a: number[], v: number, max = 600) => {
   a.push(v);
   if (a.length > max) a.shift();
@@ -234,7 +235,17 @@ async function snapshot(user: string | undefined) {
     if (!bids?.length || !asks?.length) return;
     const mid = (Number(bids[0].px) + Number(asks[0].px)) / 2;
     books[coin] = { bids, asks, mid };
-    push((hist.t[coin] ||= []), Date.now());
+    // A recording may be weeks old and running at any speed. Fills carry
+    // exchange time, so the chart must use the engine's clock too.
+    const at = Number(health.engine?.timeMs) || Number(raw[i]?.time) || Date.now();
+    const times = hist.t[coin] ||= [];
+    if (times.length && at < times[times.length - 1]) {
+      times.length = 0;
+      hist.mid[coin] = [];
+      hist.spread[coin] = [];
+    }
+    if (times.at(-1) === at && hist.mid[coin]?.at(-1) === mid) return;
+    push(times, at);
     push((hist.mid[coin] ||= []), mid);
     push((hist.spread[coin] ||= []), Number(asks[0].px) - Number(bids[0].px));
   });
@@ -370,7 +381,7 @@ function fillStripShapes(s: Snap, w: number) {
 
 /** Price as a gradient area with this account's fills and working orders drawn on it. */
 function priceShapes(s: Snap, w: number, rows: number, color = P.blue) {
-  const h = rows * 2, t1 = Date.now(), t0 = ht()[0] ?? t1 - 1000;
+  const h = rows * 2, t1 = ht().at(-1) ?? Date.now(), t0 = ht()[0] ?? t1 - 1000;
   const v = resample(hm().length ? hm() : [s.mid], w);
   const near = s.orders.filter((o: Json) => !o.isTrigger).map((o: Json) => Number(o.limitPx)).filter((p: number) => Math.abs(p - s.mid) / s.mid < 0.0012);
   let lo = Math.min(...v, ...near), hi = Math.max(...v, ...near);
@@ -383,7 +394,7 @@ function priceShapes(s: Snap, w: number, rows: number, color = P.blue) {
     const y = Y(Number(o.isTrigger ? o.triggerPx : o.limitPx));
     if (y > 0 && y < h - 1) shapes.push({ kind: "rect", x: 0, y, width: w, height: 1, color: mix(o.isTrigger ? P.violet : P.amber, BG, 0.35) });
   }
-  for (const f of s.fills.filter((f: Json) => f.time >= t0).slice(0, 40)) {
+  for (const f of s.fills.filter((f: Json) => f.time >= t0 && f.time <= t1).slice(0, 40)) {
     const x = X(f.time), y = clamp(Y(Number(f.px)), 1, h - 2);
     shapes.push({ kind: "rect", x: clamp(x - 1, 0, w - 3), y: y & ~1, width: 3, height: 2, color: f.side === "B" ? P.bid : P.ask });
   }
@@ -476,7 +487,7 @@ function overview(s: Snap, metrics: string[], W: number, H: number) {
   const tw = Math.floor((W - 6) / 4);
   const tiles = hs(
     [
-      tile(`${COIN} mid`, "USD", s.mid >= 10000 ? num(s.mid, 0) : pxf(s.mid), P.blue, hm(), tw, `spread ${pxf(hsp()[hsp().length - 1])} · last ${hm().length}s`),
+      tile(`${COIN} mid`, "USD", s.mid >= 10000 ? num(s.mid, 0) : pxf(s.mid), P.blue, hm(), tw, `spread ${pxf(hsp()[hsp().length - 1])} · last ${span()}s`),
       tile("Equity", "paper USDC", num(eq, 2), P.mint, (s.user && hist.eq[s.user]) || [eq], tw, `net deposits ${signed(Number(accountOf(s)?.netDeposits), 2)}`),
       tile("Session PnL", "perps · USDC", signed(pnl, 2), pnl >= 0 ? P.bid : P.ask, pnlCurve(s), tw, `realized ${signed(all.realized, 2)} · fees ${num(all.feesPaid, 2)}`),
       tile(`${COIN} fills`, `of ${s.allFills.length} on all coins`, String(s.fills.length), P.amber, fillRate(s.fills), tw, `${st.maker} from the queue · ${st.taker} book walks`),
@@ -510,7 +521,7 @@ function overview(s: Snap, metrics: string[], W: number, H: number) {
   const chosen = METRICS.filter((m) => metrics.includes(m.value));
   const left = vs(
     [
-      title("Price and your orders", `${COIN} · high ${pxf(chart.hi)} · low ${pxf(chart.lo)} · last ${hm().length}s`),
+      title("Price and your orders", `${COIN} · high ${pxf(chart.hi)} · low ${pxf(chart.lo)} · last ${span()}s`),
       canvas(chart.shapes, chartRows),
       legend,
       gap(),
@@ -575,7 +586,7 @@ function bookTab(s: Snap, W: number, H: number) {
             title("Imbalance", `${Math.round(imb * 100)}% of visible size is bids · ${num(bidSz, 2)} vs ${num(askSz, 2)} ${COIN}`),
             hs([t("█".repeat(k), { fg: P.bid, size: k }), t("█".repeat(cw - k), { fg: P.ask })], { size: 1 }),
             gap(),
-            title("Spread", `now ${pxf(hsp()[hsp().length - 1])} · last ${hsp().length}s`),
+            title("Spread", `now ${pxf(hsp()[hsp().length - 1])} · last ${span()}s`),
             area(hsp(), cw, 3, P.amber),
             gap(),
             ...prose(
@@ -643,7 +654,7 @@ function accountsTab(s: Snap, W: number) {
       hs(
         [
           tile("Selected account", short(s.user), num(eq, 2), P.mint, (s.user && hist.eq[s.user]) || [eq], tw, "equity in paper USDC"),
-          tile("PnL", "since start", signed(pnlOf(s), 2), pnlOf(s) >= 0 ? P.bid : P.ask, pnlCurve(s), tw, `${s.allFills.length} fills on all coins`),
+          tile("PnL", "since start", signed(pnlOf(s), 2), pnlOf(s) >= 0 ? P.bid : P.ask, pnlCurve(s), tw, `${s.allFills.length} ${s.allFills.length === 1 ? "fill" : "fills"} on all coins`),
           tile("Accounts", "on this server", String(s.accts.length), P.blue, s.accts.map((a: Json) => Number(a.accountValue)), tw, "any signer gets one automatically"),
         ],
         { size: 9, gap: 2 },
