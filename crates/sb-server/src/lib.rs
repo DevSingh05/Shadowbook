@@ -232,7 +232,7 @@ impl Server {
             started: Instant::now(),
             limiter: ratelimit::IpLimiter::default(),
             chaos: chaos::Chaos::new(cfg.chaos.clone()),
-            signup: tokio::sync::Mutex::new(()),
+            signup: Default::default(),
             cfg: cfg.clone(),
         });
 

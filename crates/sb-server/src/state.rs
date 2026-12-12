@@ -245,7 +245,43 @@ pub struct AppState {
     /// Held while an action from a signer with no account yet is resolved and its account is
     /// opened, so that concurrent first actions of one wallet (a bot firing its startup orders
     /// in parallel) agree on one account instead of each opening one on a different candidate.
-    pub signup: tokio::sync::Mutex<()>,
+    pub(crate) signup: SignupLocks,
+}
+
+/// Only overlapping candidate sets must wait for each other. Keep weak references
+/// so canceled requests release their locks too. Prune stale entries in batches.
+#[derive(Default)]
+pub(crate) struct SignupLocks(Mutex<BTreeMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>);
+
+impl SignupLocks {
+    pub async fn lock<'a>(
+        &self,
+        candidates: impl IntoIterator<Item = &'a str>,
+    ) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
+        // Lock both possible signing sources in canonical order to avoid AB/BA deadlocks.
+        let keys: BTreeSet<_> = candidates.into_iter().collect();
+        let locks = {
+            let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            if map.len() >= 1024 {
+                map.retain(|_, lock| lock.strong_count() > 0);
+            }
+            keys.into_iter()
+                .map(|key| {
+                    let slot = map.entry(key.to_owned()).or_default();
+                    slot.upgrade().unwrap_or_else(|| {
+                        let lock = Arc::new(tokio::sync::Mutex::new(()));
+                        *slot = Arc::downgrade(&lock);
+                        lock
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut guards = Vec::with_capacity(locks.len());
+        for lock in locks {
+            guards.push(lock.lock_owned().await);
+        }
+        guards
+    }
 }
 
 /// The state as handlers hold it.
@@ -284,7 +320,7 @@ impl AppState {
             }
         }
         // Funding and moving race the account opening of a concurrent first action otherwise.
-        let _signup = self.signup.lock().await;
+        let _signup = self.signup.lock([user]).await;
         let binding = self.registry().bind(user);
         if let Binding::Move { from } = binding {
             self.move_account(&from, user).await;

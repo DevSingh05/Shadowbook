@@ -164,7 +164,12 @@ pub async fn handle(state: &AppState, body: Value) -> Reply {
     // concurrent first action of the same wallet may have opened its account meanwhile.
     let mut signup = None;
     if !known_signer(state, &candidates, wall).await {
-        signup = Some(state.signup.lock().await);
+        signup = Some(
+            state
+                .signup
+                .lock(candidates.iter().map(String::as_str))
+                .await,
+        );
     }
     let resolved = match resolve(state, &candidates, &default_candidate, wall).await {
         Ok(r) => r,

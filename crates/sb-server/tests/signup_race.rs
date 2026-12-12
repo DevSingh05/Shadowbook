@@ -41,3 +41,36 @@ async fn parallel_first_actions_of_an_unknown_signer_share_one_account() {
         .collect();
     assert_eq!(addresses, vec![w.address.as_str()]);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn independent_wallets_share_a_latency_window() {
+    let mut cfg = config();
+    cfg.latency_ms = Some(500);
+    let t = start_with(cfg).await;
+    let bodies: Vec<_> = (1..=100)
+        .map(|seed| {
+            Wallet::new(seed, Source::Testnet)
+                .l1(order_action(vec![limit(0, true, "40000", "0.001", "Gtc")]))
+        })
+        .collect();
+    let start = std::time::Instant::now();
+    let replies = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        join_all(bodies.iter().map(|b| t.post("/exchange", b))),
+    )
+    .await
+    .expect("100 serial waits would take 50 seconds");
+    eprintln!("100 first orders at 500 ms latency: {:?}", start.elapsed());
+    for (status, r) in replies {
+        assert_eq!(status, 200);
+        assert!(statuses(&r)[0]["resting"].is_object(), "{r}");
+    }
+    assert_eq!(
+        t.get("/shadowbook/accounts")
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        100
+    );
+}
