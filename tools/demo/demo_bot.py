@@ -3,7 +3,7 @@
 Trades BTC, ETH and SOL (or --coins) with paper money against a local Shadowbook server so the dashboard has
 something to show: it quotes a bid and an ask near the touch (maker fills from the
 queue model), occasionally takes a directional market order, and keeps a stop loss
-and take profit on its position. Throwaway key, generated per run.
+and take profit on its position. New random key per live run. Strategy replays use a public test identity.
 
     python demo_bot.py --base-url http://127.0.0.1:3001 --minutes 15
     python demo_bot.py --coins BTC --sleep 0 --until-feed-ends   # as fast as it can, on a replay
@@ -45,13 +45,26 @@ def main():
     ap.add_argument("--sleep", type=float, default=2.5, help="seconds between decisions (0 = as fast as possible)")
     ap.add_argument("--until-feed-ends", action="store_true", help="stop when a replayed recording runs out")
     ap.add_argument("--quiet", action="store_true", help="print a progress line instead of every order")
+    ap.add_argument("--strategy-clock", action="store_true", help="step a local strategy replay using a public demo key")
     args = ap.parse_args()
+    if args.strategy_clock:
+        from strategy_clock import StrategyClock
+        with StrategyClock(args.base_url) as clock:
+            run(args, clock)
+    else:
+        run(args, None)
+
+
+def run(args, clock):
     coins = [c.strip().upper() for c in args.coins.split(",") if c.strip()]
 
-    wallet = Account.from_key("0x" + secrets.token_hex(32))
+    # The fixed public test key is used only after verifying the local replay.
+    # Never fund this address. Live demos still get fresh random identities.
+    wallet = Account.from_key(bytes.fromhex("11" * 32) if clock else secrets.token_bytes(32))
+    rng = random.Random(42) if clock else random
     here = os.path.dirname(os.path.abspath(__file__))
     # Only the bot on the main demo server tells the web dashboard which account to show.
-    if args.base_url.rstrip("/").endswith(":3001"):
+    if not clock and args.base_url.rstrip("/").endswith(":3001"):
         with open(os.path.join(here, "dashboard", "bot.json"), "w") as f:
             json.dump({"address": wallet.address.lower()}, f)
 
@@ -70,6 +83,8 @@ def main():
             ex.update_leverage(10, coin, True)
             print(f"  {coin}: size {size[coin]} at ~{ask}")
         except Exception as e:
+            if clock:
+                raise
             print(f"  {coin}: skipped ({e})")
             coins.remove(coin)
 
@@ -78,9 +93,11 @@ def main():
     stops = {c: [] for c in coins}
     end = time.time() + args.minutes * 60
     tick = 0
-    while time.time() < end:
+    while clock is not None or time.time() < end:
+        if clock and (clock.ended or (tick and not clock.advance())):
+            break
         tick += 1
-        if args.until_feed_ends:
+        if args.until_feed_ends and not clock:
             with urllib.request.urlopen(args.base_url + "/shadowbook/health") as r:
                 if json.load(r).get("feedEnded"):
                     break
@@ -114,7 +131,7 @@ def main():
 
                 # Every so often take liquidity in a random direction (staggered per coin).
                 if (tick + 2 * n) % 6 == 0 and abs(pos) < max_pos:
-                    is_buy = random.random() < 0.5
+                    is_buy = rng.random() < 0.5
                     r = statuses(ex.market_open(coin, is_buy, sz, None, 0.01))[0]
                     if isinstance(r, dict) and "filled" in r:
                         f = r["filled"]
@@ -141,10 +158,12 @@ def main():
                     ex.market_close(coin)
                     say(f"{coin} flatten")
             except Exception as e:  # keep the demo running through transient errors
+                if clock:
+                    raise
                 say(f"{coin} error: {e}")
-        if args.sleep:
+        if args.sleep and not clock:
             time.sleep(args.sleep)
-    if args.until_feed_ends:
+    if args.until_feed_ends or clock:
         print(f"\r  {tick} decisions made")
         return  # the recorded market is over; there is nothing left to trade against
 

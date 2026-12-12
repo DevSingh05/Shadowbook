@@ -43,6 +43,7 @@ use crate::state::{AGENT_DEFAULT_LIFETIME_MS, AgentInfo, Shared};
 pub fn router(state: Shared) -> Router<Shared> {
     Router::new()
         .route("/health", get(health))
+        .route("/clock/advance", post(advance))
         .route("/config", get(config))
         .route("/accounts", get(accounts).post(create_account))
         .route("/accounts/{address}/queue", get(queue))
@@ -150,6 +151,20 @@ fn decimal(v: &Value) -> Option<Decimal> {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Advance {
+    to_ms: Option<u64>,
+}
+
+async fn advance(State(state): State<Shared>, Json(body): Json<Advance>) -> Response {
+    match state.rt.advance(body.to_ms).await {
+        Ok(time) => Json(json!({"timeMs":time, "feedEnded":state.rt.feed_ended()})).into_response(),
+        Err(RuntimeError::Clock(message)) => bad(message),
+        Err(e) => unavailable(e),
+    }
+}
+
 async fn health(State(state): State<Shared>) -> Response {
     let engine = state
         .rt
@@ -168,6 +183,7 @@ async fn health(State(state): State<Shared>) -> Response {
             "uptimeSecs": state.started.elapsed().as_secs(),
             "feed": state.market.status(),
             "feedEnded": state.rt.feed_ended(),
+            "strategyClock": state.cfg.strategy_clock(),
             "engine": engine,
         }))
         .into_response(),

@@ -5,8 +5,8 @@
 #   tools/demo/demo.sh tui       the terminal dashboard on the live server
 #   tools/demo/demo.sh scope     the built-in telemetry TUI, following the live session
 #   tools/demo/demo.sh replay    re-run the recorded session, check it is deterministic, print the report
-#   tools/demo/demo.sh backtest  the bot against a recorded market at 20x, then the report
-#                                (demo.sh backtest 40 for another speed)
+#   tools/demo/demo.sh backtest  a repeatable backtest on the strategy clock, then the report
+#                                (demo.sh backtest 40 for real-time pacing at 40x)
 #   tools/demo/demo.sh recorded  a second server playing a recorded market, a bot on it, the terminal dashboard
 #   tools/demo/demo.sh stop      stop everything the demo started
 #
@@ -88,24 +88,33 @@ case "${1:-}" in
     echo; echo "\$ shadowbook report latest"; "$BIN" report latest --dir "$DIR" ;;
   backtest)
     build || exit 1
-    SPEED="${2:-20}"; OUT=$(mktemp -d "${TMPDIR:-/tmp}/shadowbook-backtest-XXXXXX")
+    PACE=(--replay-pace strategy)
+    DRIVER=(--strategy-clock)
+    MODE="on the strategy clock"
+    if [ -n "${2:-}" ]; then
+      PACE=(--replay-pace recorded --replay-speed "$2")
+      DRIVER=(--until-feed-ends)
+      MODE="at ${2}x"
+    fi
+    OUT=$(mktemp -d "${TMPDIR:-/tmp}/shadowbook-backtest-XXXXXX")
     if curl -s -m 1 "$BT/shadowbook/health" >/dev/null; then
       echo "Port 3003 is already in use. Leaving the existing server alone." >&2
       exit 1
     fi
     cd "$R" || exit 1
-    echo "backtest: demo market-making bot vs $FIXTURE (3m10s of real BTC order book) at ${SPEED}x"
-    "$BIN" serve --replay "$FIXTURE" --replay-pace recorded --replay-speed "$SPEED" \
+    echo "backtest: demo market-making bot vs $FIXTURE (3m10s of real BTC order book) $MODE"
+    "$BIN" serve --replay "$FIXTURE" "${PACE[@]}" \
       --no-rate-limit --listen 127.0.0.1:3003 --record "$OUT/rec" >"$OUT/server.log" 2>&1 &
     SRV=$!
     trap 'kill -TERM "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null' EXIT
     wait_for "$BT" && kill -0 "$SRV" || exit 1
     T0=$(date +%s)
-    (cd "$D" && "$PY" demo_bot.py --base-url "$BT" --coins BTC --sleep 0 --until-feed-ends --quiet --minutes 10) || exit 1
+    (cd "$D" && "$PY" demo_bot.py --base-url "$BT" --coins BTC --sleep 0 "${DRIVER[@]}" --quiet --minutes 10) || exit 1
     T1=$(date +%s)
     kill -TERM "$SRV" && wait "$SRV" || exit 1
     trap - EXIT
     echo "  190 s of market in $((T1 - T0)) s"; echo
+    echo "  recordings: $OUT/rec"
     "$BIN" report latest --dir "$OUT/rec"
     echo; "$BIN" replay latest --dir "$OUT/rec" | grep -E "steps|result" ;;
   recorded)

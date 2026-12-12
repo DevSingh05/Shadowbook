@@ -2,6 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
+- Step through books on the strategy clock. The bundled SDK backtest produces reproducible session files.
 - Run a local Hyperliquid-compatible paper exchange against the public feed or a recording. Use real SDK signatures with throwaway keys.
 - Simulate perpetuals, spot and HIP-3, including queue bounds, latency, fees, margin, liquidation and funding.
 - Record sessions with annotations, replay every step and inspect results with `scope`, `report` or the dashboards.

@@ -247,6 +247,10 @@ async fn l2_book(
             fill_order_counts(&mut book);
             return Reply::json(&book);
         }
+        if state.cfg.strategy_clock() {
+            // A fixture from another moment would leak a price through a feed gap.
+            return Reply::null_500();
+        }
         if state.market.is_replay() {
             return state.market.upstream(body, Duration::ZERO).await.into();
         }

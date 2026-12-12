@@ -93,6 +93,11 @@ jobs:
           tools/demo/demo.sh backtest | tee "$RUNNER_TEMP/backtest.txt"
           grep -Eq 'fills +[1-9]' "$RUNNER_TEMP/backtest.txt"
           grep -Eq 'result +deterministic' "$RUNNER_TEMP/backtest.txt"
+          tools/demo/demo.sh backtest | tee "$RUNNER_TEMP/repeat.txt"
+          first=$(sed -n 's/^  recordings: //p' "$RUNNER_TEMP/backtest.txt")
+          second=$(sed -n 's/^  recordings: //p' "$RUNNER_TEMP/repeat.txt")
+          test "$first" != "$second"
+          diff -rq "$first" "$second"
 
       - name: Server log
         if: failure()

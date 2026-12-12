@@ -194,6 +194,8 @@ enum PaceArg {
     Recorded,
     /// As fast as possible; the book then stays at the end of the recording.
     Fast,
+    /// Hold at the first book until a strategy advances the exchange clock.
+    Strategy,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -481,6 +483,7 @@ fn build_config(args: &ServeArgs) -> anyhow::Result<ServerConfig> {
             replay.pace = match p {
                 PaceArg::Recorded => ReplayPace::Recorded,
                 PaceArg::Fast => ReplayPace::Fast,
+                PaceArg::Strategy => ReplayPace::Strategy,
             };
         }
         if let Some(s) = args.replay_speed {

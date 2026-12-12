@@ -51,9 +51,25 @@ Present only when running against a recording instead of mainnet. `recording` is
 | Key | Type | Default | Flag | What it does |
 |---|---|---|---|---|
 | `recording` | path | (required) | `--replay <RECORDING>` | A recording in the `fixtures/ws/*.all.jsonl` format |
-| `pace` | `"recorded"` or `"fast"` | `"recorded"` | `--replay-pace` | `recorded` follows recorded time; `fast` runs as fast as possible, and the book then stays at the end of the recording |
+| `pace` | `"recorded"`, `"fast"` or `"strategy"` | `"recorded"` | `--replay-pace` | `recorded` follows recorded time; `fast` runs as fast as possible, and the book then stays at the end of the recording. `strategy` waits for a client |
 | `speed` | float | `1.0` | `--replay-speed` | Playback rate of a recorded-pace replay (2.0 = twice as fast) |
 | `info_fixtures` | path | the `info` directory next to the recording's directory (`fixtures/ws/x.jsonl` uses `fixtures/info`) | `--replay-info` | Captured `/info` responses that stand in for upstream during a replay |
+
+With `--replay-pace strategy`, start with a fresh engine (`--no-persist`).
+The first book is available at startup. `POST /shadowbook/clock/advance`
+with `{}` releases through the next full book. `{"toMs":1795215810000}`
+requests an absolute exchange timestamp. Both return `timeMs` and `feedEnded`.
+The clock never rewinds or ticks while the strategy is thinking. Blocking
+SDK trades advance through their own latency. An action already in flight
+at EOF can settle against the final state. Sign with exchange-time nonces.
+For repeatability, use a single sequential client, a fixed seed and wallet,
+`--no-rate-limit` to disable the wall-time IP bucket, and no transport faults.
+See the [Python adapter](../tools/demo/README.md#drive-another-python-strategy).
+
+For this mode the visible depth, quotes and trade prints follow released
+events. The replay has no initial trade history. Daily statistics, premium
+and impact prices absent from the engine context are zero or null. Other
+fixture-backed requests still return static captures.
 
 In a replay, an `/info` request with no captured response fails with HTTP 500. The fixtures in this repository cover the official Python SDK and ccxt's default `load_markets`, including `metaAndAssetCtxs` for every builder dex (trimmed captures, issue #42). An unknown dex answers as on mainnet.
 
@@ -165,7 +181,7 @@ Engine settings that `serve` does not expose (from `EngineConfig::default`):
 | `--record <DIR>` | `<data dir>/recordings` | Replays record only when this is given |
 | `--no-record` | off | |
 | `--replay <RECORDING>` | none | Offline run against a recording |
-| `--replay-pace <PACE>` | `recorded` | `recorded` or `fast` |
+| `--replay-pace <PACE>` | `recorded` | `recorded`, `fast` or `strategy` |
 | `--replay-speed <RATE>` | `1.0` | |
 | `--replay-info <DIR>` | `info/` next to the recording's directory | |
 | `--admin-token <TOKEN>` | none | Also read from `SHADOWBOOK_ADMIN_TOKEN` |

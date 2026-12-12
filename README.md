@@ -224,7 +224,7 @@ cd tools/json-render-tui && npm ci --ignore-scripts && npm start      # SB_URL=h
 
 Each resting order shows `ahead~ 2.555 of 16.4 BTC`: of the size at its price, how much the engine estimates is in front of it. That is the queue model on screen, and it is an estimate (see [Accuracy](#accuracy)). The shaded band spans the queue bounds and the vertical line marks the estimate. The numbers come from `GET /shadowbook/accounts/<addr>/queue`. Both dashboards, `scope` and `report` exclude net deposits from session PnL.
 
-`tools/demo/demo.sh` wraps the rest: `start` (server, a demo bot on three coins, this dashboard and a web one), `replay`, `backtest` (the bot against the bundled recording at 20x) and `recorded` (that recording at a speed you can watch). Details in [tools/demo](tools/demo/) and [tools/json-render-tui](tools/json-render-tui/).
+`tools/demo/demo.sh` wraps the rest: `start` (server, a demo bot on three coins, this dashboard and a web one), `replay`, `backtest` (a repeatable run on the [strategy clock](tools/demo/README.md#drive-another-python-strategy)) and `recorded` (that recording at a speed you can watch). Details in [tools/demo](tools/demo/) and [tools/json-render-tui](tools/json-render-tui/).
 
 ## Scope
 

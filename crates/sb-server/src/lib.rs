@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 
 use sb_core::MarketEvent;
 use sb_engine::{Engine, EngineConfig};
+use sb_feed::replay::SteppedReplay;
 use sb_feed::{CoreConfig, Feed, FeedConfig, Pace};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
@@ -149,6 +150,11 @@ impl Server {
     /// [`Server::wait_for_metadata`]; a caller that can be interrupted (Ctrl-C) races it and
     /// calls [`Server::shutdown`], which closes the recording cleanly.
     pub async fn launch(cfg: ServerConfig) -> Result<Self, ServerError> {
+        if cfg.strategy_clock() && cfg.data_dir.is_some() {
+            return Err(ServerError::Runtime(runtime::RuntimeError::Clock(
+                "strategy replay requires a fresh engine. Use --no-persist and --record DIR".into(),
+            )));
+        }
         let listener = tokio::net::TcpListener::bind(cfg.listen)
             .await
             .map_err(io(format!("binding {}", cfg.listen)))?;
@@ -190,7 +196,7 @@ impl Server {
         };
 
         let timeout = Duration::from_millis(cfg.request_timeout_ms);
-        let (events, market) = match &cfg.replay {
+        let (events, market, strategy) = match &cfg.replay {
             Some(replay) => start_replay(replay, timeout)?,
             None => {
                 let feed_cfg = FeedConfig {
@@ -206,10 +212,15 @@ impl Server {
                     timeout,
                     cfg.max_coins,
                 );
-                (events, market)
+                (events, market, None)
             }
         };
 
+        let stepped = strategy.is_some();
+        let start_ms = strategy
+            .as_ref()
+            .and_then(SteppedReplay::next_time)
+            .unwrap_or_else(sb_feed::live::now_ms);
         let recorder = match cfg.recording_dir() {
             Some(dir) => {
                 let rcfg = sb_recorder::RecorderConfig {
@@ -219,14 +230,22 @@ impl Server {
                     compress_closed: true,
                     ..sb_recorder::RecorderConfig::new(dir)
                 };
-                let r = sb_recorder::Recorder::create(rcfg, &engine, sb_feed::live::now_ms())
+                let r = sb_recorder::Recorder::create(rcfg, &engine, start_ms)
                     .map_err(|e| ServerError::Recorder(e.to_string()))?;
                 tracing::info!(session = %r.dir().display(), "recording");
                 Some(r)
             }
             None => None,
         };
-        let rt = Runtime::spawn(engine, events, cfg.latency(), recorder);
+        let rt = Runtime::spawn_with_strategy(engine, events, cfg.latency(), recorder, strategy);
+        if stepped {
+            rt.apply(sb_recorder::Input::Event(MarketEvent::Meta {
+                time_ms: 0,
+                assets: market.cache().assets().to_vec(),
+            }))
+            .await?;
+            rt.advance(None).await?;
+        }
         let state: Shared = Arc::new(AppState {
             rt,
             market,
@@ -238,6 +257,10 @@ impl Server {
             cfg: cfg.clone(),
         });
 
+        if stepped {
+            // No wall-time refresh task can race the first client action.
+            refresh_oi_cap(&state, &mut None).await;
+        }
         let (stop, stopped) = watch::channel(false);
         let app = http::router(state.clone());
         let mut http_stop = stopped.clone();
@@ -273,7 +296,7 @@ impl Server {
         });
 
         // Mirror mainnet's open-interest cap list (trading-rules 4.3); in a replay the fixture's.
-        {
+        if !stepped {
             let state = state.clone();
             let mut stopped = stopped.clone();
             tokio::spawn(async move {
@@ -402,7 +425,7 @@ async fn save_snapshot(state: &Shared, dir: &Path) -> Result<(), ServerError> {
 fn start_replay(
     replay: &ReplayConfig,
     timeout: Duration,
-) -> Result<(mpsc::Receiver<MarketEvent>, Market), ServerError> {
+) -> Result<(mpsc::Receiver<MarketEvent>, Market, Option<SteppedReplay>), ServerError> {
     let dir = replay
         .info_fixtures
         .clone()
@@ -447,6 +470,16 @@ fn start_replay(
     }
 
     let pace = match replay.pace {
+        ReplayPace::Strategy => {
+            let strategy = SteppedReplay::open(&replay.recording)?;
+            let cache = strategy.visible().clone();
+            cache.set_meta(metas, assets);
+            return Ok((
+                mpsc::channel(1).1,
+                Market::replay(cache, fixtures, Duration::ZERO),
+                Some(strategy),
+            ));
+        }
         ReplayPace::Fast => Pace::AsFast,
         ReplayPace::Recorded => Pace::Recorded {
             speed: replay.speed,
@@ -470,7 +503,7 @@ fn start_replay(
             }
         }
     });
-    Ok((rx, Market::replay(cache, fixtures, timeout)))
+    Ok((rx, Market::replay(cache, fixtures, timeout), None))
 }
 
 /// Fetch `perpsAtOpenInterestCap` and hand the list to the engine when it changed.

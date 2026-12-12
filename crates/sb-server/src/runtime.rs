@@ -29,7 +29,7 @@
 //! ([`Recorder::clock`]): an idle server writes one line a second, not twenty. An annotation
 //! is answered only once its line has been handed to the operating system.
 //!
-//! When the feed's stream ends (a replay ran out of recording) the task keeps exchange time
+//! Outside strategy mode, when the feed's stream ends (a replay ran out of recording) the task keeps exchange time
 //! moving with a synthetic clock that follows the wall clock, so commands still land, against
 //! the last book of the recording.
 
@@ -43,6 +43,7 @@ use std::path::PathBuf;
 use crate::config::Latency;
 use sb_core::MarketEvent;
 use sb_engine::{Command, CommandOutcome, Effect, Engine, Submission};
+use sb_feed::replay::SteppedReplay;
 use sb_recorder::{Annotation, AnnotationRequest, Input, Recorder, SessionCapital, SessionMeta};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -71,6 +72,9 @@ pub enum MarketNote {
 /// Why the runtime could not answer.
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeError {
+    /// Invalid strategy-clock operation or unreadable recording.
+    #[error("strategy clock: {0}")]
+    Clock(String),
     /// The engine task has stopped.
     #[error("the engine task has stopped")]
     Closed,
@@ -97,6 +101,10 @@ pub struct RecordingInfo {
 }
 
 enum Msg {
+    Advance {
+        to_ms: Option<u64>,
+        reply: oneshot::Sender<Result<u64, RuntimeError>>,
+    },
     Submit {
         account: String,
         command: Command,
@@ -137,6 +145,16 @@ impl Runtime {
         latency: Latency,
         recorder: Option<Recorder>,
     ) -> Self {
+        Self::spawn_with_strategy(engine, events, latency, recorder, None)
+    }
+
+    pub(crate) fn spawn_with_strategy(
+        engine: Engine,
+        events: mpsc::Receiver<MarketEvent>,
+        latency: Latency,
+        recorder: Option<Recorder>,
+        strategy: Option<SteppedReplay>,
+    ) -> Self {
         let (tx, rx) = mpsc::channel(1024);
         let (effects, _) = broadcast::channel(4096);
         let (notes, _) = broadcast::channel(8192);
@@ -146,6 +164,7 @@ impl Runtime {
             dir: r.dir().to_path_buf(),
         });
         let task = Task {
+            strategy,
             capital: SessionCapital::new(&engine),
             recorder,
             feed_ended: feed_ended.clone(),
@@ -167,13 +186,22 @@ impl Runtime {
         }
     }
 
+    /// Advance a strategy replay to an absolute exchange time or to the next book.
+    pub async fn advance(&self, to_ms: Option<u64>) -> Result<u64, RuntimeError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Msg::Advance { to_ms, reply })
+            .await
+            .map_err(|_| RuntimeError::Closed)?;
+        rx.await.map_err(|_| RuntimeError::Closed)?
+    }
+
     /// The session being recorded, if any.
     pub fn recording(&self) -> Option<&RecordingInfo> {
         self.recording.as_ref()
     }
 
-    /// True once the market event stream has ended (a replay ran out of recording) and exchange
-    /// time follows the wall clock.
+    /// True once the recording runs out. Strategy replays stay paused at EOF.
     pub fn feed_ended(&self) -> bool {
         self.feed_ended.load(Ordering::Relaxed)
     }
@@ -295,6 +323,7 @@ impl Runtime {
 }
 
 struct Task {
+    strategy: Option<SteppedReplay>,
     capital: SessionCapital,
     recorder: Option<Recorder>,
     feed_ended: Arc<AtomicBool>,
@@ -313,7 +342,7 @@ impl Task {
         let mut ticker = tokio::time::interval(Duration::from_millis(50));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            let feed_open = self.synthetic_since.is_none();
+            let feed_open = self.strategy.is_none() && self.synthetic_since.is_none();
             tokio::select! {
                 ev = events.recv(), if feed_open => match ev {
                     Some(ev) => {
@@ -341,7 +370,7 @@ impl Task {
                     }
                     None => break,
                 },
-                _ = ticker.tick(), if !feed_open => self.synthetic_tick(),
+                _ = ticker.tick(), if self.synthetic_since.is_some() => self.synthetic_tick(),
             }
             if let Some(r) = self.recorder.as_mut()
                 && let Err(e) = r.flush()
@@ -400,8 +429,56 @@ impl Task {
         }
     }
 
+    // A blocking SDK call cannot send another advance while waiting for a reply.
+    // Drain exactly through its arrival (including all prints at that time) and
+    // issue a Clock to release the pending command. Never sleep or skip a print.
+    fn advance(&mut self, mut target: Option<u64>) -> Result<u64, RuntimeError> {
+        if self.strategy.is_none() {
+            return Err(RuntimeError::Clock(
+                "requires --replay-pace strategy".into(),
+            ));
+        }
+        if target.is_some_and(|t| t < self.engine.now()) {
+            return Err(RuntimeError::Clock(
+                "cannot rewind a running session".into(),
+            ));
+        }
+        loop {
+            let source = self.strategy.as_mut().expect("checked above");
+            let Some(at) = source.next_time() else {
+                // Only an outstanding action can take the clock beyond the final
+                // frame. An explicit seek past EOF stops at the recording boundary.
+                if self.engine.pending_commands() == 0 {
+                    target = None;
+                }
+                self.feed_ended.store(true, Ordering::Relaxed);
+                break;
+            };
+            if target.is_some_and(|t| at > t) {
+                break;
+            }
+            let event = source
+                .release()
+                .map_err(|err| RuntimeError::Clock(err.to_string()))?
+                .expect("next_time is present");
+            if target.is_none() && matches!(event, MarketEvent::Book { .. }) {
+                target = Some(at.max(self.engine.now()));
+            }
+            self.on_event(&event);
+        }
+        if let Some(time_ms) = target
+            && (time_ms > self.engine.now() || self.engine.pending_commands() > 0)
+        {
+            self.on_event(&MarketEvent::Clock { time_ms });
+        }
+        Ok(self.engine.now())
+    }
+
     fn on_msg(&mut self, msg: Msg) {
         match msg {
+            Msg::Advance { to_ms, reply } => {
+                let _ = reply.send(self.advance(to_ms));
+            }
             Msg::View(f) => f(&self.engine, &self.capital),
             Msg::Apply { input, reply } => {
                 let (changed, fx) = input.apply(&mut self.engine);
@@ -460,6 +537,12 @@ impl Task {
                     let input = Input::Submit(submission);
                     input.apply(&mut self.engine);
                     self.record(&input, &[]);
+                    if self.strategy.is_some()
+                        && let Err(e) = self.advance(Some(apply_at))
+                    {
+                        tracing::error!(%e, "strategy replay failed");
+                        self.pending.remove(&request_id);
+                    }
                 }
             }
         }

@@ -154,7 +154,15 @@ pub async fn handle(state: &AppState, body: Value) -> Reply {
     };
 
     // 3. Signer -> account (ARCHITECTURE, Signer resolution).
-    let wall = state.wall_ms();
+    // The strategy driver signs with recording-time nonces.
+    let wall = if state.cfg.strategy_clock() {
+        match state.rt.view(eng::Engine::now).await {
+            Ok(t) => t,
+            Err(e) => return err(format!("Shadowbook: {e}")),
+        }
+    } else {
+        state.wall_ms()
+    };
     let needs_no_account = matches!(
         typed,
         Action::L1(L1Action::SetReferrer { .. } | L1Action::Noop)

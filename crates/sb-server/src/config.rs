@@ -106,6 +106,8 @@ pub enum ReplayPace {
     Recorded,
     /// As fast as the engine consumes it.
     Fast,
+    /// Pause at each decision. A synchronous submission consumes only its modelled delay.
+    Strategy,
 }
 
 /// Run against a recording instead of mainnet.
@@ -286,5 +288,14 @@ impl ServerConfig {
         self.record_dir
             .clone()
             .or_else(|| self.data_dir.as_ref().map(|d| d.join("recordings")))
+    }
+}
+
+impl ServerConfig {
+    /// Whether the strategy owns exchange time.
+    pub fn strategy_clock(&self) -> bool {
+        self.replay
+            .as_ref()
+            .is_some_and(|r| r.pace == ReplayPace::Strategy)
     }
 }

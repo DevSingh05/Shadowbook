@@ -171,3 +171,127 @@ pub fn spawn_replay(
     });
     Ok((rx, cache))
 }
+
+/// A single-reader replay with an explicit release boundary. The decoding core
+/// reads ahead to reorder frames. Never expose that cache to a strategy.
+pub struct SteppedReplay {
+    source: Replay<BufReader<File>>,
+    next: Option<MarketEvent>,
+    visible: MarketCache,
+}
+
+impl SteppedReplay {
+    /// Open a recording and prime one event without publishing anything.
+    pub fn open(path: &Path) -> Result<Self, FeedError> {
+        let mut source = Replay::open(path, CoreConfig::default())?;
+        let next = source.next().transpose()?;
+        if next.is_none() {
+            return Err(FeedError::Decode("no market events in recording".into()));
+        }
+        Ok(Self {
+            source,
+            next,
+            visible: MarketCache::new(),
+        })
+    }
+
+    /// The strategy's view contains only events already released.
+    pub fn visible(&self) -> &MarketCache {
+        &self.visible
+    }
+
+    /// Exchange timestamp of the next event, or None at EOF.
+    pub fn next_time(&self) -> Option<u64> {
+        self.next.as_ref().map(MarketEvent::time_ms)
+    }
+
+    /// Release one event. Rebuild wire state from that event, never a later book.
+    pub fn release(&mut self) -> Result<Option<MarketEvent>, FeedError> {
+        use sb_types::Num;
+        use sb_types::common::{Level, PerpAssetCtx};
+        use sb_types::ws::WsBbo;
+        let Some(event) = self.next.take() else {
+            return Ok(None);
+        };
+        let time = event.time_ms();
+        if let Some(coin) = event.coin() {
+            self.visible.update(coin, |c| {
+                c.updated_local_ms = time;
+                match &event {
+                    MarketEvent::Book { bids, asks, .. } => {
+                        let book = crate::book::BookState {
+                            coin: coin.into(),
+                            time,
+                            bids: bids.clone(),
+                            asks: asks.clone(),
+                        }
+                        .to_l2_book();
+                        c.book = Some(book);
+                    }
+                    MarketEvent::Bbo { bid, ask, .. } => {
+                        let level = |l: &sb_core::Level| Level {
+                            px: Num(l.px),
+                            sz: Num(l.sz),
+                            n: l.n,
+                        };
+                        c.bbo = Some(WsBbo {
+                            coin: coin.into(),
+                            time,
+                            bbo: [bid.as_ref().map(level), ask.as_ref().map(level)],
+                        });
+                    }
+                    MarketEvent::Trade { tid, hash, .. } => {
+                        // Recover the participant addresses only for this released print.
+                        if let Some(mut row) = self
+                            .source
+                            .cache()
+                            .recent_trades(coin)
+                            .into_iter()
+                            .find(|t| t.tid == *tid && t.hash == *hash)
+                        {
+                            row.time = time;
+                            c.trades.push_back(row);
+                            if c.trades.len() > CoreConfig::default().recent_trades {
+                                c.trades.pop_front();
+                            }
+                        }
+                    }
+                    MarketEvent::AssetCtx {
+                        funding,
+                        open_interest,
+                        mark_px,
+                        oracle_px,
+                        mid_px,
+                        ..
+                    } => {
+                        // MarketEvent has no daily statistics or impact-price series.
+                        c.ctx = Some(PerpAssetCtx {
+                            funding: Num(*funding),
+                            open_interest: Num(*open_interest),
+                            mark_px: Num(*mark_px),
+                            oracle_px: Num(*oracle_px),
+                            mid_px: mid_px.map(Num),
+                            prev_day_px: Num::ZERO,
+                            day_ntl_vlm: Num::ZERO,
+                            day_base_vlm: Num::ZERO,
+                            premium: None,
+                            impact_pxs: None,
+                        });
+                    }
+                    MarketEvent::Gap { .. } => {
+                        c.book = None;
+                        c.bbo = None;
+                    }
+                    _ => {}
+                }
+            });
+        } else if matches!(event, MarketEvent::Gap { .. }) {
+            self.visible.update_all(|c| {
+                c.book = None;
+                c.bbo = None;
+            });
+        }
+        self.next = self.source.next().transpose()?;
+        Ok(Some(event))
+    }
+}
