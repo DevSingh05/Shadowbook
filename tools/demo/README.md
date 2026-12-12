@@ -19,8 +19,9 @@ tools/demo/demo.sh start
 | `demo.sh recorded` | A second server on port 3002 playing that recording at half speed, a bot on it, and the terminal dashboard |
 | `demo.sh stop` | Stops everything the demo started |
 
-`start` and `recorded` open Terminal windows through AppleScript, so they need macOS; elsewhere
-they print the commands to run. Set `SB_PYTHON` to the Python that has the SDK if it is not
+The launcher builds the optimized release binary with Cargo. `start` and `recorded` open
+Terminal windows on macOS. Elsewhere they start a detached tmux session and print
+its attach command, or print separate commands when tmux is unavailable. Set `SB_PYTHON` to the Python that has the SDK if it is not
 `python3`.
 
 ## What the pieces are
@@ -29,7 +30,7 @@ they print the commands to run. Set `SB_PYTHON` to the Python that has the SDK i
   random direction, and keeps a stop loss and a take profit on its position. Its key is random
   and thrown away. `--coins`, `--sleep` and `--until-feed-ends` are what `backtest` uses.
 - **`dashboard/index.html`** is a single page that polls the server: the book ladder, a price
-  chart with fills and orders, the account, an equity curve, open orders and fills, with a coin
+  chart with fills and orders, the account, a deposit-adjusted PnL curve, open orders and fills, with a coin
   and an account selector. Serve the folder with any static server.
 
 ## Reading the backtest
