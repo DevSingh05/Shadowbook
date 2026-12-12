@@ -51,3 +51,25 @@ java -cp tla2tools.jar tlc2.TLC -config FeedBookSync.cfg FeedBookSync.tla
 ```
 
 CI runs this on every push (the `formal` job in `.github/workflows/ci.yml`), with the checker pinned by checksum.
+
+## OrderLifecycle
+
+`OrderLifecycle.tla` tracks an order for four lots, including partial fills, a
+waiting trigger, rejection at admission or execution, and an outstanding
+cancel. Each trade may take any remaining number of lots. A cancel can
+arrive before, between or after trades. Only delivery of a pending cancel
+is assumed fair. A terminal order may have no further action, so the
+configuration permits deadlock and checks terminal immutability explicitly.
+
+```sh
+cd docs/formal
+java -cp tla2tools.jar tlc2.TLC -config OrderLifecycle.cfg OrderLifecycle.tla
+```
+
+TLC 2.19 visited 24 states on 2026-12-12. Changing `Arrive` to reopen a
+closed order violates `NoReopen`. In `crates/sb-engine/tests/review.rs`,
+five seeded runs of 3,000 decisions check terminal orders, cumulative fills
+and exact cash conservation after each step. The test replays the saved
+inputs and checks the effects and serialized final engine. Injecting an
+open update after cancellation failed the Rust check on order 1. The
+separate `latency.rs` tests cover both orderings of a cancel and fill.

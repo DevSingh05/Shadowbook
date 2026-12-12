@@ -112,3 +112,6 @@ jobs:
       - name: FeedBookSync
         working-directory: docs/formal
         run: java -cp "$RUNNER_TEMP/tla2tools.jar" tlc2.TLC -nowarning -metadir "$RUNNER_TEMP/tlc" -config FeedBookSync.cfg FeedBookSync.tla
+      - name: OrderLifecycle
+        working-directory: docs/formal
+        run: java -cp "$RUNNER_TEMP/tla2tools.jar" tlc2.TLC -nowarning -metadir "$RUNNER_TEMP/orders" -config OrderLifecycle.cfg OrderLifecycle.tla

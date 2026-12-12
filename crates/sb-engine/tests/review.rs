@@ -241,6 +241,11 @@ impl Shadow {
     }
 }
 
+enum ReplayInput {
+    Event(MarketEvent),
+    Execute(Submission),
+}
+
 /// Drives an engine with a pseudo-random but deterministic stream of market events and commands
 /// for three accounts in two coins, and keeps the books of every fill, funding payment and
 /// liquidation. Accounts A and B are well funded; C is small and trades at high leverage, so it
@@ -263,6 +268,9 @@ struct Driver {
     trigger_fills: usize,
     isolated_fills: usize,
     all_fx: Vec<Effect>,
+    inputs: Vec<ReplayInput>,
+    terminal: std::collections::BTreeSet<Oid>,
+    executed: BTreeMap<Oid, (Decimal, Decimal)>,
 }
 
 const START: Decimal = dec!(250000);
@@ -293,25 +301,44 @@ impl Driver {
             trigger_fills: 0,
             isolated_fills: 0,
             all_fx: Vec::new(),
+            inputs: vec![ReplayInput::Event(MarketEvent::Meta {
+                time_ms: 1,
+                assets: metas(),
+            })],
+            terminal: Default::default(),
+            executed: Default::default(),
         };
         for a in ACCOUNTS {
             let start = if a == C { START_C } else { START };
             d.deposits.insert(a.to_string(), start);
-            let fx = e.execute(Submission {
-                request_id: 0,
-                account: a.into(),
-                apply_at: 0,
-                command: Command::CreateAccount {
-                    balance: Some(start),
+            let fx = d.execute(
+                &mut e,
+                Submission {
+                    request_id: 0,
+                    account: a.into(),
+                    apply_at: 0,
+                    command: Command::CreateAccount {
+                        balance: Some(start),
+                    },
+                    tx_hash: None,
                 },
-                tx_hash: None,
-            });
+            );
             d.absorb(&e, fx);
         }
         for c in [BTC, ETH] {
             d.publish_book(&mut e, c);
         }
         (e, d)
+    }
+
+    fn execute(&mut self, e: &mut Engine, sub: Submission) -> Vec<Effect> {
+        self.inputs.push(ReplayInput::Execute(sub.clone()));
+        e.execute(sub)
+    }
+
+    fn event(&mut self, e: &mut Engine, ev: MarketEvent) -> Vec<Effect> {
+        self.inputs.push(ReplayInput::Event(ev.clone()));
+        e.apply_event(&ev)
     }
 
     fn tick(coin: &str) -> Decimal {
@@ -335,12 +362,12 @@ impl Driver {
             bids.push((mid - k * tick, self.lot(coin) * dec!(3)));
             asks.push((mid + k * tick, self.lot(coin) * dec!(3)));
         }
-        let fx = e.apply_event(&book(coin, self.t, &bids, &asks));
+        let fx = self.event(e, book(coin, self.t, &bids, &asks));
         self.absorb(e, fx);
         // Mark and oracle deliberately off the mid and off each other.
         let mark = mid + tick * dec!(0.37);
         let oracle = mid - tick * dec!(2.11);
-        let fx = e.apply_event(&ctx(coin, self.t, mark, oracle));
+        let fx = self.event(e, ctx(coin, self.t, mark, oracle));
         self.absorb(e, fx);
     }
 
@@ -348,7 +375,30 @@ impl Driver {
     fn absorb(&mut self, e: &Engine, fx: Vec<Effect>) {
         for x in &fx {
             match x {
+                Effect::OrderUpdate { order } => {
+                    // Triggered is a notification; the child may still rest.
+                    if matches!(order.status, OrderStatus::Open | OrderStatus::Triggered) {
+                        assert!(
+                            !self.terminal.contains(&order.oid),
+                            "reopened {}",
+                            order.oid
+                        );
+                    } else {
+                        self.terminal.insert(order.oid);
+                    }
+                }
                 Effect::Fill { account, fill } => {
+                    assert!(!self.terminal.contains(&fill.oid), "late fill {}", fill.oid);
+                    let o = e.order_status(account, &OrderRef::Oid(fill.oid)).unwrap();
+                    // Zero-size position TP/SL orders take their size at trigger time.
+                    let cap = if o.is_position_tpsl && o.orig_sz.is_zero() {
+                        fill.start_position.abs()
+                    } else {
+                        o.orig_sz
+                    };
+                    let (total, original) = self.executed.entry(fill.oid).or_insert((ZERO, cap));
+                    *total += fill.sz;
+                    assert!(*total <= *original, "overfill {o:?}");
                     let l = self.ledger.entry(account.clone()).or_default();
                     l.1 += fill.fee + fill.builder_fee.unwrap_or_default();
                     let s = self
@@ -479,6 +529,10 @@ impl Driver {
     fn check(&self, e: &Engine) {
         for a in ACCOUNTS {
             let Some(acct) = e.account(a) else { continue };
+            assert!(
+                acct.open_orders.is_disjoint(&self.terminal),
+                "terminal order on book"
+            );
             let (pnl, fees, funding, adjust) = self.ledger.get(a).cloned().unwrap_or_default();
             let start = self.deposits.get(a).copied().unwrap_or_default() + adjust;
             let mut cost_basis = ZERO;
@@ -543,13 +597,16 @@ impl Driver {
 
     fn command(&mut self, e: &mut Engine, account: &str, command: Command) {
         self.req += 1;
-        let fx = e.execute(Submission {
-            request_id: self.req,
-            account: account.into(),
-            apply_at: self.t,
-            command,
-            tx_hash: None,
-        });
+        let fx = self.execute(
+            e,
+            Submission {
+                request_id: self.req,
+                account: account.into(),
+                apply_at: self.t,
+                command,
+                tx_hash: None,
+            },
+        );
         self.absorb(e, fx);
     }
 
@@ -618,7 +675,7 @@ impl Driver {
                 let depth = Decimal::from(1 + self.rng.below(3));
                 let px = mid + aggressor.sign() * tick * depth;
                 let sz = self.lot(coin) * dec!(2);
-                let fx = e.apply_event(&trade(coin, self.t, px, sz, aggressor));
+                let fx = self.event(e, trade(coin, self.t, px, sz, aggressor));
                 self.absorb(e, fx);
             }
             70..=84 => {
@@ -649,12 +706,15 @@ impl Driver {
                 let oracle = mid - tick * dec!(1.3);
                 let hour = self.t / 3_600_000 * 3_600_000 + 3_600_000;
                 self.t = hour;
-                let fx = e.apply_event(&MarketEvent::FundingSettlement {
-                    coin: coin.into(),
-                    time_ms: hour,
-                    rate,
-                    oracle_px: oracle,
-                });
+                let fx = self.event(
+                    e,
+                    MarketEvent::FundingSettlement {
+                        coin: coin.into(),
+                        time_ms: hour,
+                        rate,
+                        oracle_px: oracle,
+                    },
+                );
                 self.absorb(e, fx);
             }
             90..=93 => {
@@ -670,12 +730,10 @@ impl Driver {
             }
             94..=96 => {
                 let b = self.lot(coin);
-                let fx = e.apply_event(&bbo(
-                    coin,
-                    self.t,
-                    (mid - tick, b),
-                    (mid + tick, b * dec!(2)),
-                ));
+                let fx = self.event(
+                    e,
+                    bbo(coin, self.t, (mid - tick, b), (mid + tick, b * dec!(2))),
+                );
                 self.absorb(e, fx);
             }
             97..=99 => {
@@ -775,6 +833,19 @@ fn cash_is_conserved_over_long_random_sequences() {
         for _ in 0..3000 {
             d.step(&mut e);
         }
+        let mut replay = Engine::default();
+        let mut outputs = d.all_fx.iter();
+        for input in &d.inputs {
+            let fx = match input {
+                ReplayInput::Event(ev) => replay.apply_event(ev),
+                ReplayInput::Execute(cmd) => replay.execute(cmd.clone()),
+            };
+            for effect in fx {
+                assert_eq!(outputs.next(), Some(&effect));
+            }
+        }
+        assert!(outputs.next().is_none());
+        assert!(serde_json::to_vec(&e).unwrap() == serde_json::to_vec(&replay).unwrap());
         // The sequence must actually have exercised the interesting paths.
         assert!(d.fills > 500, "fills {}", d.fills);
         assert!(d.maker_fills > 30, "maker fills {}", d.maker_fills);
