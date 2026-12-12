@@ -32,6 +32,8 @@
 
 #![warn(missing_docs)]
 
+mod capital;
+pub use capital::{Capital, SessionCapital};
 pub mod format;
 pub mod reader;
 pub mod replay;

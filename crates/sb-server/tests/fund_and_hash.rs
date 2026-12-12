@@ -242,3 +242,28 @@ async fn frontend_market_executes_as_ioc() {
         .await;
     assert_eq!(open, json!([]));
 }
+
+#[tokio::test]
+async fn dashboard_pnl_survives_funding_and_restarts_on_reset() {
+    let t = start().await;
+    let w = Wallet::new(49, Source::Testnet);
+    let path = format!("/shadowbook/accounts/{}", w.address);
+    let r = t
+        .exchange(&w.l1(order_action(vec![limit(0, true, "60000", "0.001", "Ioc")])))
+        .await;
+    assert!(statuses(&r)[0]["filled"].is_object());
+    let before = t.get("/shadowbook/accounts").await;
+    let pnl = &before[0]["pnl"];
+    assert!(pnl.as_str().unwrap().parse::<f64>().unwrap() < 0.0);
+    let (_, row) = t
+        .post(&format!("{path}/fund"), &json!({"amount":"80000"}))
+        .await;
+    assert_eq!(row["pnl"], *pnl);
+    assert_eq!(row["netDeposits"], "80000.0");
+    let (_, row) = t
+        .post(&format!("{path}/reset"), &json!({"balance":"7200"}))
+        .await;
+    assert_eq!(row["startEquity"], "7200.0");
+    assert_eq!(row["pnl"], "0.0");
+    assert_eq!(row["netDeposits"], "0.0");
+}

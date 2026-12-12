@@ -61,3 +61,12 @@ totals per price and not individual orders. The numbers come from
 - The Fund buttons add paper money, and `shadowbook report` counts deposits as profit.
 - Dependencies are pinned to exact versions. `--ignore-scripts` skips their install scripts;
   none are needed.
+
+The solid part of a queue bar is ahead even under the optimistic estimate.
+The shaded band spans the optimistic and pessimistic bounds. The vertical
+marker shows the point estimate. Session PnL comes from the server and
+excludes deposits and transfers into or out of the default perp balance.
+
+Run `node test/frames.mjs` after installing dependencies to compare seven
+offline frames, keyboard paths and the web dashboard with a funded account.
+Use `node test/frames.mjs --update` to capture intentional layout changes.

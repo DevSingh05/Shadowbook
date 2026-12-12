@@ -575,6 +575,39 @@ fn pnl_is_measured_from_the_last_reset() {
         },
     )
     .unwrap();
+    // Same timestamp as the reset: both operations must count in log order.
+    for (id, command) in [
+        Command::Fund {
+            amount: Decimal::from(80000),
+        },
+        Command::Transfer {
+            from: sb_engine::Pool::Perp(String::new()),
+            to: sb_engine::Pool::Spot,
+            token: sb_engine::TokenRef {
+                name: "USDC".into(),
+                index: 0,
+            },
+            amount: Decimal::from(1000),
+        },
+        Command::Fund {
+            amount: Decimal::NEGATIVE_ONE,
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        rec.apply(
+            &mut engine,
+            Input::Execute(Submission {
+                request_id: id as u64 + 2,
+                account: A.into(),
+                apply_at: t0 + 10_000,
+                command,
+                tx_hash: None,
+            }),
+        )
+        .unwrap();
+    }
     rec.apply(&mut engine, clock(t0 + 20_000)).unwrap();
     let dir = rec.dir().to_path_buf();
     rec.finish(&engine).unwrap();
@@ -583,6 +616,16 @@ fn pnl_is_measured_from_the_last_reset() {
     assert_eq!(m.starting_equity(A), Some(1000.0));
     assert_eq!(m.baseline_equity(A, t0 + 5_000), Some(1000.0));
     assert_eq!(m.baseline_equity(A, t0 + 15_000), Some(500.0));
+    assert_eq!(m.net_deposits(A, t0 + 5000), 0.0);
+    assert_eq!(m.net_deposits(A, t0 + 15000), 79000.0);
+    assert_eq!(
+        m.pnl(A, m.end_ms, m.equity_at(A, m.end_ms).unwrap()),
+        Some(0.0)
+    );
+    let r = sb_tui::Report::of(&m, "reset");
+    assert_eq!(r.accounts[0].net_deposits, 79000.0);
+    assert_eq!(r.accounts[0].pnl, 0.0);
+    assert_eq!(r.accounts[0].max_drawdown, 0.0);
     assert_eq!(m.last_reset(A, t0 + 15_000), Some((t0 + 10_000, 500.0)));
     assert_eq!(
         m.peak_equity(A, t0 + 15_000),

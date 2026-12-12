@@ -200,7 +200,7 @@ Served under `/shadowbook/` on the same listener. Loopback callers only, unless 
 |---|---|
 | `GET /shadowbook/health` | |
 | `GET /shadowbook/config` | |
-| `GET /shadowbook/accounts` | |
+| `GET /shadowbook/accounts` | Each row includes `startEquity`, `netDeposits` and `pnl` for the default perp clearinghouse since startup or the last reset |
 | `POST /shadowbook/accounts` | `{address, balance?}` |
 | `POST /shadowbook/accounts/<addr>/fund` | `{amount}` |
 | `POST /shadowbook/accounts/<addr>/reset` | `{balance?}` |

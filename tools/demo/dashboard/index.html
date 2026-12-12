@@ -54,6 +54,9 @@
   .tag { font-size: 10px; padding: 1px 5px; border: 1px solid var(--line); color: var(--dim); }
   .tag.taker { color: var(--blue); border-color: var(--blue); }
   .tag.maker { color: var(--amber); border-color: var(--amber); }
+  .queue { display: inline-block; width: 74px; height: 6px; margin-right: 6px; position: relative; background: var(--line); }
+  .queue i { position: absolute; top: 0; bottom: 0; background: var(--amber); opacity: .45; }
+  .queue b { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--text); }
   .empty { padding: 14px 12px; color: var(--dim); }
   .legend { display: flex; gap: 14px; padding: 6px 12px; color: var(--dim); font-size: 11px; }
   .legend i { display: inline-block; width: 10px; height: 2px; vertical-align: middle; margin-right: 5px; }
@@ -92,12 +95,12 @@
     <div class="kv mono" id="kv"></div>
   </section>
   <section class="panel" id="equity">
-    <h2>Equity <em class="mono" id="pnl"></em></h2>
+    <h2>Session PnL <em class="mono" id="pnl"></em></h2>
     <canvas id="ec" data-h="150"></canvas>
   </section>
   <section class="panel" id="orders">
     <h2>Open orders <em class="mono" id="ocount"></em></h2>
-    <div class="scroll"><table class="mono"><thead><tr><th>Coin</th><th>Type</th><th>Side</th><th>Price</th><th>Size</th></tr></thead><tbody id="olist"></tbody></table></div>
+    <div class="scroll"><table class="mono"><thead><tr><th>Coin</th><th>Type</th><th>Side</th><th>Price</th><th>Size</th><th title="Band shows the queue bounds. The marker is the estimate.">Ahead ~</th></tr></thead><tbody id="olist"></tbody></table></div>
   </section>
   <section class="panel" id="fills">
     <h2>Fills <em class="mono" id="fcount"></em></h2>
@@ -118,10 +121,10 @@ let pd = 0;           // price decimals of the selected coin, read from its book
 const px = (v, extra = 0) => fmt(v, pd + extra);
 const midsBy = {};    // coin -> [[t, mid]], kept for every coin so switching shows history
 let mids = [];        // the selected coin's series
-const equity = {};    // user -> [[t, eq]]
+const profits = new Map();
 let lastFills = [], lastOrders = [], lastSt = null, lastBook = null, n = 0;
 
-$("acct").onchange = e => { user = e.target.value; };
+$("acct").onchange = e => { user = e.target.value; lastSt = null; tick(); };
 $("coin").value = coin;
 $("coin").onchange = e => { coin = e.target.value; lastSt = null; tick(); };
 
@@ -171,8 +174,20 @@ function drawPrice() {
   $("chartinfo").textContent = `last ${Math.round((t1 - t0) / 1000)} s`;
 }
 
+function queueBar(q) {
+  if (q?.ahead == null) return "–";
+  const scale = Math.max(+q.level_sz || 0, +q.ahead, +q.ahead_hi || 0, 1e-12);
+  const percent = x => Math.max(0, Math.min(100, 100 * x / scale));
+  const low = percent(+q.ahead_lo || 0), high = q.ahead_hi == null ? 100 : percent(+q.ahead_hi);
+  const bounds = fmt(q.ahead_lo, 4) + " – " + (q.ahead_hi == null ? "unknown" : fmt(q.ahead_hi, 4));
+  return `<span title="Queue ahead: ${bounds}"><span class="queue"><i style="left:${low}%;width:${high - low}%"></i><b style="left:${percent(+q.ahead)}%"></b></span>${fmt(q.ahead, 4)}</span>`;
+}
+
 function drawEquity() {
-  const c = $("ec"), [g, w, h] = setupCanvas(c), s = equity[user] || [];
+  const c = $("ec"), [g, w, h] = setupCanvas(c), s = profits.get(user) || [];
+  const pnl = s.at(-1)?.[1];
+  $("pnl").className = "mono " + (pnl >= 0 ? "bid" : "ask");
+  $("pnl").textContent = pnl == null ? "–" : (pnl >= 0 ? "+" : "") + fmt(pnl, 4) + " USDC";
   if (s.length < 2) return;
   const vals = s.map(e => e[1]), lo = Math.min(...vals), hi = Math.max(...vals), span = (hi - lo) || 0.01;
   const X = i => 50 + i / (s.length - 1) * (w - 60), Y = v => 10 + (hi - v) / span * (h - 25);
@@ -180,7 +195,7 @@ function drawEquity() {
   const grad = g.createLinearGradient(0, 0, 0, h); grad.addColorStop(0, "rgba(225,6,0,.35)"); grad.addColorStop(1, "rgba(225,6,0,0)");
   g.beginPath(); s.forEach((e, i) => i ? g.lineTo(X(i), Y(e[1])) : g.moveTo(X(i), Y(e[1]))); g.lineTo(X(s.length - 1), h); g.lineTo(X(0), h); g.closePath(); g.fillStyle = grad; g.fill();
   g.beginPath(); s.forEach((e, i) => i ? g.lineTo(X(i), Y(e[1])) : g.moveTo(X(i), Y(e[1]))); g.strokeStyle = "#e10600"; g.lineWidth = 1.5; g.stroke();
-  const pnl = vals[vals.length - 1] - 10000; $("pnl").innerHTML = `<span class="${pnl >= 0 ? "bid" : "ask"}">${pnl >= 0 ? "+" : ""}${fmt(pnl, 4)} USDC</span>`;
+
 }
 
 async function tick() {
@@ -210,9 +225,19 @@ async function tick() {
     $("mid").textContent = px(mid, 1);
 
     if (user && (n++ % 2 === 0 || !lastSt)) {
-      let [st, orders, fills] = await Promise.all([info({ type: "clearinghouseState", user }), info({ type: "frontendOpenOrders", user }), info({ type: "userFills", user })]);
+      const selected = user;
+      let [st, orders, fills, queues] = await Promise.all([info({ type: "clearinghouseState", user }), info({ type: "frontendOpenOrders", user }), info({ type: "userFills", user }), admin(`accounts/${encodeURIComponent(user)}/queue`).catch(() => [])]);
+      if (selected !== user) return;
+      const byOid = new Map((Array.isArray(queues) ? queues : []).map(q => [q.oid, q.queue]));
       if (!Array.isArray(orders)) orders = []; if (!Array.isArray(fills)) fills = []; lastOrders = orders; lastFills = fills; lastSt = st;
-      const eq = +st.marginSummary.accountValue; (equity[user] ||= []).push([Date.now(), eq]); if (equity[user].length > 900) equity[user].shift();
+      const eq = +st.marginSummary.accountValue;
+      const account = accounts.find(a => a.address === user);
+      if (account?.pnl != null) {
+        const series = profits.get(user) || [];
+        series.push([Date.now(), +account.pnl]);
+        if (series.length > 900) series.shift();
+        profits.set(user, series);
+      }
       $("eq").textContent = fmt(eq, 4);
       const p = (st.assetPositions.find(x => x.position.coin === coin) || {}).position;
       $("kv").innerHTML = [
@@ -223,9 +248,10 @@ async function tick() {
         ["Liquidation", p && p.liquidationPx ? px(p.liquidationPx) : "–"],
         ["Margin used", fmt(st.marginSummary.totalMarginUsed, 2)],
         ["Withdrawable", fmt(st.withdrawable, 2)],
+        ["Net deposits", fmt(account?.netDeposits, 2)],
       ].map(([k, v]) => `<b>${k}</b><span>${v}</span>`).join("");
       $("ocount").textContent = orders.length;
-      $("olist").innerHTML = orders.length ? orders.map(o => `<tr><td>${o.coin}</td><td>${o.orderType}</td><td class="${o.side === "B" ? "bid" : "ask"}">${o.side === "B" ? "buy" : "sell"}</td><td>${+(o.isTrigger ? o.triggerPx : o.limitPx)}</td><td>${o.sz}</td></tr>`).join("") : `<tr><td colspan="5" class="empty">no open orders</td></tr>`;
+      $("olist").innerHTML = orders.length ? orders.map(o => `<tr><td>${o.coin}</td><td>${o.orderType}</td><td class="${o.side === "B" ? "bid" : "ask"}">${o.side === "B" ? "buy" : "sell"}</td><td>${+(o.isTrigger ? o.triggerPx : o.limitPx)}</td><td>${o.sz}</td><td>${queueBar(byOid.get(o.oid))}</td></tr>`).join("") : `<tr><td colspan="6" class="empty">no open orders</td></tr>`;
       $("fcount").textContent = fills.length;
       $("flist").innerHTML = fills.length ? fills.slice(0, 60).map(x => `<tr><td class="dim">${new Date(x.time).toLocaleTimeString()}</td><td>${x.coin}</td><td class="${x.side === "B" ? "bid" : "ask"}">${x.dir}</td><td>${+x.px}</td><td>${x.sz}</td><td><span class="tag ${x.crossed ? "taker" : "maker"}">${x.crossed ? "taker · book walk" : "maker · queue"}</span></td><td>${(+x.fee).toFixed(4)}</td><td class="${+x.closedPnl > 0 ? "bid" : +x.closedPnl < 0 ? "ask" : "dim"}">${(+x.closedPnl).toFixed(4)}</td></tr>`).join("") : `<tr><td colspan="8" class="empty">no fills yet</td></tr>`;
       const mine = new Set(orders.filter(o => !o.isTrigger && o.coin === coin).map(o => +o.limitPx));

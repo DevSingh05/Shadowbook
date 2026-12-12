@@ -10,7 +10,7 @@ use std::path::Path;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use sb_engine::{Effect, Fill, QueueSource};
-use sb_recorder::{Annotation, Error, Input, Session, StateAt};
+use sb_recorder::{Annotation, Error, Input, Session, SessionCapital, StateAt};
 
 /// How a fill got its liquidity. Only `Taker` and `Liquidation` fills are certain: a resting
 /// order's place in the queue is estimated from the mirrored book (`Queue`), or inferred from
@@ -137,6 +137,9 @@ pub struct Model {
     pub active: BTreeSet<String>,
     /// The engine after the last step walked, positioned to walk on after a refresh.
     walked: StateAt,
+    capital: SessionCapital,
+    // Keep only changes, including same-time deposits after a reset.
+    flows: BTreeMap<String, Vec<(u64, sb_recorder::Capital)>>,
     first_step_ms: Option<u64>,
     next_sample: u64,
     interval: u64,
@@ -166,6 +169,8 @@ impl Model {
             step_times: Vec::with_capacity(session.steps() as usize),
             resets: BTreeMap::new(),
             active: BTreeSet::new(),
+            capital: SessionCapital::new(&walked.engine),
+            flows: BTreeMap::new(),
             walked,
             first_step_ms: None,
             next_sample: 0,
@@ -192,6 +197,8 @@ impl Model {
         let Model {
             session,
             walked,
+            capital,
+            flows,
             equity,
             fills,
             liquidations,
@@ -230,10 +237,12 @@ impl Model {
                 }
                 _ => {}
             }
-            let mut notable = matches!(
-                step.input,
-                Input::Execute(_) | Input::ResetAccount { .. } | Input::MoveAccount { .. }
-            );
+            capital.input(&step.input, engine);
+            let mut notable = capital.results(&step.effects, engine)
+                || matches!(
+                    step.input,
+                    Input::Execute(_) | Input::ResetAccount { .. } | Input::MoveAccount { .. }
+                );
             for effect in &step.effects {
                 match effect {
                     Effect::Fill { account, fill } => {
@@ -254,7 +263,7 @@ impl Model {
             }
             step_times.push(step.time_ms);
             if step.time_ms >= *next_sample || notable {
-                sample(engine, step.time_ms, equity);
+                sample(engine, step.time_ms, equity, capital, flows);
                 *next_sample = step.time_ms.saturating_add(*interval);
             }
             if let Input::ResetAccount { address, .. } = &step.input {
@@ -268,7 +277,7 @@ impl Model {
             }
         })?;
         let end_ms = step_times.last().copied().unwrap_or(last_time_ms);
-        sample(&walked.engine, end_ms, equity);
+        sample(&walked.engine, end_ms, equity, capital, flows);
         self.end_ms = end_ms;
         self.start_ms = self.first_step_ms.unwrap_or(end_ms);
 
@@ -322,9 +331,25 @@ impl Model {
     /// What PnL at `time_ms` is measured from: the equity after the account's last reset at or
     /// before it, else its first recorded equity. A reset is a new start, not a gain or loss.
     pub fn baseline_equity(&self, account: &str, time_ms: u64) -> Option<f64> {
-        self.last_reset(account, time_ms)
-            .map(|(_, v)| v)
-            .or_else(|| self.starting_equity(account))
+        self.capital_at(account, time_ms)?.start.to_f64()
+    }
+
+    fn capital_at(&self, account: &str, time_ms: u64) -> Option<sb_recorder::Capital> {
+        let changes = self.flows.get(account)?;
+        let i = changes.partition_point(|(t, _)| *t <= time_ms);
+        changes.get(i.checked_sub(1)?).map(|(_, c)| *c)
+    }
+
+    /// Signed external flows through the cursor since the most recent reset.
+    pub fn net_deposits(&self, account: &str, time_ms: u64) -> f64 {
+        self.capital_at(account, time_ms)
+            .and_then(|c| c.net.to_f64())
+            .unwrap_or_default()
+    }
+
+    /// Trading PnL at the cursor, using exact cursor equity when available.
+    pub fn pnl(&self, account: &str, time_ms: u64, equity: f64) -> Option<f64> {
+        Some(equity - self.baseline_equity(account, time_ms)? - self.net_deposits(account, time_ms))
     }
 
     /// The highest equity of `account` up to `time_ms`, since its last reset before it.
@@ -334,7 +359,8 @@ impl Model {
             .iter()
             .take_while(|(t, _)| *t <= time_ms)
             .filter(|(t, _)| *t >= since)
-            .map(|(_, v)| *v)
+            .map(|(t, v)| *v - self.net_deposits(account, *t))
+            .chain(self.baseline_equity(account, time_ms))
             .reduce(f64::max)
     }
 
@@ -410,11 +436,22 @@ fn equity_of(engine: &sb_engine::Engine, address: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
-fn sample(engine: &sb_engine::Engine, time_ms: u64, out: &mut BTreeMap<String, Vec<(u64, f64)>>) {
+fn sample(
+    engine: &sb_engine::Engine,
+    time_ms: u64,
+    out: &mut BTreeMap<String, Vec<(u64, f64)>>,
+    capital: &SessionCapital,
+    flows: &mut BTreeMap<String, Vec<(u64, sb_recorder::Capital)>>,
+) {
     if time_ms == 0 {
         return;
     }
     for address in engine.account_addresses() {
+        let changes = flows.entry(address.to_string()).or_default();
+        let c = capital.get(address);
+        if changes.last().is_none_or(|(_, prev)| *prev != c) {
+            changes.push((time_ms, c));
+        }
         let value = equity_of(engine, address);
         let series = out.entry(address.to_string()).or_default();
         match series.last_mut() {

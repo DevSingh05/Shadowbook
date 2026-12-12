@@ -1,0 +1,23 @@
+ ◆ SHADOWBOOK  / BTC-PERP · paper exchange on a recording (offline)  ▶ REPLAY   recording finished · book frozen at its end                               account 0xababab…abab
+   Overview    Order book    Fills    Accounts    Health & chaos    Customize    Help
+
+
+ Shadowbook in one line
+ A paper exchange that speaks Hyperliquid's API: a bot changes one URL and trades fake money against the real, live order book.
+
+ The pieces
+ - Feed reads Hyperliquid's public websocket (book diffs, best bid/ask, trades, prices). Read-only.
+ - Engine is a deterministic state machine: market events and orders in, fills and account changes out. No clock, no randomness.
+ - Server answers /info, /exchange and /ws exactly like Hyperliquid, and recovers who signed each order from its signature.
+ - Flight Recorder logs everything; a session replays to an identical final state.
+
+ How a fill happens
+ - Book walk (taker): a market or crossing order eats the mirrored book level by level, paying taker fees.
+ - On Overview, each open order shows ahead~: the engine's estimate of the size in front of it at its price. Green means near the
+   front.
+ - Queue (maker): a resting order waits behind the size already at its price. The queue shrinks with trades at that price and, by a
+   calibrated share, with cancels. Trades through the price fill it outright.
+
+ Keys
+ Tab / Shift+Tab move focus · ← → switch tabs · ↑ ↓ move rows · Space or Enter presses · Ctrl+C quits.
+ To change coin: press Tab once to reach the BTC / ETH / SOL row, then ← →.

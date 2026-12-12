@@ -89,7 +89,7 @@ pub fn top(app: &App, buf: &mut Buffer, area: Rect) {
             state_eq.or_else(|| m.equity_at(acct, app.cursor_ms)),
             m.baseline_equity(acct, app.cursor_ms),
         ) {
-            let pnl = eq - start;
+            let pnl = m.pnl(acct, app.cursor_ms, eq).unwrap_or_default();
             let best = m.peak_equity(acct, app.cursor_ms).map(|p| p - start);
             let style = bar.patch(t.sector(pnl, best));
             let pct = if start.abs() > f64::EPSILON {

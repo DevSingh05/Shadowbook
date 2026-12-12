@@ -17,7 +17,6 @@ const COINS = (process.env.SB_COINS ?? "BTC,ETH,SOL").split(",").map((c) => c.tr
 let COIN = COINS[0]; // the coin on screen; set from the /coin state on every draw
 let PXD = 0; // price decimals of that coin, read from its book
 const pxf = (v: unknown, extra = 0) => num(v, PXD + extra);
-const START = 10_000;
 
 type Json = any;
 /** Fetches JSON, retrying failed or empty replies: with chaos on, the server fails some requests on purpose. */
@@ -193,7 +192,7 @@ function areaShapes(ys: number[], h: number, color: string) {
   }
   for (let x = 0; x < ys.length; ) {
     const prev = x ? ys[x - 1] : ys[x];
-    const top = Math.min(ys[x], prev), height = Math.max(1, Math.abs(ys[x] - prev));
+    const top = Math.min(ys[x], prev), height = 1 + Math.abs(ys[x] - prev);
     let n = 1;
     while (height === 1 && x + n < ys.length && ys[x + n] === ys[x]) n++;
     shapes.push({ kind: "rect", x, y: top, width: n, height, color: mix(color, "#ffffff", 0.35) });
@@ -205,7 +204,7 @@ function areaShapes(ys: number[], h: number, color: string) {
 // ---------------------------------------------------------------- data
 
 type Series = Record<string, number[]>;
-const hist = { t: {} as Series, mid: {} as Series, spread: {} as Series, eq: {} as Series };
+const hist = { t: {} as Series, mid: {} as Series, spread: {} as Series, eq: {} as Series, pnl: {} as Series };
 const hm = () => hist.mid[COIN] ?? [];
 const hsp = () => hist.spread[COIN] ?? [];
 const ht = () => hist.t[COIN] ?? [];
@@ -254,6 +253,8 @@ async function snapshot(user: string | undefined) {
     if (Array.isArray(allOrders)) for (const o of allOrders) o.queue = byOid.get(o.oid) ?? null;
     if (!Array.isArray(allOrders)) allOrders = [];
     if (!Array.isArray(allFills)) allFills = [];
+    const value = Number(accts.find((a) => a.address === user)?.pnl);
+    if (Number.isFinite(value)) push((hist.pnl[user] ||= []), value);
     if (st?.marginSummary) push((hist.eq[user] ||= []), Number(st.marginSummary.accountValue));
   }
   // bids, asks, mid, orders and fills are the selected coin's; `focus` fills them in before each draw.
@@ -288,13 +289,9 @@ function stats(fills: Json[]) {
   }
   return { maker, taker, feesPaid, realized, wins, closes, volume };
 }
-/** Running total of realized PnL minus fees, oldest fill first. */
-const pnlCurve = (fills: Json[]) => {
-  let run = 0;
-  const out = [0];
-  for (const f of [...fills].reverse()) out.push((run += Number(f.closedPnl) - Number(f.fee)));
-  return out;
-};
+const accountOf = (s: Snap) => s.accts.find((a) => a.address === s.user);
+const pnlOf = (s: Snap) => Number(accountOf(s)?.pnl);
+const pnlCurve = (s: Snap) => (s.user && hist.pnl[s.user]) || [0];
 const pos = (s: Snap) => s.st?.assetPositions?.find((x: Json) => x.position.coin === COIN)?.position;
 const equityOf = (s: Snap) => (s.st ? Number(s.st.marginSummary.accountValue) : NaN);
 
@@ -395,7 +392,7 @@ function priceShapes(s: Snap, w: number, rows: number, color = P.blue) {
 
 const METRICS: { value: string; label: string; get: (s: Snap) => string }[] = [
   { value: "equity", label: "Equity", get: (s) => num(equityOf(s), 4) },
-  { value: "pnl", label: "PnL since start", get: (s) => signed(equityOf(s) - START) },
+  { value: "pnl", label: "PnL since start", get: (s) => signed(pnlOf(s)) },
   { value: "size", label: "Position size", get: (s) => (pos(s) ? `${pos(s).szi} ${COIN}` : "flat") },
   { value: "entry", label: "Entry price", get: (s) => (pos(s) ? pxf(pos(s).entryPx, 1) : "–") },
   { value: "unrealized", label: "Unrealized PnL", get: (s) => (pos(s) ? signed(Number(pos(s).unrealizedPnl)) : "–") },
@@ -420,15 +417,17 @@ function queueCells(o: Json, w: number) {
   const q = o.queue;
   if (o.isTrigger) return [t("waits for its trigger price", { fg: P.mute })];
   if (!q || q.ahead == null) return [t(queueRoute ? "queue unknown (price not in view)" : "queue: needs a newer server", { fg: P.mute })];
-  const ahead = Number(q.ahead), level = Math.max(Number(q.level_sz ?? 0), ahead, 1e-12);
+  const ahead = Number(q.ahead), level = Math.max(Number(q.level_sz ?? 0), ahead, Number(q.ahead_hi ?? 0), 1e-12);
   const frac = clamp(ahead / level, 0, 1), k = Math.round(frac * w);
   const color = frac < 0.25 ? P.bid : frac < 0.7 ? P.amber : P.ask;
   const label = Number(q.level_sz ?? 0) === 0 && ahead === 0
     ? " alone at this price · FRONT"
     : ` ahead~ ${ahead.toFixed(ahead < 10 ? 3 : 1)} of ${level.toFixed(level < 10 ? 3 : 1)} ${COIN}` + (ahead === 0 ? " · FRONT" : "");
-  return [t("█".repeat(k), { fg: color, size: Math.max(k, 0) || undefined }), t("░".repeat(w - k), { fg: mix(color, BG, 0.75), size: w - k || undefined }), t(label, { fg: color })].filter(
-    (_, i) => (i === 0 ? k > 0 : i === 1 ? w - k > 0 : true),
-  );
+  const lo = Math.floor(clamp(Number(q.ahead_lo ?? 0) / level, 0, 1) * w);
+  const hi = q.ahead_hi == null ? w : Math.ceil(clamp(Number(q.ahead_hi) / level, 0, 1) * w);
+  const bar = Array.from({ length: w }, (_, i) =>
+    i === Math.min(k, w - 1) ? "┃" : i < lo ? "█" : i < hi ? "▒" : "░").join("");
+  return [t(bar, { fg: color, size: w }), t(label + (q.ahead_hi == null ? " · upper unknown" : ""), { fg: color })];
 }
 
 const kv = (label: string, value: string, w: number) =>
@@ -461,21 +460,25 @@ function header(s: Snap, W: number) {
 /** Fills per 10 seconds over the session, for the Fills tile. */
 function fillRate(fills: Json[]) {
   if (!fills.length) return [0, 0];
-  const t0 = fills[fills.length - 1].time, n = Math.max(2, Math.ceil((Date.now() - t0) / 10000));
+  // Replayed fills may be months old. Bucket the last observed interval,
+  // never allocate one bin per ten seconds since the recording was made.
+  const newest = fills[0].time;
+  const t0 = Math.max(fills[fills.length - 1].time, newest - 600_000);
+  const n = Math.max(2, Math.ceil((newest - t0) / 10000));
   const out = Array(n).fill(0);
-  for (const f of fills) out[clamp(Math.floor((f.time - t0) / 10000), 0, n - 1)]++;
+  for (const f of fills) if (f.time >= t0) out[clamp(Math.floor((f.time - t0) / 10000), 0, n - 1)]++;
   return out;
 }
 
 function overview(s: Snap, metrics: string[], W: number, H: number) {
   const eq = equityOf(s), st = stats(s.fills), all = stats(s.allFills), p = pos(s);
-  const pnl = eq - START;
+  const pnl = pnlOf(s);
   const tw = Math.floor((W - 6) / 4);
   const tiles = hs(
     [
       tile(`${COIN} mid`, "USD", s.mid >= 10000 ? num(s.mid, 0) : pxf(s.mid), P.blue, hm(), tw, `spread ${pxf(hsp()[hsp().length - 1])} · last ${hm().length}s`),
-      tile("Equity", "paper USDC", num(eq, 2), P.mint, (s.user && hist.eq[s.user]) || [eq], tw, `started with ${num(START, 0)}`),
-      tile("Session PnL", "all coins · USDC", signed(pnl, 2), pnl >= 0 ? P.bid : P.ask, pnlCurve(s.allFills), tw, `realized ${signed(all.realized, 2)} · fees ${num(all.feesPaid, 2)}`),
+      tile("Equity", "paper USDC", num(eq, 2), P.mint, (s.user && hist.eq[s.user]) || [eq], tw, `net deposits ${signed(Number(accountOf(s)?.netDeposits), 2)}`),
+      tile("Session PnL", "perps · USDC", signed(pnl, 2), pnl >= 0 ? P.bid : P.ask, pnlCurve(s), tw, `realized ${signed(all.realized, 2)} · fees ${num(all.feesPaid, 2)}`),
       tile(`${COIN} fills`, `of ${s.allFills.length} on all coins`, String(s.fills.length), P.amber, fillRate(s.fills), tw, `${st.maker} from the queue · ${st.taker} book walks`),
     ],
     { size: 9, gap: 2 },
@@ -515,14 +518,14 @@ function overview(s: Snap, metrics: string[], W: number, H: number) {
         [
           vs([title(`Your metrics · ${COIN}`, "pick in Customize"), ...(chosen.length ? chosen.map((m) => kv(m.label, m.get(s), mw)) : [t("nothing picked", { fg: P.mute, size: 1 })])], { size: mw }),
           vs([
-            title(`Open orders · ${s.orders.length}`, `${p ? `position ${p.szi} ${COIN}` : "flat"} · bar = share of the queue still ahead of you (estimate)`),
+            title(`Open orders · ${s.orders.length}`, `${p ? `position ${p.szi} ${COIN}` : "flat"} · ┃ ahead estimate · ▒ possible range`),
             ...s.orders.slice(0, 6).map((o: Json) =>
               hs(
                 [
-                  t(String(o.orderType).padEnd(20), { fg: o.isTrigger ? P.violet : P.amber, size: 20 }),
+                  t(String(o.orderType).padEnd(12), { fg: o.isTrigger ? P.violet : P.amber, size: 12 }),
                   t((o.side === "B" ? "buy" : "sell").padEnd(6), { fg: o.side === "B" ? P.bid : P.ask, bold: true, size: 6 }),
                   t(`${pxf(o.isTrigger ? o.triggerPx : o.limitPx).padStart(8)}  ${String(o.sz).padEnd(9)}`, { size: 20 }),
-                  ...queueCells(o, 16),
+                  ...queueCells(o, Math.min(16, Math.max(6, cw - mw - 75))),
                 ],
                 { size: 1 },
               ),
@@ -640,7 +643,7 @@ function accountsTab(s: Snap, W: number) {
       hs(
         [
           tile("Selected account", short(s.user), num(eq, 2), P.mint, (s.user && hist.eq[s.user]) || [eq], tw, "equity in paper USDC"),
-          tile("PnL", "since start", signed(eq - START, 2), eq >= START ? P.bid : P.ask, pnlCurve(s.allFills), tw, `${s.allFills.length} fills on all coins`),
+          tile("PnL", "since start", signed(pnlOf(s), 2), pnlOf(s) >= 0 ? P.bid : P.ask, pnlCurve(s), tw, `${s.allFills.length} fills on all coins`),
           tile("Accounts", "on this server", String(s.accts.length), P.blue, s.accts.map((a: Json) => Number(a.accountValue)), tw, "any signer gets one automatically"),
         ],
         { size: 9, gap: 2 },
@@ -656,7 +659,7 @@ function accountsTab(s: Snap, W: number) {
             ],
             rows: s.accts.map((a: Json) => ({
               value: a.address,
-              cells: [(a.address === s.user ? "● " : "  ") + a.address, num(a.accountValue, 2), signed(Number(a.accountValue) - START, 2), String(a.positions), String(a.openOrders), String(a.fills)],
+              cells: [(a.address === s.user ? "● " : "  ") + a.address, num(a.accountValue, 2), signed(Number(a.pnl), 2), String(a.positions), String(a.openOrders), String(a.fills)],
             })),
             value: { $bindState: "/selected" },
             size: Math.max(4, s.accts.length + 2),
@@ -689,8 +692,8 @@ function healthTab(s: Snap, W: number, alert: boolean) {
       gap(),
       hs(
         [
-          t(alert ? "Chaos is on" : "All systems live", { bold: true, fg: ink, size: 30 }),
-          t(alert ? (live ? "the exchange is failing requests on purpose" : "the upstream feed is down") : "feed connected · no faults injected", { fg: soft }),
+          t(alert ? (live ? "Chaos is on" : "Feed disconnected") : f.mode === "replay" ? "Recorded market" : "All systems live", { bold: true, fg: ink, size: 30 }),
+          t(alert ? (live ? "the exchange is failing requests on purpose" : "the upstream feed is down") : f.mode === "replay" ? (s.health.feedEnded ? "replay complete · book frozen" : "playing recorded events") : "feed connected · no faults injected", { fg: soft }),
         ],
         { size: 1 },
       ),
@@ -725,8 +728,16 @@ function healthTab(s: Snap, W: number, alert: boolean) {
       ),
       t({ $template: "${/msg}" }, { fg: alert ? P.cream : P.amber, size: 1 }),
       gap(),
+      title("Market data", "latest local book for each market"),
+      ...Object.entries(s.books).map(([coin, book]) => {
+        const status = (f.coins ?? []).find((c: Json) => c.coin === coin);
+        const state = f.mode === "replay" ? "recorded" : status?.fresh ? "fresh" : "stale";
+        return t(`${coin.padEnd(10)}${state.padEnd(12)}bid ${book.bids[0].px}    ask ${book.asks[0].px}    ${book.bids.length} × ${book.asks.length} levels`, { fg: state === "stale" ? P.amber : ink, size: 1 });
+      }),
+      gap(),
+      title("Server", "connections and workload"),
       t(`feed ${f.mode ?? "–"} · connects ${f.connects ?? 0} · disconnects ${f.disconnects ?? 0} · resubscribes ${f.resubscribes ?? 0} · last error ${f.lastError ?? "none"}`, { fg: soft, size: 1 }),
-      t(`coins ${(f.coins ?? []).map((c: Json) => `${c.coin} ${c.fresh ? "fresh" : "STALE"} (${c.ageMs} ms)`).join(", ") || "–"} · engine accounts ${e.accounts ?? 0} · queued commands ${e.pendingCommands ?? 0}`, { fg: soft, size: 1 }),
+      t(`engine accounts ${e.accounts ?? 0} · queued commands ${e.pendingCommands ?? 0}`, { fg: soft, size: 1 }),
       t(`flight recorder: ${sessions.length} session(s), recording ${s.recs?.current ?? "–"} · replays end byte-for-byte identical`, { fg: soft, size: 1 }),
       gap(),
       t("Real exchanges fail: requests error, replies get lost, websockets drop. These buttons make the paper exchange fail the same", { fg: ink, size: 1 }),

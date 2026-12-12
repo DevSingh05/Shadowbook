@@ -1,0 +1,32 @@
+ ◆ SHADOWBOOK  / BTC-PERP · paper exchange on a recording (offline)  ▶ REPLAY   recording finished · book frozen at its end                               account 0xababab…abab
+   Overview    Order book    Fills    Accounts    Health & chaos    Customize    Help
+
+ Recorded market               replay complete · book frozen
+
+ ████████████
+ ████    ████   gaps in the market data feed
+ ████    ████   after – events
+ ████    ████
+ ████████████
+
+
+ EVENTS                                      UPTIME s                                    FAULTS INJECTED                             WEBSOCKET DROPS
+                                             ██▀▀██                                      ██▀▀██                                      ██▀▀██
+ ▀▀▀▀▀▀                                      ██  ██                                      ██  ██                                      ██  ██
+                                             ▀▀▀▀▀▀                                      ▀▀▀▀▀▀                                      ▀▀▀▀▀▀
+
+ [ Drop all bot websockets ]  [ Fail 10% of requests ]  [ Chaos off ]
+
+
+
+
+ Market data  latest local book for each market
+ BTC       recorded    bid 59122.0    ask 59123.0    20 × 20 levels
+
+ Server  connections and workload
+ feed replay · connects 0 · disconnects 0 · resubscribes 0 · last error none
+ engine accounts 1 · queued commands 0
+ flight recorder: 0 session(s), recording – · replays end byte-for-byte identical
+
+ Real exchanges fail: requests error, replies get lost, websockets drop. These buttons make the paper exchange fail the same
+ ways, so a bot's error handling is tested before real money is at stake.

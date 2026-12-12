@@ -43,7 +43,7 @@ use std::path::PathBuf;
 use crate::config::Latency;
 use sb_core::MarketEvent;
 use sb_engine::{Command, CommandOutcome, Effect, Engine, Submission};
-use sb_recorder::{Annotation, AnnotationRequest, Input, Recorder, SessionMeta};
+use sb_recorder::{Annotation, AnnotationRequest, Input, Recorder, SessionCapital, SessionMeta};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 /// Effects of one engine step, with the exchange time they happened at.
@@ -85,7 +85,7 @@ pub enum RuntimeError {
     Recorder(String),
 }
 
-type ViewFn = Box<dyn FnOnce(&Engine) + Send>;
+type ViewFn = Box<dyn FnOnce(&Engine, &SessionCapital) + Send>;
 
 /// The session being recorded.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,6 +146,7 @@ impl Runtime {
             dir: r.dir().to_path_buf(),
         });
         let task = Task {
+            capital: SessionCapital::new(&engine),
             recorder,
             feed_ended: feed_ended.clone(),
             synthetic_since: None,
@@ -241,9 +242,17 @@ impl Runtime {
         T: Send + 'static,
         F: FnOnce(&Engine) -> T + Send + 'static,
     {
+        self.view_capital(move |e, _| f(e)).await
+    }
+
+    pub(crate) async fn view_capital<T, F>(&self, f: F) -> Result<T, RuntimeError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Engine, &SessionCapital) -> T + Send + 'static,
+    {
         let (reply, rx) = oneshot::channel();
-        let boxed: ViewFn = Box::new(move |e| {
-            let _ = reply.send(f(e));
+        let boxed: ViewFn = Box::new(move |e, capital| {
+            let _ = reply.send(f(e, capital));
         });
         self.tx
             .send(Msg::View(boxed))
@@ -286,6 +295,7 @@ impl Runtime {
 }
 
 struct Task {
+    capital: SessionCapital,
     recorder: Option<Recorder>,
     feed_ended: Arc<AtomicBool>,
     /// Set when the feed's stream has ended: the instant exchange time was last advanced to.
@@ -344,6 +354,7 @@ impl Task {
 
     /// Logs one applied input. A recorder that cannot write is dropped (the engine goes on).
     fn record(&mut self, input: &Input, fx: &[Effect]) {
+        self.capital.input(input, &self.engine);
         let Some(r) = self.recorder.as_mut() else {
             return;
         };
@@ -391,7 +402,7 @@ impl Task {
 
     fn on_msg(&mut self, msg: Msg) {
         match msg {
-            Msg::View(f) => f(&self.engine),
+            Msg::View(f) => f(&self.engine, &self.capital),
             Msg::Apply { input, reply } => {
                 let (changed, fx) = input.apply(&mut self.engine);
                 self.record(&input, &fx);
@@ -455,6 +466,7 @@ impl Task {
     }
 
     fn publish(&mut self, fx: Vec<Effect>) {
+        self.capital.results(&fx, &self.engine);
         if fx.is_empty() {
             return;
         }

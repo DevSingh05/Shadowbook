@@ -1,0 +1,18 @@
+ ◆ SHADOWBOOK  / BTC-PERP · paper exchange on a recording (offline)  ▶ REPLAY   recording finished · book frozen at its end                               account 0xababab…abab
+   Overview    Order book    Fills    Accounts    Health & chaos    Customize    Help
+
+ Selected account 0xababab…abab                            PnL since start                                           Accounts on this server
+ █▀█ █▀█   █▀█ █▀█ ▀▀█   ▀▀█ ▀▀█                                  ▀▀▀▀██    ▀▀▀▀██ ▀▀▀▀██                            ▄▄██
+ █▀█ ▀▀█   ▀▀█ ▀▀█   █     █ ▀▀█                           ▀▀▀▀▀▀ ██▀▀▀▀    ██▀▀▀▀     ██                              ██
+ ▀▀▀ ▀▀▀ █ ▀▀▀ ▀▀▀   ▀ ▀   ▀ ▀▀▀                                  ▀▀▀▀▀▀ ▀▀ ▀▀▀▀▀▀     ▀▀                            ▀▀▀▀▀▀
+ equity in paper USDC                                      1 fills on all coins                                      any signer gets one automatically
+
+ ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄    ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄    ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+ ██████████████████████████████████████████████████████    ██████████████████████████████████████████████████████    ██████████████████████████████████████████████████████
+
+ Paper accounts  ↑ ↓ to select one · the whole dashboard follows it
+ Address                                              Equity        PnL  Positions   Orders   Fills
+ ● 0xabababababababababababababababababababab      89,997.73      -2.27          0        1       1
+
+
+ [ Fund +1,000 USDC ]  [ Fund +10,000 USDC ]

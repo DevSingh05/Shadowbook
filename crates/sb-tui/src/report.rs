@@ -19,7 +19,9 @@ pub struct AccountReport {
     pub start_equity: f64,
     /// Equity at the end of the session.
     pub end_equity: f64,
-    /// `end_equity - start_equity`.
+    /// Net flows into the default perp balance since the last reset.
+    pub net_deposits: f64,
+    /// `end_equity - start_equity - net_deposits`.
     pub pnl: f64,
     /// `pnl / start_equity`, in percent.
     pub return_pct: f64,
@@ -114,6 +116,7 @@ impl Report {
                 signed(a.pnl),
                 a.return_pct
             );
+            let _ = writeln!(s, "  net deposits  {}", signed(a.net_deposits));
             let _ = writeln!(
                 s,
                 "  drawdown  {} ({:.2}% of peak)",
@@ -173,11 +176,12 @@ fn account(model: &Model, a: &str, end: u64) -> Option<AccountReport> {
     let start_equity = model.baseline_equity(a, end)?;
     let end_equity = model.equity_at(a, end).unwrap_or(start_equity);
     let since = model.last_reset(a, end).map_or(0, |(t, _)| t);
-    let (mut peak, mut dd, mut dd_pct) = (f64::MIN, 0.0_f64, 0.0_f64);
+    let (mut peak, mut dd, mut dd_pct) = (start_equity, 0.0_f64, 0.0_f64);
     for &(t, v) in model.equity_of(a) {
         if t < since || t > end {
             continue;
         }
+        let v = v - model.net_deposits(a, t);
         peak = peak.max(v);
         if peak - v > dd {
             dd = peak - v;
@@ -218,11 +222,12 @@ fn account(model: &Model, a: &str, end: u64) -> Option<AccountReport> {
             0.0
         }
     };
-    let pnl = end_equity - start_equity;
+    let pnl = model.pnl(a, end, end_equity)?;
     Some(AccountReport {
         account: a.to_string(),
         start_equity: round(start_equity, 6),
         end_equity: round(end_equity, 6),
+        net_deposits: round(model.net_deposits(a, end), 6),
         pnl: round(pnl, 6),
         return_pct: round(
             if start_equity > 0.0 {

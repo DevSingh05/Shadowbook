@@ -193,12 +193,16 @@ async fn account_row(state: &Shared, addr: String) -> Result<Value, Rejection> {
         .collect();
     state
         .rt
-        .view(move |e| {
+        .view_capital(move |e, ledger| {
+            let capital = ledger.get(&addr);
             let cs = e.clearinghouse_state(&addr);
             json!({
                 "address": addr,
                 "exists": e.has_account(&addr),
                 "accountValue": format::usd(cs.margin_summary.account_value),
+                "startEquity": format::usd(capital.start),
+                "netDeposits": format::usd(capital.net),
+                "pnl": format::usd(capital.pnl(cs.margin_summary.account_value)),
                 "withdrawable": format::usd(cs.withdrawable),
                 "positions": cs.asset_positions.len(),
                 "openOrders": e.open_orders(&addr).len(),
