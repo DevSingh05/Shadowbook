@@ -1,0 +1,10 @@
+# Changelog
+
+## 0.1.0 (unreleased)
+
+- Run a local Hyperliquid-compatible paper exchange against the public feed or a recording. Use real SDK signatures with throwaway keys.
+- Simulate perpetuals, spot and HIP-3, including queue bounds, latency, fees, margin, liquidation and funding.
+- Record sessions with annotations, replay every step and inspect results with `scope`, `report` or the dashboards.
+- Keep consumed depth across unchanged quotes and optionally stress large takers with `--impact-share`.
+- Exclude deposits and transfers from session PnL. Show the range of estimated queue positions on both dashboards.
+- Let unrelated accounts sign up concurrently. Check book synchronization and the order lifecycle with TLA+ and randomized Rust tests.

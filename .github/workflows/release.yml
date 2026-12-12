@@ -1,0 +1,72 @@
+name: Release binaries
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: macos-latest
+            target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and verify the native binary
+        env:
+          TARGET: ${{ matrix.target }}
+        shell: bash
+        run: |
+          rustc -vV | grep -Fx "host: $TARGET"
+          cargo build --release --locked -p shadowbook
+          bin=target/release/shadowbook
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$("$bin" --version)" = "shadowbook ${GITHUB_REF_NAME#v}"
+          fi
+          "$bin" replay fixtures/sessions/demo | grep 'result.*deterministic'
+          mkdir dist
+          cp "$bin" "dist/shadowbook-$TARGET"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: shadowbook-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: shadowbook-*
+          merge-multiple: true
+          path: dist
+      - name: Publish the four verified binaries and their checksums
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -- shadowbook-*
+          test "$#" -eq 4
+          sha256sum "$@" > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --generate-notes --title "Shadowbook $GITHUB_REF_NAME" "$@" SHA256SUMS
