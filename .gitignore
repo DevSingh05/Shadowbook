@@ -6,3 +6,5 @@ target/
 /data/
 .research/
 archive/
+__pycache__/
+*.pyc
