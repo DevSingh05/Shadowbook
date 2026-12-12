@@ -12,7 +12,7 @@ rust_decimal = "1.43.0"
 sb-core = { version = "0.1.0", path = "../sb-core" }
 sb-engine = { version = "0.1.0", path = "../sb-engine" }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.154", features = ["raw_value"] }
+serde_json = { version = "1.0.154", features = ["raw_value", "preserve_order"] }
 thiserror = "2.0.21"
 tracing = "0.1.44"
 

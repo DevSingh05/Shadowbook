@@ -915,3 +915,10 @@ fn sessions_are_listed_by_start_time_not_by_name() {
     assert_eq!(listed[1..], names[..]);
     assert!(listed.last().unwrap().ends_with("-11"));
 }
+
+#[test]
+fn bundled_pre_priority_session_replays_through_the_final_checkpoint() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/sessions/demo");
+    let replay = Session::open(dir).unwrap().replay().unwrap();
+    assert!(replay.ok() && replay.final_state_matched, "{replay:?}");
+}

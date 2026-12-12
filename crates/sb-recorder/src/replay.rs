@@ -151,6 +151,26 @@ fn compare_state(
     }
     let theirs: Value = serde_json::from_str(recorded)?;
     let mine: Value = serde_json::from_str(&ours)?;
+    // Before ALO priority, checkpoints omitted the derived 400 ms book history.
+    // Project only that schema back to its original bytes. Keep checking every
+    // recorded field, including order and number spelling, and every effect.
+    if !engine.config().carry_consumption
+        && theirs["markets"]
+            .as_object()
+            .is_some_and(|ms| !ms.is_empty() && ms.values().all(|m| m.get("history").is_none()))
+    {
+        let mut legacy = mine.clone();
+        if let Some(markets) = legacy["markets"].as_object_mut() {
+            for market in markets.values_mut() {
+                if let Some(m) = market.as_object_mut() {
+                    m.shift_remove("history");
+                }
+            }
+            if serde_json::to_string(&legacy)? == recorded {
+                return Ok(None);
+            }
+        }
+    }
     Ok(Some(Divergence {
         seq,
         time_ms: engine.now(),
