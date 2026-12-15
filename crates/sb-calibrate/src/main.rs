@@ -82,6 +82,9 @@ enum Cmd {
         /// Score at most this many orders, spread evenly over the capture (0 = all).
         #[arg(long, default_value_t = 20000)]
         max_orders: usize,
+        /// Also run the estimator over the whole cancel_share x churn_share grid.
+        #[arg(long)]
+        sweep: bool,
         /// Write the results as JSON here.
         #[arg(long)]
         json: Option<PathBuf>,
@@ -120,12 +123,14 @@ fn main() -> anyhow::Result<()> {
             late_secs,
             min_life_ms,
             max_orders,
+            sweep,
             json,
         } => l4::run(
             &files,
             late_secs * 1000,
             min_life_ms,
             max_orders,
+            sweep,
             json.as_deref(),
         ),
     }

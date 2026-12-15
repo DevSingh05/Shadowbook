@@ -18,7 +18,7 @@ use sb_feed::config::CoreConfig;
 use sb_feed::replay::Replay;
 use serde_json::{Value, json};
 
-use crate::evaluate::{RealOrder, SimResult, simulate_with};
+use crate::evaluate::{RealOrder, SimResult, grid, run_grid, simulate_with};
 use crate::metrics::{self, Case, Score};
 
 /// What the loader kept and why the rest was left out.
@@ -221,6 +221,7 @@ pub fn run(
     late_ms: u64,
     min_life_ms: u64,
     max_orders: usize,
+    sweep: bool,
     json_out: Option<&Path>,
 ) -> anyhow::Result<()> {
     let mut report = serde_json::Map::new();
@@ -254,6 +255,46 @@ pub fn run(
                 subset.to_string(),
                 json!({"never_fills_errors": never, "estimator": score_json(&e), "counted": score_json(&x)}),
             );
+        }
+        if sweep {
+            // The estimator over every (cancel_share, churn_share), scored against what the real
+            // orders did: order-level data as ground truth for the public-feed model.
+            let points = grid();
+            let results = run_grid(&events, &orders, late_ms);
+            println!(
+                "\n| Subset | Default ({}, {}) errors | Best (cancel_share, churn_share) | Best errors |",
+                params.cancel_share, params.churn_share
+            );
+            println!("|---|---|---|---|");
+            let mut sweep_json = serde_json::Map::new();
+            for (subset, touch) in [
+                ("all", None),
+                ("touch", Some(true)),
+                ("behind", Some(false)),
+            ] {
+                let errs = |r: &[SimResult]| {
+                    let s = metrics::score(&cases(&orders, r, touch));
+                    s.false_fills + s.missed_fills
+                };
+                let scored: Vec<usize> = results.iter().map(|r| errs(r)).collect();
+                let (bi, best) = scored
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, e)| **e)
+                    .map(|(i, e)| (i, *e))
+                    .unwrap_or_default();
+                let default = errs(&est);
+                println!(
+                    "| {subset} | {default} | ({}, {}) | {best} |",
+                    points[bi].cancel_share, points[bi].churn_share
+                );
+                sweep_json.insert(subset.into(), json!({
+                    "default_errors": default,
+                    "best": {"cancel_share": points[bi].cancel_share.to_string(), "churn_share": points[bi].churn_share.to_string(), "errors": best},
+                    "grid": points.iter().zip(&scored).map(|(p, e)| json!([p.cancel_share.to_string(), p.churn_share.to_string(), e])).collect::<Vec<_>>(),
+                }));
+            }
+            entry.insert("sweep".into(), Value::Object(sweep_json));
         }
         report.insert(
             path.display().to_string(),

@@ -960,7 +960,10 @@ async fn bad_coin_on_the_main_connection_costs_one_reconnect_only() {
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "the feed never resubscribed: {stats:?}"
+            "the feed never resubscribed: {stats:?}\nper connection: {:#?}",
+            (1..=mock.connections())
+                .map(|c| (c, mock.received(c)))
+                .collect::<Vec<_>>()
         );
         tokio::time::sleep(Duration::from_millis(5)).await;
     };

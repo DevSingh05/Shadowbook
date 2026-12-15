@@ -805,7 +805,7 @@ fn cancel_first() -> bool {
 }
 
 /// Runs every grid point, a few at a time.
-fn run_grid(events: &[MarketEvent], orders: &[RealOrder], late_ms: u64) -> Vec<Vec<SimResult>> {
+pub fn run_grid(events: &[MarketEvent], orders: &[RealOrder], late_ms: u64) -> Vec<Vec<SimResult>> {
     let points = grid();
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
     let mut out = Vec::with_capacity(points.len());

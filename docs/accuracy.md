@@ -95,7 +95,25 @@ Read it honestly:
 - **Priority fees.** None of these orders carries `insertBefore`, the mark a fee-paying ALO
   order would leave, so the dataset cannot test queue jumping. The engine already skips its
   fee-jump heuristic for counted queues, since the real orders ahead are known.
-- **One coin, one twenty-minute window.** No other window, coin or month was run.
+- **Other coins and a second window** (same hour, same day; 2025-12-01). Wrong fill/no-fill
+  calls, estimator → counted queue:
+
+  | Capture | Orders | All | At the touch | Always "no fill" |
+  |---|---|---|---|---|
+  | BTC 00:40-01:00 | 47,683 | 237 → 67 | 175 → 62 | 4,034 |
+  | BTC 00:20-00:40 | 44,659 | 256 → 124 | 188 → 123 | 4,244 |
+  | ETH 00:40-01:00 | 93,148 | 165 → 30 | 99 → 27 | 2,182 |
+  | SOL 00:40-01:00 | 70,084 | 190 → 43 | 85 → 34 | 1,120 |
+
+  The 00:20 window starts after a shorter warm-up, so more changes name orders the snapshot
+  lacked (23,844 against 16,561), which shows up as more counted-queue misses.
+- **The node data does not retune the estimator.** `evaluate-l4 --sweep` runs the estimator
+  over the whole `cancel_share` x `churn_share` grid. On these four captures `cancel_share` 1.0
+  with `churn_share` 0.4 beats the shipped defaults on every one (848 → 738 errors). On the six
+  market-maker recordings above it loses (5,893 → 6,321), most on the slower makers that look
+  most like a bot resting orders (274 → 462). Queues differ by who is in them, and the
+  defaults stay tuned on makers.
+- **One day, one hour.** No other day or month was run.
 
 To reproduce (about 250 MB of downloads: Zenodo serves byte ranges, so one file is read out of
 the 50 GB diffs archive, and `tar -q` stops reading the 19 GB orders archive after its first

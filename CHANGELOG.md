@@ -8,6 +8,6 @@
 - Record sessions with annotations, replay every step and inspect results with `scope`, `report` or the dashboards.
 - Keep consumed depth across unchanged quotes and optionally stress large takers with `--impact-share`.
 - Exclude deposits and transfers from session PnL. Show the range of estimated queue positions on both dashboards.
-- Count the real queue from a node's `l4Book` feed (`--order-level-url`) instead of estimating it. `sb-calibrate evaluate-l4` scores both on the public "An Open Book" dataset.
+- Count the real queue from a node's `l4Book` feed (`--order-level-url`) instead of estimating it. `sb-calibrate evaluate-l4` scores both on the public "An Open Book" dataset, with an optional parameter sweep.
 - Keep a warm standby upstream connection. Losing one connection produces no feed gap; `--single-connection` turns it off.
 - Let unrelated accounts sign up concurrently. Check book synchronization and the order lifecycle with TLA+ and randomized Rust tests.
