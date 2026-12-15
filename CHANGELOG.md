@@ -8,4 +8,5 @@
 - Record sessions with annotations, replay every step and inspect results with `scope`, `report` or the dashboards.
 - Keep consumed depth across unchanged quotes and optionally stress large takers with `--impact-share`.
 - Exclude deposits and transfers from session PnL. Show the range of estimated queue positions on both dashboards.
+- Keep a warm standby upstream connection. Losing one connection produces no feed gap; `--single-connection` turns it off.
 - Let unrelated accounts sign up concurrently. Check book synchronization and the order lifecycle with TLA+ and randomized Rust tests.

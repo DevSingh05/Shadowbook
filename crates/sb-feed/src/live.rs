@@ -14,12 +14,24 @@
 //! 3. A coin whose probe is dropped is rejected: `subscribe` returns
 //!    [`FeedError::Rejected`], a `Gap` naming the coin is emitted, and the name is quarantined
 //!    so a later request is probed again instead of trusted.
+//!
+//! # Standby connection
+//!
+//! With [`FeedConfig::standby`] a second actor keeps its own connection subscribed to every coin
+//! the primary has produced a book for (so a bad name never reaches it). Both streams go
+//! through a merger that drops what was already sent: books and bbos not newer than the last one
+//! of their coin, trades by id, unchanged asset contexts and clocks that do not advance time. A
+//! `Gap` from one connection is held back while the other has the coin's book in sync, so losing
+//! one connection costs the engine nothing; losing both produces the gap a single connection
+//! would. Each connection writes to its own link of the [`MarketCache`], and reads take the
+//! link whose book is in sync.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::{SinkExt, StreamExt};
+use rust_decimal::Decimal;
 use sb_core::{AssetMeta, MarketEvent};
 use sb_types::info::Meta;
 use sb_types::ws::{ClientMessage, L2Data, ServerMessage, Subscription};
@@ -59,7 +71,7 @@ pub fn now_ms() -> u64 {
 pub struct FeedStats {
     /// Counters of the frame-to-event core.
     pub core: CoreStats,
-    /// Whether the main connection is up.
+    /// Whether this connection is up (see [`FeedHandle::connected`] for either).
     pub connected: bool,
     /// Successful connects of the main connection.
     pub connects: u64,
@@ -79,6 +91,12 @@ pub struct FeedStats {
     pub rejected: Vec<String>,
     /// The most recent upstream `error` frame or connection error.
     pub last_error: Option<String>,
+    /// The standby connection's own counters, when [`FeedConfig::standby`] is on.
+    pub standby: Option<Box<FeedStats>>,
+    /// Gaps one connection reported that were held back because the other had the coin in sync.
+    pub suppressed_gaps: u64,
+    /// Events dropped because the other connection had already delivered them.
+    pub duplicates_dropped: u64,
 }
 
 #[derive(Debug, Default)]
@@ -109,6 +127,15 @@ enum Internal {
     Meta(Result<(Vec<Meta>, Option<sb_types::info::SpotMeta>), String>),
 }
 
+/// The second connection's command channel and counters.
+#[derive(Debug, Clone)]
+struct Standby {
+    cmds: mpsc::UnboundedSender<Cmd>,
+    shared: Arc<Shared>,
+    merge: Arc<Mutex<MergeStats>>,
+    merger: Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
+}
+
 /// The handle the server holds: subscribe and unsubscribe coins, read the cache and stats.
 #[derive(Debug, Clone)]
 pub struct FeedHandle {
@@ -118,6 +145,7 @@ pub struct FeedHandle {
     shared: Arc<Shared>,
     fast: FastCtxs,
     all_dexs_ctxs: LatestFrame,
+    standby: Option<Standby>,
 }
 
 impl FeedHandle {
@@ -166,7 +194,18 @@ impl FeedHandle {
                 reply,
             })
             .map_err(|_| FeedError::Closed)?;
-        rx.await.map_err(|_| FeedError::Closed)?
+        let primary = rx.await.map_err(|_| FeedError::Closed)?;
+        if let Some(standby) = &self.standby {
+            let (reply, rx) = oneshot::channel();
+            let cmd = Cmd::Unsubscribe {
+                coin: coin.to_string(),
+                reply,
+            };
+            if standby.cmds.send(cmd).is_ok() {
+                let _ = rx.await;
+            }
+        }
+        primary
     }
 
     /// Coins currently requested (live, connecting or being probed).
@@ -190,20 +229,61 @@ impl FeedHandle {
         &self.rest
     }
 
-    /// Counters and connection state.
+    /// Whether any upstream connection is up: the primary, or the standby when there is one.
+    pub fn connected(&self) -> bool {
+        let up = |shared: &Shared| {
+            shared
+                .stats
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .connected
+        };
+        up(&self.shared) || self.standby.as_ref().is_some_and(|s| up(&s.shared))
+    }
+
+    /// Counters and connection state of the primary connection, with the standby's counters
+    /// in [`FeedStats::standby`] when there is one.
     pub fn stats(&self) -> FeedStats {
-        self.shared
+        let mut stats = self
+            .shared
             .stats
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone()
+            .clone();
+        if let Some(standby) = &self.standby {
+            let other = standby
+                .shared
+                .stats
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let merge = standby
+                .merge
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            stats.suppressed_gaps = merge.suppressed_gaps;
+            stats.duplicates_dropped = merge.duplicates_dropped;
+            stats.core.gaps = merge.gaps;
+            stats.standby = Some(Box::new(other));
+        }
+        stats
     }
 
     /// Stops the feed. Queued events are flushed to the stream first.
     pub async fn shutdown(&self) {
-        let (reply, rx) = oneshot::channel();
-        if self.cmds.send(Cmd::Shutdown { reply }).is_ok() {
-            let _ = rx.await;
+        let mut senders = vec![&self.cmds];
+        senders.extend(self.standby.as_ref().map(|s| &s.cmds));
+        for cmds in senders {
+            let (reply, rx) = oneshot::channel();
+            if cmds.send(Cmd::Shutdown { reply }).is_ok() {
+                let _ = rx.await;
+            }
+        }
+        if let Some(standby) = &self.standby
+            && let Some(merger) = standby.merger.lock().await.take()
+        {
+            let _ = merger.await;
         }
     }
 }
@@ -219,23 +299,7 @@ impl Feed {
         let rest = RestClient::new(&cfg.http_url, &cfg.user_agent, cfg.http_timeout)?;
         let cache = MarketCache::new();
         let shared = Arc::new(Shared::default());
-        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-        let (int_tx, int_rx) = mpsc::unbounded_channel();
-        let (fund_tx, fund_rx) = mpsc::unbounded_channel();
-        let (event_tx, event_rx) = mpsc::channel(cfg.event_buffer.max(1));
-
-        if cfg.load_meta {
-            tokio::spawn(meta_task(rest.clone(), cfg.meta_refresh, int_tx.clone()));
-        }
-        if cfg.poll_funding {
-            tokio::spawn(funding::run(
-                cfg.clone(),
-                rest.clone(),
-                cache.clone(),
-                shared.subscribed.clone(),
-                fund_tx,
-            ));
-        }
+        let (cmd_tx, events) = start_actor(cfg.clone(), &rest, cache.clone(), shared.clone());
         let fast = FastCtxs::new(&cfg.ws_url, &cfg.user_agent, cfg.connect_timeout);
         let all_dexs_ctxs = LatestFrame::new(
             &cfg.ws_url,
@@ -243,36 +307,41 @@ impl Feed {
             cfg.connect_timeout,
             Subscription::AllDexsAssetCtxs,
         );
-        let now = Instant::now();
-        let actor = Actor {
-            core: FeedCore::tracked_only(cfg.core.clone(), cache.clone()),
-            meta: if cfg.load_meta {
-                MetaState::Pending
-            } else {
-                MetaState::Unavailable
-            },
-            backoff: cfg.backoff_min,
-            cfg,
-            events: event_tx,
-            cmds: cmd_rx,
-            int_tx,
-            int_rx,
-            funding: fund_rx,
-            coins: BTreeMap::new(),
-            conn: None,
-            connecting: false,
-            next_connect: now,
-            next_ping: now,
-            awaiting_pong: None,
-            probe_queue: VecDeque::new(),
-            probe_running: false,
-            next_probe: now,
-            quarantine: HashSet::new(),
-            last_assets: Vec::new(),
-            shared: shared.clone(),
-            stopping: false,
+        let (standby, events) = if cfg.standby {
+            // The standby needs neither meta nor funding (the primary emits both) and only ever
+            // gets coins the primary has already proven good, so it never probes.
+            let standby_cfg = FeedConfig {
+                load_meta: false,
+                poll_funding: false,
+                probe_unknown_coins: false,
+                ..cfg.clone()
+            };
+            let standby_shared = Arc::new(Shared::default());
+            let (standby_cmds, standby_events) = start_actor(
+                standby_cfg,
+                &rest,
+                cache.with_link(1),
+                standby_shared.clone(),
+            );
+            let (out_tx, out_rx) = mpsc::channel(cfg.event_buffer.max(1));
+            let merge = Arc::new(Mutex::new(MergeStats::default()));
+            let merger = tokio::spawn(run_merger(
+                [events, standby_events],
+                out_tx,
+                standby_cmds.clone(),
+                [shared.subscribed.clone(), standby_shared.subscribed.clone()],
+                merge.clone(),
+            ));
+            let standby = Standby {
+                cmds: standby_cmds,
+                shared: standby_shared,
+                merge,
+                merger: Arc::new(tokio::sync::Mutex::new(Some(merger))),
+            };
+            (Some(standby), out_rx)
+        } else {
+            (None, events)
         };
-        tokio::spawn(actor.run());
         Ok((
             FeedHandle {
                 cmds: cmd_tx,
@@ -281,9 +350,291 @@ impl Feed {
                 shared,
                 fast,
                 all_dexs_ctxs,
+                standby,
             },
-            event_rx,
+            events,
         ))
+    }
+}
+
+/// Starts one connection's actor (and, as its config asks, the meta and funding pollers).
+fn start_actor(
+    cfg: FeedConfig,
+    rest: &RestClient,
+    cache: MarketCache,
+    shared: Arc<Shared>,
+) -> (mpsc::UnboundedSender<Cmd>, mpsc::Receiver<MarketEvent>) {
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (int_tx, int_rx) = mpsc::unbounded_channel();
+    let (fund_tx, fund_rx) = mpsc::unbounded_channel();
+    let (event_tx, event_rx) = mpsc::channel(cfg.event_buffer.max(1));
+
+    if cfg.load_meta {
+        tokio::spawn(meta_task(rest.clone(), cfg.meta_refresh, int_tx.clone()));
+    }
+    if cfg.poll_funding {
+        tokio::spawn(funding::run(
+            cfg.clone(),
+            rest.clone(),
+            cache.clone(),
+            shared.subscribed.clone(),
+            fund_tx,
+        ));
+    }
+    let now = Instant::now();
+    let actor = Actor {
+        core: FeedCore::tracked_only(cfg.core.clone(), cache.clone()),
+        meta: if cfg.load_meta {
+            MetaState::Pending
+        } else {
+            MetaState::Unavailable
+        },
+        backoff: cfg.backoff_min,
+        cfg,
+        events: event_tx,
+        cmds: cmd_rx,
+        int_tx,
+        int_rx,
+        funding: fund_rx,
+        coins: BTreeMap::new(),
+        conn: None,
+        connecting: false,
+        next_connect: now,
+        next_ping: now,
+        awaiting_pong: None,
+        probe_queue: VecDeque::new(),
+        probe_running: false,
+        next_probe: now,
+        quarantine: HashSet::new(),
+        last_assets: Vec::new(),
+        shared,
+        stopping: false,
+    };
+    tokio::spawn(actor.run());
+    (cmd_tx, event_rx)
+}
+
+// --------------------------------------------------------------------------------------------
+// Merging two connections
+// --------------------------------------------------------------------------------------------
+
+/// Counters of the merger.
+#[derive(Debug, Clone, Default)]
+struct MergeStats {
+    suppressed_gaps: u64,
+    duplicates_dropped: u64,
+    /// `Gap` events that reached the engine.
+    gaps: u64,
+}
+
+/// Trade ids remembered per coin by the merger.
+const MERGE_SEEN_TRADES: usize = 4096;
+
+type CtxKey = (Decimal, Decimal, Option<Decimal>, Decimal, Decimal);
+
+#[derive(Default)]
+struct MergeCoin {
+    /// Time of the coin's last forwarded event.
+    w: u64,
+    book: Option<u64>,
+    bbo: Option<u64>,
+    ctx: Option<CtxKey>,
+    tids: HashSet<u64>,
+    tid_order: VecDeque<u64>,
+    /// Per connection: its book of the coin is in sync (a `Book` came after its last gap).
+    synced: [bool; 2],
+}
+
+/// Turns two connections' event streams into one, as if from a single connection that never
+/// dropped while the other was in sync. Pure, so its rules are easy to follow; see the module
+/// docs.
+#[derive(Default)]
+struct Merger {
+    coins: BTreeMap<String, MergeCoin>,
+    /// Latest time forwarded.
+    last: u64,
+    stats: MergeStats,
+}
+
+impl Merger {
+    fn on_event(&mut self, lane: usize, mut event: MarketEvent) -> Vec<MarketEvent> {
+        let other = 1 - lane;
+        let keep = match &mut event {
+            MarketEvent::Book { coin, time_ms, .. } => {
+                let m = self.coins.entry(coin.clone()).or_default();
+                m.synced[lane] = true;
+                let fresh = *time_ms >= m.w && m.book.is_none_or(|t| *time_ms > t);
+                if fresh {
+                    m.book = Some(*time_ms);
+                    m.w = *time_ms;
+                }
+                fresh
+            }
+            MarketEvent::Bbo { coin, time_ms, .. } => {
+                let m = self.coins.entry(coin.clone()).or_default();
+                let fresh = *time_ms >= m.w && m.bbo.is_none_or(|t| *time_ms > t);
+                if fresh {
+                    m.bbo = Some(*time_ms);
+                    m.w = *time_ms;
+                }
+                fresh
+            }
+            MarketEvent::Trade {
+                coin, time_ms, tid, ..
+            } => {
+                let m = self.coins.entry(coin.clone()).or_default();
+                let fresh = m.tids.insert(*tid);
+                if fresh {
+                    m.tid_order.push_back(*tid);
+                    if m.tid_order.len() > MERGE_SEEN_TRADES
+                        && let Some(old) = m.tid_order.pop_front()
+                    {
+                        m.tids.remove(&old);
+                    }
+                    *time_ms = (*time_ms).max(m.w);
+                    m.w = *time_ms;
+                }
+                fresh
+            }
+            MarketEvent::AssetCtx {
+                coin,
+                time_ms,
+                mark_px,
+                oracle_px,
+                mid_px,
+                funding,
+                open_interest,
+            } => {
+                let m = self.coins.entry(coin.clone()).or_default();
+                let key = (*mark_px, *oracle_px, *mid_px, *funding, *open_interest);
+                let fresh = m.ctx != Some(key);
+                if fresh {
+                    m.ctx = Some(key);
+                    *time_ms = (*time_ms).max(m.w);
+                    m.w = *time_ms;
+                }
+                fresh
+            }
+            MarketEvent::FundingSettlement { coin, time_ms, .. } => {
+                let m = self.coins.entry(coin.clone()).or_default();
+                *time_ms = (*time_ms).max(m.w);
+                m.w = *time_ms;
+                true
+            }
+            MarketEvent::Gap {
+                coin: Some(coin),
+                time_ms,
+                ..
+            } => {
+                let m = self.coins.entry(coin.clone()).or_default();
+                m.synced[lane] = false;
+                if m.synced[other] {
+                    self.stats.suppressed_gaps += 1;
+                    return Vec::new();
+                }
+                *time_ms = (*time_ms).max(m.w);
+                m.w = *time_ms;
+                true
+            }
+            MarketEvent::Gap {
+                coin: None,
+                time_ms,
+                reason,
+            } => {
+                for m in self.coins.values_mut() {
+                    m.synced[lane] = false;
+                }
+                let uncovered: Vec<String> = self
+                    .coins
+                    .iter()
+                    .filter(|(_, m)| !m.synced[other])
+                    .map(|(c, _)| c.clone())
+                    .collect();
+                if uncovered.is_empty() && !self.coins.is_empty() {
+                    self.stats.suppressed_gaps += 1;
+                    return Vec::new();
+                }
+                if uncovered.len() < self.coins.len() {
+                    // The other connection still feeds some coins: only the rest lose data.
+                    let (time, reason) = (*time_ms, reason.clone());
+                    return uncovered
+                        .into_iter()
+                        .map(|coin| {
+                            let m = self.coins.entry(coin.clone()).or_default();
+                            m.w = m.w.max(time);
+                            self.last = self.last.max(m.w);
+                            self.stats.gaps += 1;
+                            MarketEvent::Gap {
+                                coin: Some(coin),
+                                time_ms: m.w,
+                                reason: reason.clone(),
+                            }
+                        })
+                        .collect();
+                }
+                *time_ms = (*time_ms).max(self.last);
+                true
+            }
+            MarketEvent::Clock { time_ms } => *time_ms > self.last,
+            MarketEvent::Meta { .. } => true,
+        };
+        if !keep {
+            self.stats.duplicates_dropped += 1;
+            return Vec::new();
+        }
+        if matches!(event, MarketEvent::Gap { .. }) {
+            self.stats.gaps += 1;
+        }
+        self.last = self.last.max(event.time_ms());
+        vec![event]
+    }
+}
+
+async fn run_merger(
+    lanes: [mpsc::Receiver<MarketEvent>; 2],
+    out: mpsc::Sender<MarketEvent>,
+    standby: mpsc::UnboundedSender<Cmd>,
+    subscribed: [Arc<Mutex<BTreeSet<String>>>; 2],
+    stats: Arc<Mutex<MergeStats>>,
+) {
+    let [mut a, mut b] = lanes;
+    let (mut a_open, mut b_open) = (true, true);
+    let mut merger = Merger::default();
+    let has = |i: usize, coin: &str| {
+        subscribed[i]
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(coin)
+    };
+    while a_open || b_open {
+        let (lane, event) = tokio::select! {
+            e = a.recv(), if a_open => match e {
+                Some(e) => (0, e),
+                None => { a_open = false; continue; }
+            },
+            e = b.recv(), if b_open => match e {
+                Some(e) => (1, e),
+                None => { b_open = false; continue; }
+            },
+        };
+        // The standby follows the coins the primary has shown upstream accepts.
+        if lane == 0
+            && let MarketEvent::Book { coin, .. } = &event
+            && has(0, coin)
+            && !has(1, coin)
+        {
+            let _ = standby.send(Cmd::Subscribe {
+                coin: coin.clone(),
+                reply: None,
+            });
+        }
+        let forward = merger.on_event(lane, event);
+        *stats.lock().unwrap_or_else(|e| e.into_inner()) = merger.stats.clone();
+        for e in forward {
+            if out.send(e).await.is_err() {
+                return; // nobody is listening; dropping the inputs stops both actors
+            }
+        }
     }
 }
 

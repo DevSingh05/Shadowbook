@@ -29,6 +29,8 @@ struct Mock {
     log: Mutex<Vec<(usize, Value)>>,
     /// Bumping this drops every open connection without a close frame.
     kill: watch::Sender<u64>,
+    /// Connections to drop (without a close frame) at their next tick.
+    doomed: Mutex<HashSet<usize>>,
     /// Trades of every coin, generated whether or not anyone is connected.
     history: Mutex<Vec<Value>>,
     next_tid: AtomicU64,
@@ -55,6 +57,7 @@ impl Mock {
             connections: AtomicUsize::new(0),
             log: Mutex::new(Vec::new()),
             kill,
+            doomed: Mutex::new(HashSet::new()),
             history: Mutex::new(Vec::new()),
             next_tid: AtomicU64::new(1),
             sizes: Mutex::new(HashMap::new()),
@@ -93,6 +96,11 @@ impl Mock {
 
     fn kill_connections(&self) {
         self.kill.send_modify(|n| *n += 1);
+    }
+
+    /// Drops one connection, by number, without a close frame.
+    fn kill_connection(&self, id: usize) {
+        self.doomed.lock().expect("lock").insert(id);
     }
 
     fn connections(&self) -> usize {
@@ -201,6 +209,9 @@ async fn serve(mock: Arc<Mock>, stream: TcpStream, id: usize) {
                 }
             }
             _ = tick.tick() => {
+                if mock.doomed.lock().expect("lock").contains(&id) {
+                    return;
+                }
                 let idle = *mock.idle_timeout.lock().expect("lock");
                 if idle.is_some_and(|d| last_activity.elapsed() > d) {
                     let frame = CloseFrame { code: CloseCode::Normal, reason: "Inactive".into() };
@@ -565,6 +576,131 @@ async fn reconnects_resubscribes_resyncs_and_backfills_trades() {
     }
     assert!(stats.core.backfilled_trades >= 2, "{:?}", stats.core);
     assert_eq!(stats.core.duplicate_trades, 0);
+    feed.shutdown().await;
+}
+
+/// A feed with a standby connection, both connections subscribed to AAA and BBB and streaming.
+/// Connection 1 is the primary; connection 2 the standby, which follows the primary's coins.
+async fn redundant_feed(mock: &Mock) -> (FeedHandle, mpsc::Receiver<MarketEvent>) {
+    let cfg = FeedConfig {
+        standby: true,
+        ..config(mock)
+    };
+    let (feed, mut rx) = Feed::spawn(cfg).expect("spawn");
+    subscribe(&feed, "AAA").await.expect("AAA live");
+    subscribe(&feed, "BBB").await.expect("BBB live");
+    let end = tokio::time::Instant::now() + Duration::from_secs(5);
+    while ["AAA", "BBB"].iter().any(|c| {
+        !mock
+            .received(2)
+            .contains(&("subscribe".into(), "l2".into(), (*c).into()))
+    }) {
+        assert!(
+            tokio::time::Instant::now() < end,
+            "standby never subscribed"
+        );
+        collect(&mut rx, Duration::from_millis(20)).await;
+    }
+    (feed, rx)
+}
+
+fn gaps(events: &[MarketEvent]) -> Vec<&MarketEvent> {
+    events
+        .iter()
+        .filter(|e| matches!(e, MarketEvent::Gap { .. }))
+        .collect()
+}
+
+fn assert_contiguous_trades(events: &[MarketEvent]) {
+    for coin in ["AAA", "BBB"] {
+        let seq = tids(events, coin);
+        assert!(seq.len() > 20, "{coin}: {} trades", seq.len());
+        assert!(
+            seq.windows(2).all(|w| w[1] == w[0] + 2),
+            "{coin} trades have a hole or duplicate: {seq:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn losing_either_of_two_connections_costs_nothing() {
+    let mock = Mock::start().await;
+    let (feed, mut rx) = redundant_feed(&mock).await;
+    let mut events = collect(&mut rx, Duration::from_millis(300)).await;
+
+    // The primary drops mid-stream: the standby carries on alone.
+    mock.kill_connection(1);
+    let end = tokio::time::Instant::now() + Duration::from_secs(5);
+    while feed.stats().disconnects == 0 {
+        assert!(
+            tokio::time::Instant::now() < end,
+            "the primary never noticed"
+        );
+        events.extend(collect(&mut rx, Duration::from_millis(2)).await);
+    }
+    // Before the primary is back, reads are answered from the standby's link of the cache.
+    for coin in ["AAA", "BBB"] {
+        assert!(feed.cache().book(coin).is_some(), "{coin} still served");
+        let age = now_ms() - feed.cache().coin(coin).expect("cached").updated_local_ms;
+        assert!(age < 100, "{coin} still fresh, last update {age} ms ago");
+    }
+    assert!(feed.connected());
+    // The primary reconnects (connection 3) and resyncs; then the standby drops.
+    let end = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !["AAA", "BBB"].iter().all(|c| {
+        mock.received(3)
+            .contains(&("subscribe".into(), "l2".into(), (*c).into()))
+    }) {
+        assert!(tokio::time::Instant::now() < end, "primary never came back");
+        events.extend(collect(&mut rx, Duration::from_millis(20)).await);
+    }
+    events.extend(collect(&mut rx, Duration::from_millis(300)).await);
+    mock.kill_connection(2);
+    let after_second = events.len();
+    events.extend(collect(&mut rx, Duration::from_millis(500)).await);
+
+    assert!(
+        gaps(&events).is_empty(),
+        "no gap reached the engine: {:?}",
+        gaps(&events)
+    );
+    assert!(
+        events[after_second..].iter().any(|e| is_book(e, "AAA")),
+        "books keep coming after the second drop"
+    );
+    assert_ordered(&events);
+    assert_contiguous_trades(&events);
+    let stats = feed.stats();
+    let standby = stats.standby.as_deref().expect("standby stats");
+    assert_eq!((stats.disconnects, standby.disconnects), (1, 1));
+    assert!(stats.suppressed_gaps >= 2, "{stats:?}");
+    assert!(stats.duplicates_dropped > 0);
+    assert_eq!(stats.core.gaps, 0);
+    feed.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn losing_both_connections_still_reports_the_gap() {
+    let mock = Mock::start().await;
+    let (feed, mut rx) = redundant_feed(&mock).await;
+    let mut events = collect(&mut rx, Duration::from_millis(300)).await;
+
+    mock.kill_connections();
+    events.extend(until(&mut rx, "the gap", |e| is_gap(e, None)).await);
+    events.extend(until(&mut rx, "AAA book after reconnect", |e| is_book(e, "AAA")).await);
+    events.extend(until(&mut rx, "BBB book after reconnect", |e| is_book(e, "BBB")).await);
+    events.extend(collect(&mut rx, Duration::from_millis(400)).await);
+
+    assert_ordered(&events);
+    let gaps = gaps(&events);
+    assert_eq!(
+        gaps.len(),
+        1,
+        "one gap, as with a single connection: {gaps:?}"
+    );
+    assert!(is_gap(gaps[0], None));
+    assert_contiguous_trades(&events);
+    assert_eq!(feed.stats().core.gaps, 1);
     feed.shutdown().await;
 }
 

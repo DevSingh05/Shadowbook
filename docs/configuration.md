@@ -33,6 +33,7 @@ The file is strict: an unknown key is an error (`deny_unknown_fields`), so a typ
 | `record_checkpoint_secs` | integer | `60` | none | Seconds of exchange time between recording checkpoints (what `scope` seeks from) |
 | `stale_after_ms` | integer | `10000` | none | A coin with no upstream frame for this long is stale, and orders in it are refused |
 | `max_coins` | integer | `50` | none | Most coins subscribed upstream at once (each costs 5 of mainnet's 1000 websocket subscriptions per IP). Past it, orders in further coins are refused and their `l2Book` reads are proxied |
+| `feed_standby` | bool | `true` | `--single-connection` sets `false` | Keep a second upstream websocket subscribed to the same coins. Duplicate events are dropped; losing one connection produces no `Gap` while the other has the coin's book in sync, and losing both produces the usual one. Doubles the subscriptions per coin to 10. `/shadowbook/health` lists both under `feed.connections` |
 | `request_timeout_ms` | integer | `15000` | none | How long a request waits for a coin's first book or the engine's answer |
 | `ws_idle_timeout_ms` | integer | `60000` | none | Close a client websocket this long after the last pong or streamed frame (mainnet: 60 s) |
 | `ws_all_mids_interval_ms` | integer | `12000` | none | Interval of `allMids` websocket pushes (mainnet: about 12 s) |
@@ -187,6 +188,7 @@ Engine settings that `serve` does not expose (from `EngineConfig::default`):
 | `--admin-token <TOKEN>` | none | Also read from `SHADOWBOOK_ADMIN_TOKEN` |
 | `--no-rate-limit` | off | |
 | `--no-address-rate-limit` | off | Requests are then only counted for `userRateLimit` |
+| `--single-connection` | off | One upstream websocket, no standby |
 | `--chaos-http-error-rate <RATE>` | `0` | Share of `/info` and `/exchange` requests answered `429` (body `null`) or `502`, alternately, unprocessed |
 | `--chaos-lost-reply-rate <RATE>` | `0` | Share of `/exchange` requests processed but answered `502` |
 | `--chaos-ws-drop-secs <SECS>` | off | Drop each websocket, without a close frame, after a random 0.5x-1.5x of this |

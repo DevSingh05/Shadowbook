@@ -150,6 +150,8 @@ async fn live_mode_subscribes_on_first_use_proxies_raw_and_refuses_stale_coins()
         latency_jitter_ms: Some(0),
         stale_after_ms: 1500,
         max_coins: 2,
+        // The mock counts subscriptions; the standby connection is tested in sb-feed.
+        feed_standby: false,
         request_timeout_ms: 8000,
         ..ServerConfig::default()
     };

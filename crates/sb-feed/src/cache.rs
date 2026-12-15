@@ -31,21 +31,53 @@ pub struct CoinCache {
 
 #[derive(Debug, Default)]
 struct Inner {
-    coins: HashMap<String, CoinCache>,
+    /// One map per upstream connection ("link"); a single-connection feed only uses link 0.
+    links: Vec<HashMap<String, CoinCache>>,
     metas: Arc<Vec<Meta>>,
     assets: Arc<Vec<AssetMeta>>,
 }
 
+impl Inner {
+    /// The entry readers see for a coin: of the links that hold it, the one with a book in sync,
+    /// then the one updated last. A link that lost its connection clears its book, so reads fall
+    /// through to the connection that is still up.
+    fn pick(&self, coin: &str) -> Option<&CoinCache> {
+        self.links
+            .iter()
+            .filter_map(|m| m.get(coin))
+            .max_by_key(|c| (c.book.is_some(), c.updated_local_ms))
+    }
+
+    fn link(&mut self, link: usize) -> &mut HashMap<String, CoinCache> {
+        if self.links.len() <= link {
+            self.links.resize_with(link + 1, HashMap::new);
+        }
+        &mut self.links[link]
+    }
+}
+
 /// A cheaply cloneable handle on the cache. Reads take a short lock and clone what they return.
+///
+/// Every handle writes to one link (connection); reads see all links (see [`Self::with_link`]).
 #[derive(Debug, Clone, Default)]
 pub struct MarketCache {
     inner: Arc<RwLock<Inner>>,
+    link: usize,
 }
 
 impl MarketCache {
     /// An empty cache.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A handle on the same cache whose writes go to `link`. A second upstream connection
+    /// writes to its own link, so losing one connection never erases what the other holds.
+    pub fn with_link(&self, link: usize) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            link,
+        }
     }
 
     fn read(&self) -> RwLockReadGuard<'_, Inner> {
@@ -58,35 +90,36 @@ impl MarketCache {
 
     /// Everything held for a coin.
     pub fn coin(&self, coin: &str) -> Option<CoinCache> {
-        self.read().coins.get(coin).cloned()
+        self.read().pick(coin).cloned()
     }
 
     /// Coins with any cached state.
     pub fn coins(&self) -> Vec<String> {
-        let mut v: Vec<String> = self.read().coins.keys().cloned().collect();
+        let g = self.read();
+        let mut v: Vec<String> = g.links.iter().flat_map(|m| m.keys().cloned()).collect();
         v.sort();
+        v.dedup();
         v
     }
 
     /// The current book of a coin, if it is in sync.
     pub fn book(&self, coin: &str) -> Option<L2Book> {
-        self.read().coins.get(coin).and_then(|c| c.book.clone())
+        self.read().pick(coin).and_then(|c| c.book.clone())
     }
 
     /// The latest `bbo` frame of a coin.
     pub fn bbo(&self, coin: &str) -> Option<WsBbo> {
-        self.read().coins.get(coin).and_then(|c| c.bbo.clone())
+        self.read().pick(coin).and_then(|c| c.bbo.clone())
     }
 
     /// The latest asset context of a coin.
     pub fn ctx(&self, coin: &str) -> Option<PerpAssetCtx> {
-        self.read().coins.get(coin).and_then(|c| c.ctx.clone())
+        self.read().pick(coin).and_then(|c| c.ctx.clone())
     }
 
     pub(crate) fn trade(&self, coin: &str, tid: u64, hash: &str) -> Option<WsTrade> {
         self.read()
-            .coins
-            .get(coin)?
+            .pick(coin)?
             .trades
             .iter()
             .rev()
@@ -97,8 +130,7 @@ impl MarketCache {
     /// Recent trades of a coin, oldest first.
     pub fn recent_trades(&self, coin: &str) -> Vec<WsTrade> {
         self.read()
-            .coins
-            .get(coin)
+            .pick(coin)
             .map(|c| c.trades.iter().cloned().collect())
             .unwrap_or_default()
     }
@@ -106,7 +138,7 @@ impl MarketCache {
     /// The mid price: the context's `midPx`, else the middle of the cached best bid and ask.
     pub fn mid(&self, coin: &str) -> Option<Decimal> {
         let g = self.read();
-        let c = g.coins.get(coin)?;
+        let c = g.pick(coin)?;
         if let Some(mid) = c.ctx.as_ref().and_then(|x| x.mid_px) {
             return Some(mid.get());
         }
@@ -131,22 +163,23 @@ impl MarketCache {
         g.assets = Arc::new(assets);
     }
 
-    /// Drops everything held for a coin.
+    /// Drops everything this handle's link holds for a coin.
     pub fn remove(&self, coin: &str) {
-        self.write().coins.remove(coin);
+        self.write().link(self.link).remove(coin);
     }
 
     /// Runs `f` on the coin's entry, creating it if needed.
     pub(crate) fn update<R>(&self, coin: &str, f: impl FnOnce(&mut CoinCache) -> R) -> R {
         let mut g = self.write();
-        match g.coins.get_mut(coin) {
+        let coins = g.link(self.link);
+        match coins.get_mut(coin) {
             Some(c) => f(c),
-            None => f(g.coins.entry(coin.to_string()).or_default()),
+            None => f(coins.entry(coin.to_string()).or_default()),
         }
     }
 
     /// Runs `f` on every coin's entry.
     pub(crate) fn update_all(&self, mut f: impl FnMut(&mut CoinCache)) {
-        self.write().coins.values_mut().for_each(&mut f);
+        self.write().link(self.link).values_mut().for_each(&mut f);
     }
 }

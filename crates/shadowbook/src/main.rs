@@ -349,6 +349,10 @@ struct ServeArgs {
     #[arg(long, action = ArgAction::SetTrue)]
     no_address_rate_limit: bool,
 
+    /// Use one upstream websocket instead of a primary and a warm standby.
+    #[arg(long, action = ArgAction::SetTrue)]
+    single_connection: bool,
+
     /// Fault injection: answer this share (0-1) of /info and /exchange requests with 429 or 502,
     /// unprocessed. Tests a bot's retry logic.
     #[arg(long, value_name = "RATE")]
@@ -459,6 +463,9 @@ fn build_config(args: &ServeArgs) -> anyhow::Result<ServerConfig> {
     }
     if args.no_address_rate_limit {
         cfg.address_rate_limit = false;
+    }
+    if args.single_connection {
+        cfg.feed_standby = false;
     }
     if let Some(v) = args.chaos_http_error_rate {
         cfg.chaos.http_error_rate = v;

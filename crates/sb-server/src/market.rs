@@ -301,7 +301,7 @@ impl Market {
         let Kind::Live(feed) = &self.kind else {
             return Ok(());
         };
-        if !feed.stats().connected {
+        if !feed.connected() {
             return Err("the upstream feed is disconnected".into());
         }
         let Some(c) = self.cache.coin(coin) else {
@@ -381,9 +381,24 @@ impl Market {
                         serde_json::json!({"coin": c, "ageMs": age, "fresh": self.fresh(&c).is_ok()})
                     })
                     .collect();
+                let connection = |role: &str, s: &sb_feed::FeedStats| {
+                    serde_json::json!({
+                        "role": role,
+                        "connected": s.connected,
+                        "connects": s.connects,
+                        "disconnects": s.disconnects,
+                        "connectFailures": s.connect_failures,
+                        "lastError": s.last_error,
+                    })
+                };
+                let mut connections = vec![connection("primary", &s)];
+                connections.extend(s.standby.as_deref().map(|b| connection("standby", b)));
                 serde_json::json!({
                     "mode": "live",
-                    "connected": s.connected,
+                    "connected": feed.connected(),
+                    "connections": connections,
+                    "suppressedGaps": s.suppressed_gaps,
+                    "duplicatesDropped": s.duplicates_dropped,
                     "connects": s.connects,
                     "disconnects": s.disconnects,
                     "connectFailures": s.connect_failures,

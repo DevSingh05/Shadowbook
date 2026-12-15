@@ -207,6 +207,9 @@ pub struct ServerConfig {
     /// subscriptions mainnet allows per IP). Past it, orders in further coins are refused and
     /// their `l2Book` requests are proxied instead of served from the feed.
     pub max_coins: usize,
+    /// Keep a second upstream websocket subscribed to the same coins, so losing one connection
+    /// costs no gap. Doubles the subscriptions used per coin (5 becomes 10).
+    pub feed_standby: bool,
     /// How long a request waits for a coin's first book or for the engine's answer.
     pub request_timeout_ms: u64,
     /// Close a websocket this long after the last pong or streamed frame (mainnet: 60 s).
@@ -261,6 +264,7 @@ impl Default for ServerConfig {
             replay_to_ms: None,
             stale_after_ms: 10_000,
             max_coins: 50,
+            feed_standby: true,
             request_timeout_ms: 15_000,
             ws_idle_timeout_ms: 60_000,
             ws_all_mids_interval_ms: 12_000,

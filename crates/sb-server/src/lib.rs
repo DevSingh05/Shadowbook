@@ -203,6 +203,7 @@ impl Server {
                     http_url: cfg.upstream_http.clone(),
                     ws_url: cfg.upstream_ws.clone(),
                     user_agent: "shadowbook".to_string(),
+                    standby: cfg.feed_standby,
                     ..FeedConfig::default()
                 };
                 let (handle, events) = Feed::spawn(feed_cfg)?;

@@ -113,6 +113,10 @@ pub struct FeedConfig {
     pub probe_spacing: Duration,
     /// Capacity of the event channel. The actor waits when it is full.
     pub event_buffer: usize,
+    /// Keep a second, warm connection subscribed to the same coins. Duplicate events are
+    /// dropped, and losing one connection produces no `Gap` while the other has the coin in
+    /// sync. Doubles the websocket subscriptions used (mainnet allows 1000 per IP).
+    pub standby: bool,
 }
 
 impl Default for FeedConfig {
@@ -142,6 +146,7 @@ impl Default for FeedConfig {
             probe_timeout: Duration::from_secs(5),
             probe_spacing: Duration::from_secs(2),
             event_buffer: 16_384,
+            standby: false,
         }
     }
 }
