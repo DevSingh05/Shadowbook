@@ -159,6 +159,7 @@ async fn serve(mock: Arc<Mock>, stream: TcpStream, id: usize) {
     let mut trade_cursor: HashMap<String, usize> = HashMap::new();
     let mut last_activity = tokio::time::Instant::now();
     let mut frames_sent = 0u64;
+    let mut l4_last: Option<u64> = None;
     loop {
         let mut out: Vec<Value> = Vec::new();
         tokio::select! {
@@ -196,6 +197,11 @@ async fn serve(mock: Arc<Mock>, stream: TcpStream, id: usize) {
                                 }
                             }
                             "activeAssetCtx" => out.push(Mock::ctx(&coin)),
+                            "l4Book" => {
+                                let o = |side: &str, px: &str, oid: u64| json!({"user": "0x0000000000000000000000000000000000000001", "coin": coin, "side": side, "limitPx": px, "sz": "1.0", "oid": oid, "timestamp": t, "triggerCondition": "N/A", "isTrigger": false, "triggerPx": "0.0", "isPositionTpsl": false, "reduceOnly": false, "orderType": "Limit", "tif": "Alo", "cloid": null});
+                                out.push(json!({"channel": "l4Book", "data": {"Snapshot": {"coin": coin, "time": t, "height": 1,
+                                    "levels": [[o("B", "100.0", 1), o("B", "100.0", 2)], [o("A", "101.0", 3)]]}}}));
+                            }
                             _ => {}
                         }
                         subs.insert((kind, coin));
@@ -254,6 +260,21 @@ async fn serve(mock: Arc<Mock>, stream: TcpStream, id: usize) {
                             }
                         }
                         "activeAssetCtx" => out.push(Mock::ctx(coin)),
+                        "l4Book" => {
+                            // As order_book_server sends a block: diffs name no side, the
+                            // statuses do. Each block adds a bid and cancels the previous one.
+                            let n = frames_sent + 1000;
+                            let status = |status: &str, oid: u64| json!({"time": "2025-12-01T00:00:00.000", "user": "0x0000000000000000000000000000000000000001", "status": status,
+                                "order": {"coin": coin, "side": "B", "limitPx": "100.0", "sz": "0.5", "oid": oid, "timestamp": t}});
+                            let diff = |oid: u64, raw: Value| json!({"user": "0x0000000000000000000000000000000000000001", "oid": oid, "px": "100.0", "coin": coin, "raw_book_diff": raw});
+                            let mut statuses = vec![status("open", n)];
+                            let mut diffs = vec![diff(n, json!({"new": {"sz": "0.5"}}))];
+                            if let Some(prev) = l4_last.replace(n) {
+                                statuses.push(status("canceled", prev));
+                                diffs.push(diff(prev, json!("remove")));
+                            }
+                            out.push(json!({"channel": "l4Book", "data": {"Updates": {"time": t, "height": n, "order_statuses": statuses, "book_diffs": diffs}}}));
+                        }
                         _ => {}
                     }
                 }
@@ -701,6 +722,47 @@ async fn losing_both_connections_still_reports_the_gap() {
     assert!(is_gap(gaps[0], None));
     assert_contiguous_trades(&events);
     assert_eq!(feed.stats().core.gaps, 1);
+    feed.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn order_level_source_subscribes_l4book_and_streams_orders() {
+    let mock = Mock::start().await;
+    let cfg = FeedConfig {
+        ws_url: "ws://127.0.0.1:9".into(), // the public feed is never needed for the book
+        order_level_url: Some(mock.url.clone()),
+        ..config(&mock)
+    };
+    let (feed, mut rx) = Feed::spawn(cfg).expect("spawn");
+    subscribe(&feed, "AAA").await.expect("AAA live");
+    // A block's cancel of a resting order goes out on its own, ahead of the block's trades.
+    let mut events = until(&mut rx, "a cancel", |e| {
+        matches!(e, MarketEvent::OrderDiffs { diffs, .. }
+            if diffs.len() == 1 && matches!(diffs[0].change, sb_core::OrderChange::Reduce { filled: false, .. }))
+    })
+    .await;
+    events.extend(until(&mut rx, "a book", |e| is_book(e, "AAA")).await);
+    assert_eq!(
+        mock.received(1),
+        vec![("subscribe".into(), "l4Book".into(), "AAA".into())],
+        "one l4Book subscription and nothing else"
+    );
+    let Some(MarketEvent::OrderBook { bids, asks, .. }) = events
+        .iter()
+        .find(|e| matches!(e, MarketEvent::OrderBook { .. }))
+    else {
+        panic!("no order book: {events:?}");
+    };
+    assert_eq!((bids.len(), asks.len()), (2, 1));
+    // Sides come from the statuses; the book is the snapshot plus one live 0.5 bid.
+    let Some(MarketEvent::Book { bids, .. }) = events.iter().rev().find(|e| is_book(e, "AAA"))
+    else {
+        unreachable!()
+    };
+    assert_eq!(bids[0].sz.to_string(), "2.5");
+    assert_eq!(bids[0].n, 3);
+    assert!(feed.cache().book("AAA").is_some());
+    assert_eq!(feed.stats().core.l4_unknown_orders, 0);
     feed.shutdown().await;
 }
 

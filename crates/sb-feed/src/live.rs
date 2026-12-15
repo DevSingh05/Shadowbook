@@ -438,6 +438,11 @@ struct MergeCoin {
     w: u64,
     book: Option<u64>,
     bbo: Option<u64>,
+    /// Times of the last order-level snapshot and diff batch forwarded.
+    order_book: Option<u64>,
+    /// Time of the newest order diffs passed on, and the first oid of each event at that time
+    /// (a block can yield two: its cancels, then the rest).
+    order_diffs: Option<(u64, Vec<u64>)>,
     ctx: Option<CtxKey>,
     tids: HashSet<u64>,
     tid_order: VecDeque<u64>,
@@ -466,6 +471,35 @@ impl Merger {
                 let fresh = *time_ms >= m.w && m.book.is_none_or(|t| *time_ms > t);
                 if fresh {
                     m.book = Some(*time_ms);
+                    m.w = *time_ms;
+                }
+                fresh
+            }
+            MarketEvent::OrderBook { coin, time_ms, .. } => {
+                let m = self.coins.entry(coin.clone()).or_default();
+                let fresh = *time_ms >= m.w && m.order_book.is_none_or(|t| *time_ms > t);
+                if fresh {
+                    m.order_book = Some(*time_ms);
+                    m.w = *time_ms;
+                }
+                fresh
+            }
+            MarketEvent::OrderDiffs {
+                coin,
+                time_ms,
+                diffs,
+            } => {
+                let m = self.coins.entry(coin.clone()).or_default();
+                let key = diffs.first().map_or(0, |d| d.oid);
+                let fresh = *time_ms >= m.w
+                    && m.order_diffs.as_ref().is_none_or(|(t, seen)| {
+                        *time_ms > *t || (*time_ms == *t && !seen.contains(&key))
+                    });
+                if fresh {
+                    match m.order_diffs.as_mut() {
+                        Some((t, seen)) if *t == *time_ms => seen.push(key),
+                        _ => m.order_diffs = Some((*time_ms, vec![key])),
+                    }
                     m.w = *time_ms;
                 }
                 fresh
@@ -686,12 +720,41 @@ async fn connect(url: &str, user_agent: &str, limit: Duration) -> Result<Ws, Str
     }
 }
 
-fn subscribe_text(sub: Subscription) -> String {
-    serde_json::to_string(&ClientMessage::Subscribe { subscription: sub }).unwrap_or_default()
+/// A subscription the feed sends: one of Hyperliquid's, or `l4Book`, which only a node's
+/// `order_book_server` serves (and which the paper exchange's own API must not accept, so it is
+/// not a [`Subscription`]).
+enum Sub {
+    Api(Subscription),
+    L4Book(String),
 }
 
-fn unsubscribe_text(sub: Subscription) -> String {
-    serde_json::to_string(&ClientMessage::Unsubscribe { subscription: sub }).unwrap_or_default()
+impl From<Subscription> for Sub {
+    fn from(s: Subscription) -> Self {
+        Sub::Api(s)
+    }
+}
+
+fn sub_text(method: &str, sub: Sub) -> String {
+    match sub {
+        Sub::Api(sub) => serde_json::to_string(&match method {
+            "subscribe" => ClientMessage::Subscribe { subscription: sub },
+            _ => ClientMessage::Unsubscribe { subscription: sub },
+        })
+        .unwrap_or_default(),
+        Sub::L4Book(coin) => serde_json::json!({
+            "method": method,
+            "subscription": {"type": "l4Book", "coin": coin},
+        })
+        .to_string(),
+    }
+}
+
+fn subscribe_text(sub: impl Into<Sub>) -> String {
+    sub_text("subscribe", sub.into())
+}
+
+fn unsubscribe_text(sub: impl Into<Sub>) -> String {
+    sub_text("unsubscribe", sub.into())
 }
 
 fn l2_sub(coin: &str) -> Subscription {
@@ -878,23 +941,38 @@ impl Actor {
         f(&mut self.shared.stats.lock().unwrap_or_else(|e| e.into_inner()));
     }
 
-    fn subscriptions(&self, coin: &str) -> Vec<Subscription> {
+    fn subscriptions(&self, coin: &str) -> Vec<Sub> {
         let coin = coin.to_string();
+        if self.cfg.order_level_url.is_some() {
+            // The order-level book carries the trades and the aggregate book too.
+            return vec![Sub::L4Book(coin)];
+        }
         let mut subs = vec![
-            l2_sub(&coin),
-            Subscription::Trades { coin: coin.clone() },
-            Subscription::Bbo { coin: coin.clone() },
-            Subscription::ActiveAssetCtx { coin: coin.clone() },
+            l2_sub(&coin).into(),
+            Subscription::Trades { coin: coin.clone() }.into(),
+            Subscription::Bbo { coin: coin.clone() }.into(),
+            Subscription::ActiveAssetCtx { coin: coin.clone() }.into(),
         ];
         if self.cfg.verify_with_l2book {
-            subs.push(Subscription::L2Book {
-                coin,
-                n_sig_figs: None,
-                mantissa: None,
-                fast: false,
-            });
+            subs.push(
+                Subscription::L2Book {
+                    coin,
+                    n_sig_figs: None,
+                    mantissa: None,
+                    fast: false,
+                }
+                .into(),
+            );
         }
         subs
+    }
+
+    /// The subscription that delivers the coin's book.
+    fn book_sub(&self, coin: &str) -> Sub {
+        match self.cfg.order_level_url {
+            Some(_) => Sub::L4Book(coin.to_string()),
+            None => l2_sub(coin).into(),
+        }
     }
 
     /// Sends one text frame. On failure the connection is torn down and `false` returned.
@@ -976,8 +1054,8 @@ impl Actor {
             Signal::ResyncBook { coin, reason } => {
                 tracing::warn!(coin = %coin, reason = %reason, "resyncing book");
                 self.stat(|s| s.resubscribes += 1);
-                if self.send(unsubscribe_text(l2_sub(&coin))).await {
-                    self.send(subscribe_text(l2_sub(&coin))).await;
+                if self.send(unsubscribe_text(self.book_sub(&coin))).await {
+                    self.send(subscribe_text(self.book_sub(&coin))).await;
                 }
             }
             Signal::ResyncCoin { coin, reason } => {
@@ -1281,7 +1359,8 @@ impl Actor {
             self.connecting = true;
             let (cfg, out) = (self.cfg.clone(), self.int_tx.clone());
             tokio::spawn(async move {
-                let result = connect(&cfg.ws_url, &cfg.user_agent, cfg.connect_timeout)
+                let url = cfg.order_level_url.as_deref().unwrap_or(&cfg.ws_url);
+                let result = connect(url, &cfg.user_agent, cfg.connect_timeout)
                     .await
                     .map(Box::new);
                 let _ = out.send(Internal::Connected(result));

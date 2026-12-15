@@ -694,6 +694,129 @@ pub struct WsPostResponse {
     pub response: PostResponse,
 }
 
+/// One order of an `l4Book` snapshot (`hyperliquid-dex/order_book_server`, a node's order-level
+/// book). Fields the feed does not use (trigger, TP/SL, tif, cloid) are accepted and ignored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct L4Order {
+    /// Owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    /// Coin.
+    pub coin: String,
+    /// `B` or `A`.
+    pub side: Side,
+    /// Limit price.
+    pub limit_px: Num,
+    /// Remaining size.
+    pub sz: Num,
+    /// Order id.
+    pub oid: u64,
+    /// Placement time, ms.
+    #[serde(default)]
+    pub timestamp: u64,
+}
+
+/// The first `l4Book` frame: every resting order, `[bids, asks]`, each in priority order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct L4Snapshot {
+    /// Coin.
+    pub coin: String,
+    /// Block time, ms.
+    pub time: u64,
+    /// Block height.
+    pub height: u64,
+    /// `[bids, asks]`.
+    pub levels: [Vec<L4Order>; 2],
+}
+
+/// What a book diff did to one order (the node's `raw_book_diff`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum RawBookDiff {
+    /// A new resting order; `insert_before` names the order it was placed in front of
+    /// (priority ALO), otherwise it joins the back of its price.
+    New {
+        /// Size.
+        sz: Num,
+        /// Anchor order id.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        insert_before: Option<u64>,
+    },
+    /// The order's size changed (a partial fill).
+    Update {
+        /// Size before.
+        orig_sz: Num,
+        /// Size after.
+        new_sz: Num,
+    },
+    /// The order left the book (filled or cancelled).
+    Remove,
+}
+
+/// One order-level book change.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct L4BookDiff {
+    /// Owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    /// Order id.
+    pub oid: u64,
+    /// Price.
+    pub px: Num,
+    /// Coin.
+    pub coin: String,
+    /// `B` or `A`. The node's diffs omit it (the order status carries it); captures made from
+    /// the public "An Open Book" dataset include it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<Side>,
+    /// The change.
+    pub raw_book_diff: RawBookDiff,
+}
+
+/// The order an `l4Book` order status is about; only what the feed uses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct L4StatusOrder {
+    /// Order id.
+    pub oid: u64,
+    /// `B` or `A`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<Side>,
+}
+
+/// One order status of an `l4Book` update: `open`, `filled`, `canceled`, ….
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct L4OrderStatus {
+    /// The status.
+    pub status: String,
+    /// The order.
+    pub order: L4StatusOrder,
+}
+
+/// One block of an `l4Book` subscription.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct L4Updates {
+    /// Block time, ms.
+    pub time: u64,
+    /// Block height.
+    pub height: u64,
+    /// Status changes of the block, which say whether a removal was a fill.
+    #[serde(default)]
+    pub order_statuses: Vec<L4OrderStatus>,
+    /// Book changes of the block, in order.
+    #[serde(default)]
+    pub book_diffs: Vec<L4BookDiff>,
+}
+
+/// Payload of an `l4Book` frame.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum L4Data {
+    /// The whole book, once per subscription.
+    Snapshot(L4Snapshot),
+    /// One block of changes.
+    Updates(L4Updates),
+}
+
 /// A frame sent by the server: `{"channel": …, "data": …}`. `pong` has no `data` key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "channel", content = "data", rename_all = "camelCase")]
@@ -746,6 +869,8 @@ pub enum ServerMessage {
     TwapStates(WsTwapStates),
     /// Spot balances.
     SpotState(WsSpotState),
+    /// Order-level book of a node's `order_book_server` (not a Hyperliquid API channel).
+    L4Book(L4Data),
     /// Base64 of a raw-DEFLATE JSON map of `coin -> {markPx, midPx}`; the first frame is the
     /// full map, later ones only what changed. Decode with [`crate::compress::decode`].
     FastAssetCtxs(String),

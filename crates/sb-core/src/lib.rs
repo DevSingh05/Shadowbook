@@ -10,6 +10,10 @@
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
+pub mod l4;
+
+pub use l4::{BookOrder, L4Book, OrderChange, OrderDiff};
+
 /// A price. Exact decimal, never a float.
 pub type Px = Decimal;
 /// A size in base units. Exact decimal, never a float.
@@ -208,6 +212,24 @@ pub enum MarketEvent {
 
     /// Time passed with no market data. Lets the engine run timers (latency, cooldowns, expiries).
     Clock { time_ms: TimeMs },
+
+    /// Every resting order of a coin, from an order-level source (a node's `l4Book`). Each side in
+    /// priority order: best price first, then time. Sent once on (re)subscription; afterwards
+    /// [`MarketEvent::OrderDiffs`] keeps it current. Only order-level sources send it.
+    OrderBook {
+        coin: Coin,
+        time_ms: TimeMs,
+        bids: Vec<BookOrder>,
+        asks: Vec<BookOrder>,
+    },
+
+    /// One block's changes to the order-level book, in the order they happened. Delivered after
+    /// the block's trades, which the feed derives from the same diffs.
+    OrderDiffs {
+        coin: Coin,
+        time_ms: TimeMs,
+        diffs: Vec<OrderDiff>,
+    },
 }
 
 impl MarketEvent {
@@ -220,6 +242,8 @@ impl MarketEvent {
             | MarketEvent::AssetCtx { time_ms, .. }
             | MarketEvent::FundingSettlement { time_ms, .. }
             | MarketEvent::Gap { time_ms, .. }
+            | MarketEvent::OrderBook { time_ms, .. }
+            | MarketEvent::OrderDiffs { time_ms, .. }
             | MarketEvent::Clock { time_ms } => *time_ms,
         }
     }
@@ -230,7 +254,9 @@ impl MarketEvent {
             | MarketEvent::Bbo { coin, .. }
             | MarketEvent::Trade { coin, .. }
             | MarketEvent::AssetCtx { coin, .. }
-            | MarketEvent::FundingSettlement { coin, .. } => Some(coin),
+            | MarketEvent::FundingSettlement { coin, .. }
+            | MarketEvent::OrderBook { coin, .. }
+            | MarketEvent::OrderDiffs { coin, .. } => Some(coin),
             MarketEvent::Gap { coin, .. } => coin.as_deref(),
             MarketEvent::Meta { .. } | MarketEvent::Clock { .. } => None,
         }

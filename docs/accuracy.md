@@ -38,6 +38,84 @@ BTC.jsonl ETH.jsonl SOL.jsonl --json base.json` and repeat with
 `SB_PRIORITY_JUMP=1 SB_JUMP_BBO=1` and a different output file. Sum
 `false_fills` and `missed_fills` in the `all`, `touch` and `behind` grids.
 
+## Order-level data
+
+The public feed shows the total size at each price, so the queue in front of a paper order is
+an estimate. A Hyperliquid node's [`order_book_server`](https://github.com/hyperliquid-dex/order_book_server)
+publishes every resting order instead (`l4Book`). With `--order-level-url ws://<node>` the feed
+subscribes to that and the engine **counts** the orders ahead of each paper order: at placement
+it takes every real order at its price, then drops each one that is cancelled or filled and
+shrinks each partial fill. Book and top-of-book changes no longer move the queue. A trade at
+the price fills the paper order only past what is still ahead, as before. A feed gap drops the
+counted queues back to the estimate. Hyperliquid runs a block's cancels before any action that
+sends a GTC or IOC order ([docs](https://hyperliquid.gitbook.io/hyperliquid-docs/hypercore/order-book)),
+so the feed passes a block's cancels to the engine before its trades.
+
+### Measured on twenty minutes of BTC (issue #48)
+
+Running a node was not needed for the measurement. The public dataset *An Open Book* (Albers,
+Cucuringu, Howison, Shestopaloff; [doi:10.5281/zenodo.18184441](https://doi.org/10.5281/zenodo.18184441),
+CC BY 4.0) holds a Hyperliquid node's raw book diffs and order statuses for December 2025.
+`tools/l4/convert_open_book.py` turns one hour of it into the frames `order_book_server` sends.
+`sb-calibrate evaluate-l4` then places a paper twin beside every real order at the moment the
+real order joined. It runs the estimator (which sees only what the public feed shows) and the
+counted queue side by side, and scores both against what happened to the real order.
+
+Capture: BTC, 2025-12-01 00:40-01:00 UTC, 1,527,767 order changes. 47,683 orders were scored.
+Left out: 553,190 that lived under 1 s (mostly quotes cancelled at once), 147,327 placed outside
+the 20 visible levels, and 3,729 still open at the end. 16,561 changes (1.1 %) named orders that
+were resting before the capture began; the converter could not place those in a queue.
+
+| Orders | Model | Really filled | Predicted | False fills | Missed fills | Wrong |
+|---|---|---|---|---|---|---|
+| All 47,683 | Always "no fill" | 8.5 % | 0 % | 0 | 4,034 | 8.5 % |
+| | Estimator | | 8.1 % | 29 | 208 | 0.5 % |
+| | Counted queue | | 8.3 % | 0 | 67 | 0.1 % |
+| At the touch, 10,811 | Always "no fill" | 5.6 % | 0 % | 0 | 601 | 5.6 % |
+| | Estimator | | 4.2 % | 12 | 163 | 1.6 % |
+| | Counted queue | | 5.0 % | 0 | 62 | 0.6 % |
+| Behind the touch, 36,872 | Always "no fill" | 9.3 % | 0 % | 0 | 3,433 | 9.3 % |
+| | Estimator | | 9.2 % | 17 | 45 | 0.2 % |
+| | Counted queue | | 9.3 % | 0 | 5 | 0.0 % |
+
+Read it honestly:
+
+- **Counting removes most of the estimator's error at the touch** (175 wrong to 62), which is
+  where the estimate is weakest: it cannot see orders being cancelled and replaced at the same
+  size.
+- **The counted queue is checked against the same data it reads.** Its remaining 67 misses are
+  places where the data disagrees with itself. In 30 of them the real order filled while
+  already at the front of its queue; it had shrunk earlier through changes with no fill status,
+  which the dataset does not explain. The rest filled with orders ahead of it that left in the
+  same block. This test shows that the engine counts correctly and how far the estimate is from
+  the count. It does not show how a node's live feed behaves, which has not been run.
+- **This population is not the one in the studies above.** Here every order living at least
+  1 s is scored, from every wallet; above, only the orders of a few market makers. That is why
+  the estimator's error here (0.5 %) is lower than above (1.4 % for slower BTC makers).
+- **Priority fees.** None of these orders carries `insertBefore`, the mark a fee-paying ALO
+  order would leave, so the dataset cannot test queue jumping. The engine already skips its
+  fee-jump heuristic for counted queues, since the real orders ahead are known.
+- **One coin, one twenty-minute window.** No other window, coin or month was run.
+
+To reproduce (about 250 MB of downloads: Zenodo serves byte ranges, so one file is read out of
+the 50 GB diffs archive, and `tar -q` stops reading the 19 GB orders archive after its first
+file):
+
+```sh
+mkdir -p .research/l4 && cd .research/l4
+Z=https://zenodo.org/api/records/18184441/files
+curl -L -r 463969792-642681282 $Z/book_diffs_202512.tar/content -o ex0.gz   # 20251201/ex0.gz
+curl -L $Z/btc_orders_202512.tar.xz/content | xz -dc | tar -xqf - 20251201/btc_00.data.gz
+cd ../..
+python3 tools/l4/convert_open_book.py --diffs .research/l4/ex0.gz \
+  --statuses .research/l4/20251201/btc_00.data.gz --coin BTC --start-min 40 --minutes 20 \
+  --out .research/l4/BTC-0040-20m.l4.jsonl.gz
+cargo run --release -p sb-calibrate -- evaluate-l4 .research/l4/BTC-0040-20m.l4.jsonl.gz --max-orders 0
+```
+
+The repository bundles one minute of the same capture (`fixtures/l4/BTC.l4.jsonl.gz`, 00:40-00:41)
+for tests; `shadowbook serve --replay fixtures/l4/BTC.l4.jsonl.gz` runs a paper exchange on it.
+
 ## November study
 
 First measurement on 2026-11-21 (issue #28), re-run the same day after the order-count churn rule (issue #39). Two 31-minute recordings, one coin each.

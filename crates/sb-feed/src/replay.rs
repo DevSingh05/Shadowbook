@@ -52,10 +52,20 @@ pub struct Replay<R> {
     finished: bool,
 }
 
-impl Replay<BufReader<File>> {
-    /// Opens a recording file.
+/// A recording's lines, read from a plain or gzipped (`.gz`) file.
+pub type RecordingReader = Box<dyn BufRead + Send>;
+
+impl Replay<RecordingReader> {
+    /// Opens a recording file; a name ending in `.gz` is decompressed on the fly.
     pub fn open(path: impl AsRef<Path>, cfg: CoreConfig) -> Result<Self, FeedError> {
-        Ok(Self::from_reader(BufReader::new(File::open(path)?), cfg))
+        let path = path.as_ref();
+        let file = File::open(path)?;
+        let reader: RecordingReader = if path.extension().is_some_and(|e| e == "gz") {
+            Box::new(BufReader::new(flate2::read::MultiGzDecoder::new(file)))
+        } else {
+            Box::new(BufReader::new(file))
+        };
+        Ok(Self::from_reader(reader, cfg))
     }
 }
 

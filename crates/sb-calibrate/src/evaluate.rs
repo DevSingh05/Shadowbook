@@ -15,7 +15,7 @@ use std::str::FromStr;
 use anyhow::Context;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
-use sb_core::{Level, MarketEvent, Side, TimeMs};
+use sb_core::{L4Book, Level, MarketEvent, Side, TimeMs};
 use sb_engine::market::better;
 use sb_engine::{Market, QueueParams, QueueState};
 use sb_feed::config::CoreConfig;
@@ -341,17 +341,21 @@ pub fn simulate(
         QueueParams::with_cancel_share(cancel_share),
         late_ms,
         false,
+        false,
     )
 }
 
 /// Runs the estimator with `params` over every order. `late_ms` extends the horizon after a real
-/// first fill so a late paper fill still yields a time-to-fill error.
+/// first fill so a late paper fill still yields a time-to-fill error. With `exact` and an
+/// order-level recording (`OrderBook`/`OrderDiffs` events), each twin counts the real orders
+/// ahead of it instead, as the engine does with an order-level feed.
 pub fn simulate_with(
     events: &[MarketEvent],
     orders: &[RealOrder],
     params: QueueParams,
     late_ms: u64,
     cancel_first: bool,
+    exact: bool,
 ) -> Vec<SimResult> {
     let rec_end = events.last().map_or(0, MarketEvent::time_ms);
     let horizon = |o: &RealOrder| match o.fills.first() {
@@ -375,6 +379,7 @@ pub fn simulate_with(
         orders.len()
     ];
     let mut market = Market::default();
+    let mut l4: Option<L4Book> = None;
     let mut active: Vec<Sim> = Vec::new();
     let mut next = 0usize;
     let finish = |s: &Sim, out: &mut Vec<SimResult>| {
@@ -408,10 +413,17 @@ pub fn simulate_with(
             out[next].1 = best.is_none_or(|b| o.px == b || better(o.side, o.px, b));
             active.push(Sim {
                 idx: next,
-                q: {
-                    // The engine's `placement_queue`; the real order is not in the book yet.
-                    let shown = market.displayed_n(o.side, o.px, VISIBLE_LEVELS);
-                    QueueState::at_placement_n(shown.map(|l| l.0), shown.map(|l| l.1))
+                q: match l4.as_ref().filter(|_| exact) {
+                    // The engine's placement with an order-level book: every real order at the
+                    // price is ahead (the twin's real order has not joined yet).
+                    Some(book) => QueueState::at_placement_exact(
+                        book.level(o.side, o.px).filter(|r| r.0 != o.oid),
+                    ),
+                    None => {
+                        // The engine's `placement_queue`; the real order is not in the book yet.
+                        let shown = market.displayed_n(o.side, o.px, VISIBLE_LEVELS);
+                        QueueState::at_placement_n(shown.map(|l| l.0), shown.map(|l| l.1))
+                    }
                 },
                 filled: Decimal::ZERO,
                 win_sz: Decimal::ZERO,
@@ -511,8 +523,26 @@ pub fn simulate_with(
                 }
             }
             MarketEvent::Gap { .. } => {
+                l4 = None;
                 for s in &mut active {
                     s.q.in_gap = true;
+                    s.q.exact = None;
+                }
+            }
+            MarketEvent::OrderBook { bids, asks, .. } => {
+                l4 = Some(L4Book::from_orders(bids, asks));
+            }
+            MarketEvent::OrderDiffs { diffs, .. } => {
+                if let Some(book) = l4.as_mut() {
+                    for d in diffs {
+                        book.apply(d);
+                    }
+                }
+                for s in active.iter_mut().filter(|s| s.q.is_exact()) {
+                    let o = &orders[s.idx];
+                    for d in diffs.iter().filter(|d| d.side == o.side && d.px == o.px) {
+                        s.q.on_order_diff(d);
+                    }
                 }
             }
             _ => {}
@@ -784,7 +814,9 @@ fn run_grid(events: &[MarketEvent], orders: &[RealOrder], late_ms: u64) -> Vec<V
             let handles: Vec<_> = chunk
                 .iter()
                 .map(|&p| {
-                    scope.spawn(move || simulate_with(events, orders, p, late_ms, cancel_first()))
+                    scope.spawn(move || {
+                        simulate_with(events, orders, p, late_ms, cancel_first(), false)
+                    })
                 })
                 .collect();
             handles
@@ -1094,11 +1126,11 @@ mod tests {
             churn_share: h,
         };
         // Share 0: ahead stays 10, 7 trade, no fill. The optimistic bound (10 - 6 = 4) fills.
-        let r0 = simulate_with(&ev, &o, p(dec!(0)), 0, false)[0].0;
+        let r0 = simulate_with(&ev, &o, p(dec!(0)), 0, false, false)[0].0;
         assert_eq!(r0.window.filled_sz, 0.0);
         assert_eq!((r0.lo_fill, r0.hi_fill), (Some(40), None));
         // Share 1: ahead 4, 7 trade: the 1-lot twin fills.
-        let r1 = simulate_with(&ev, &o, p(dec!(1)), 0, false)[0].0;
+        let r1 = simulate_with(&ev, &o, p(dec!(1)), 0, false, false)[0].0;
         assert_eq!(r1.window.filled_sz, 1.0);
     }
 

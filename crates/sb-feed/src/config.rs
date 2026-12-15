@@ -117,6 +117,11 @@ pub struct FeedConfig {
     /// dropped, and losing one connection produces no `Gap` while the other has the coin in
     /// sync. Doubles the websocket subscriptions used (mainnet allows 1000 per IP).
     pub standby: bool,
+    /// Websocket URL of a node's `hyperliquid-dex/order_book_server`. When set, the market-data
+    /// connection(s) go there and subscribe `l4Book` per coin, so the engine counts real queues
+    /// (issue #48). That server has no asset contexts, so marks fall back to the mid. Probes and
+    /// the other public channels keep using `ws_url`.
+    pub order_level_url: Option<String>,
 }
 
 impl Default for FeedConfig {
@@ -147,6 +152,7 @@ impl Default for FeedConfig {
             probe_spacing: Duration::from_secs(2),
             event_buffer: 16_384,
             standby: false,
+            order_level_url: None,
         }
     }
 }

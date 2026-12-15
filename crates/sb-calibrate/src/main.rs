@@ -8,6 +8,7 @@
 //!   order placed at the same time and price, and compares with what really happened.
 
 mod evaluate;
+mod l4;
 mod metrics;
 mod record;
 
@@ -66,6 +67,25 @@ enum Cmd {
         #[arg(long)]
         json: Option<PathBuf>,
     },
+    /// Score the estimator and the counted (order-level) queue side by side on `l4Book`
+    /// captures, e.g. made by tools/l4/convert_open_book.py.
+    EvaluateL4 {
+        /// Capture files (`.jsonl` or `.jsonl.gz`, one coin each).
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Seconds after a real fill a late paper fill still counts for time-to-fill error.
+        #[arg(long, default_value_t = 60)]
+        late_secs: u64,
+        /// Leave out orders that lived less than this, ms (mostly quotes cancelled at once).
+        #[arg(long, default_value_t = 1000)]
+        min_life_ms: u64,
+        /// Score at most this many orders, spread evenly over the capture (0 = all).
+        #[arg(long, default_value_t = 20000)]
+        max_orders: usize,
+        /// Write the results as JSON here.
+        #[arg(long)]
+        json: Option<PathBuf>,
+    },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -95,5 +115,18 @@ fn main() -> anyhow::Result<()> {
             late_secs,
             json,
         } => evaluate::run(&files, late_secs * 1000, json.as_deref()),
+        Cmd::EvaluateL4 {
+            files,
+            late_secs,
+            min_life_ms,
+            max_orders,
+            json,
+        } => l4::run(
+            &files,
+            late_secs * 1000,
+            min_life_ms,
+            max_orders,
+            json.as_deref(),
+        ),
     }
 }

@@ -353,6 +353,11 @@ struct ServeArgs {
     #[arg(long, action = ArgAction::SetTrue)]
     single_connection: bool,
 
+    /// Websocket URL of a Hyperliquid node's order_book_server: take market data from its
+    /// l4Book channel and count real queues instead of estimating them.
+    #[arg(long, value_name = "URL")]
+    order_level_url: Option<String>,
+
     /// Fault injection: answer this share (0-1) of /info and /exchange requests with 429 or 502,
     /// unprocessed. Tests a bot's retry logic.
     #[arg(long, value_name = "RATE")]
@@ -466,6 +471,9 @@ fn build_config(args: &ServeArgs) -> anyhow::Result<ServerConfig> {
     }
     if args.single_connection {
         cfg.feed_standby = false;
+    }
+    if let Some(url) = args.order_level_url.clone() {
+        cfg.feed_order_level_url = Some(url);
     }
     if let Some(v) = args.chaos_http_error_rate {
         cfg.chaos.http_error_rate = v;

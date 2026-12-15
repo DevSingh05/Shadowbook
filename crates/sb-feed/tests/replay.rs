@@ -482,3 +482,59 @@ async fn paced_replay_yields_the_same_events() {
         }
     }
 }
+
+/// The bundled order-level capture: one minute of BTC built from the public "An Open Book"
+/// dataset (tools/l4/convert_open_book.py), in `order_book_server`'s `l4Book` format.
+#[test]
+fn l4_capture_replays_into_orders_trades_and_an_uncrossed_book() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/l4/BTC.l4.jsonl.gz");
+    let mut replay = Replay::open(&path, CoreConfig::default()).expect("open");
+    let events: Vec<MarketEvent> = replay.by_ref().map(|e| e.expect("event")).collect();
+    let count = |f: fn(&MarketEvent) -> bool| events.iter().filter(|e| f(e)).count();
+    assert_eq!(count(|e| matches!(e, MarketEvent::OrderBook { .. })), 1);
+    assert!(
+        matches!(events[0], MarketEvent::OrderBook { .. }),
+        "the snapshot comes first"
+    );
+    assert_eq!(count(|e| matches!(e, MarketEvent::Gap { .. })), 0);
+    let diffs: usize = events
+        .iter()
+        .map(|e| match e {
+            MarketEvent::OrderDiffs { diffs, .. } => diffs.len(),
+            _ => 0,
+        })
+        .sum();
+    assert!(diffs > 70_000, "{diffs} order changes");
+    assert!(count(|e| matches!(e, MarketEvent::Trade { .. })) > 100);
+    // Keeping the order-level book from the events gives the aggregate the feed emitted.
+    let mut book = sb_core::L4Book::default();
+    let mut books = 0;
+    for e in &events {
+        match e {
+            MarketEvent::OrderBook { bids, asks, .. } => {
+                book = sb_core::L4Book::from_orders(bids, asks)
+            }
+            MarketEvent::OrderDiffs { diffs, .. } => {
+                for d in diffs {
+                    book.apply(d);
+                }
+            }
+            MarketEvent::Book { bids, asks, .. } => {
+                books += 1;
+                assert_eq!(bids, &book.levels(sb_core::Side::Bid, 20));
+                assert_eq!(asks, &book.levels(sb_core::Side::Ask, 20));
+                if let (Some(b), Some(a)) = (bids.first(), asks.first()) {
+                    assert!(b.px < a.px, "crossed book: {} / {}", b.px, a.px);
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(books > 500);
+    assert_ordered(&events);
+    let unknown = replay.stats().l4_unknown_orders;
+    assert!(
+        (unknown as f64) < diffs as f64 * 0.05,
+        "{unknown} changes to orders older than the snapshot"
+    );
+}

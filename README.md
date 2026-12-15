@@ -280,7 +280,7 @@ The demo above: the bot asks a model, buys 0.3 BTC as taker, rests a stop below 
 ## Honest limits
 
 - **Built for bots that decide in seconds or minutes.** Sub-100ms market making and arbitrage cannot be simulated honestly from public data, so Shadowbook does not try.
-- **Queue position is an estimate.** Hyperliquid's public feed shows total size per price level, not individual orders. Shadowbook infers the queue; see [Accuracy](#accuracy) for how far off it is.
+- **Queue position is an estimate on the public feed.** Hyperliquid's public feed shows total size per price level, not individual orders. Shadowbook infers the queue; see [Accuracy](#accuracy) for how far off it is. With `--order-level-url` pointed at a node's `order_book_server`, it counts the real orders ahead instead. That mode was measured on a public node dataset, not yet against a live node.
 - **Your orders do not move the market.** Paper takers share the remaining depth at each price. An unchanged book or best quote cannot refill it. Growth adds new size, and shrinkage (including trade prints) retires simulated consumption first. A price leaving the visible book or a feed gap clears that memory. Nobody reacts to a paper order. Large orders still raise a warning.
 - **Optional depth stress test.** With `--impact-share 0.25`, an order larger than 25% of visible opposite depth can take only 75% of each remaining level, rounded down to whole lots and still subject to its limit. The haircut lasts one walk. Recordings tag those fills `modelled`, and scope shows `IMPACT~`. This is an uncalibrated scenario, off by default. The SDK wire format stays unchanged.
 
@@ -308,6 +308,8 @@ Read it honestly:
 - **Narrow sample.** About an hour or two per run, a handful of wallets, BTC, ETH and SOL only. Differences under about 0.3 points are noise.
 
 The per-coin settings from the first run (BTC `cancel_share` 0.8, ETH 0.0) ship as the defaults; later runs did not justify moving them.
+
+**Order-level data.** If you run a Hyperliquid node, `--order-level-url ws://<node>` takes market data from its [`order_book_server`](https://github.com/hyperliquid-dex/order_book_server) and counts the real orders ahead of each paper order. On twenty minutes of BTC from a public node dataset, counting cut the wrong fill/no-fill calls at the touch from 175 to 62 of 10,811 orders (all orders: 237 to 67 of 47,683). See [order-level data](docs/accuracy.md#order-level-data) for what that test does and does not show.
 
 ## Roadmap
 

@@ -94,6 +94,21 @@ fn line(e: &MarketEvent) -> String {
             )
         }
         MarketEvent::Clock { time_ms } => format!("{time_ms} CLOCK"),
+        MarketEvent::OrderBook {
+            coin,
+            time_ms,
+            bids,
+            asks,
+        } => format!(
+            "{time_ms} ORDERS  {coin} {} bids, {} asks",
+            bids.len(),
+            asks.len()
+        ),
+        MarketEvent::OrderDiffs {
+            coin,
+            time_ms,
+            diffs,
+        } => format!("{time_ms} DIFFS   {coin} {} order changes", diffs.len()),
     }
 }
 
@@ -107,6 +122,8 @@ fn kind(e: &MarketEvent) -> &'static str {
         MarketEvent::FundingSettlement { .. } => "funding",
         MarketEvent::Gap { .. } => "gap",
         MarketEvent::Clock { .. } => "clock",
+        MarketEvent::OrderBook { .. } => "orders",
+        MarketEvent::OrderDiffs { .. } => "diffs",
     }
 }
 

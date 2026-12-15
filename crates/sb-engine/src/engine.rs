@@ -9,7 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rust_decimal::{Decimal, RoundingStrategy};
 use rust_decimal_macros::dec;
-use sb_core::{Address, AssetMeta, Coin, Level, MarketEvent, Px, Side, Sz, TimeMs, Usd};
+use sb_core::{
+    Address, AssetMeta, Coin, L4Book, Level, MarketEvent, OrderDiff, Px, Side, Sz, TimeMs, Usd,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::market::{Market, better};
@@ -437,6 +439,10 @@ pub struct Engine {
     /// Coins at their open-interest cap (trading-rules 4.3), mirrored from mainnet.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) oi_capped: BTreeSet<Coin>,
+    /// Order-level books of coins fed by an order-level source (issue #48). Paper orders placed
+    /// while one is present count their queue from it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) l4: BTreeMap<Coin, L4Book>,
 }
 
 impl Default for Engine {
@@ -463,6 +469,7 @@ impl Engine {
             next_seq: 1,
             next_lid: 1,
             oi_capped: BTreeSet::new(),
+            l4: BTreeMap::new(),
             config,
         }
     }
@@ -559,7 +566,17 @@ impl Engine {
                     self.settle_funding(coin, *time_ms, *rate, *oracle_px, &mut fx);
                 }
             }
+            MarketEvent::OrderBook {
+                coin, bids, asks, ..
+            } => {
+                self.l4
+                    .insert(coin.clone(), L4Book::from_orders(bids, asks));
+            }
+            MarketEvent::OrderDiffs { coin, diffs, .. } => self.on_order_diffs(coin, diffs),
             MarketEvent::Gap { coin, reason, .. } => {
+                // Order-level state across a gap is unknown: back to the estimate until the
+                // source sends a new snapshot.
+                self.l4.retain(|c, _| coin.as_ref().is_some_and(|g| g != c));
                 if self.config.carry_consumption {
                     for (name, m) in &mut self.markets {
                         if coin.as_ref().is_none_or(|c| c == name) {
@@ -572,6 +589,7 @@ impl Engine {
                         && let Some(q) = o.queue.as_mut()
                     {
                         q.in_gap = true;
+                        q.exact = None;
                     }
                 }
                 fx.push(Effect::Warning {
@@ -1575,8 +1593,10 @@ impl Engine {
         // Accepted: the order exists and is open before anything fills.
         let market = self.markets.entry(coin.clone()).or_default();
         let visible = market.visible_sz(if plan.is_empty() { side } else { opp });
-        let queue = (plan.is_empty() || !left.is_zero())
-            .then(|| Self::placement_queue(market, side, limit_px, self.config.visible_levels));
+        let queue = (plan.is_empty() || !left.is_zero()).then(|| match self.l4.get(&coin) {
+            Some(book) => QueueState::at_placement_exact(book.level(side, limit_px)),
+            None => Self::placement_queue(market, side, limit_px, self.config.visible_levels),
+        });
         self.resting.entry(coin.clone()).or_default().insert(oid);
         if fresh {
             order.queue = queue;
@@ -2580,12 +2600,41 @@ impl Engine {
         }
     }
 
+    /// One block of an order-level feed: keep the coin's order-level book current and move the
+    /// counted queue of every resting paper order at a changed price.
+    fn on_order_diffs(&mut self, coin: &str, diffs: &[OrderDiff]) {
+        if let Some(book) = self.l4.get_mut(coin) {
+            for d in diffs {
+                book.apply(d);
+            }
+        }
+        let Some(oids) = self.resting.get(coin) else {
+            return;
+        };
+        for oid in oids {
+            let Some(o) = self.orders.get_mut(oid) else {
+                continue;
+            };
+            let (side, px) = (o.side, o.limit_px);
+            let Some(q) = o.queue.as_mut().filter(|q| q.is_exact()) else {
+                continue;
+            };
+            for d in diffs.iter().filter(|d| d.side == side && d.px == px) {
+                q.on_order_diff(d);
+            }
+        }
+    }
+
     /// A resting ALO that paid the priority fee goes ahead of the size that joined its level within
-    /// the last 400 ms ([`QueueState::jump_fresh`]).
+    /// the last 400 ms ([`QueueState::jump_fresh`]). Not applied to a counted queue: the
+    /// order-level feed does not say when each order joined, so the jump is left out there.
     fn priority_jump(&mut self, oid: Oid) {
         let Some(o) = self.orders.get_mut(&oid) else {
             return;
         };
+        if o.queue.as_ref().is_some_and(QueueState::is_exact) {
+            return;
+        }
         let (Some(q), Some(market)) = (o.queue.as_mut(), self.markets.get(&o.coin)) else {
             return;
         };

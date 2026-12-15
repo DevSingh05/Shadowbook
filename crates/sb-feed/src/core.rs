@@ -20,10 +20,12 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, HashSet, VecDeque};
 
 use rust_decimal::Decimal;
-use sb_core::{AssetMeta, Level, MarketEvent};
+use sb_core::l4::Applied;
+use sb_core::{AssetMeta, BookOrder, L4Book, Level, MarketEvent, OrderChange, OrderDiff, Side};
 use sb_types::common::L2Book;
 use sb_types::ws::{
-    L2Data, L2Diff, ServerMessage, Subscription, SubscriptionMethod, WsBbo, WsTrade,
+    L2Data, L2Diff, L4Data, L4Snapshot, L4Updates, RawBookDiff, ServerMessage, Subscription,
+    SubscriptionMethod, WsBbo, WsTrade,
 };
 
 use crate::book::BookState;
@@ -128,6 +130,8 @@ pub struct CoreStats {
     pub stale_coins: u64,
     /// `error` frames from upstream.
     pub upstream_errors: u64,
+    /// Order-level diffs about an order the snapshot did not have (or with no side known).
+    pub l4_unknown_orders: u64,
 }
 
 struct Held {
@@ -198,6 +202,8 @@ struct CoinState {
     last_trade_time: u64,
     max_seen_time: u64,
     last_frame_local_ms: u64,
+    /// The order-level book, when the coin is fed by `l4Book` frames.
+    l4: Option<L4Book>,
 }
 
 impl CoinState {
@@ -257,6 +263,8 @@ fn set_time(event: &mut MarketEvent, t: u64) {
         | MarketEvent::AssetCtx { time_ms, .. }
         | MarketEvent::FundingSettlement { time_ms, .. }
         | MarketEvent::Gap { time_ms, .. }
+        | MarketEvent::OrderBook { time_ms, .. }
+        | MarketEvent::OrderDiffs { time_ms, .. }
         | MarketEvent::Clock { time_ms } => *time_ms = t,
     }
 }
@@ -416,6 +424,10 @@ impl FeedCore {
                 }
             }
             ServerMessage::L2Book(book) => self.on_l2_book(now_ms, book, &mut signals),
+            ServerMessage::L4Book(L4Data::Snapshot(snap)) => {
+                self.on_l4_snapshot(now_ms, snap, &mut signals)
+            }
+            ServerMessage::L4Book(L4Data::Updates(upd)) => self.on_l4_updates(now_ms, upd),
             ServerMessage::Trades(trades) => self.on_trades(now_ms, trades),
             ServerMessage::Bbo(bbo) => self.on_bbo(now_ms, bbo),
             ServerMessage::ActiveAssetCtx(ctx) => {
@@ -803,6 +815,173 @@ impl FeedCore {
         }
     }
 
+    /// The first `l4Book` frame: the whole order-level book. Emits it as `OrderBook`, and its
+    /// aggregate as `Book`, and marks the coin in sync.
+    fn on_l4_snapshot(&mut self, now_ms: u64, snap: L4Snapshot, signals: &mut Vec<Signal>) {
+        if !self.touch(&snap.coin, now_ms, Some(snap.time)) {
+            return;
+        }
+        let side = |orders: &[sb_types::ws::L4Order]| -> Vec<BookOrder> {
+            orders
+                .iter()
+                .map(|o| BookOrder {
+                    oid: o.oid,
+                    px: o.limit_px.get(),
+                    sz: o.sz.get(),
+                })
+                .collect()
+        };
+        let (bids, asks) = (side(&snap.levels[0]), side(&snap.levels[1]));
+        let book = L4Book::from_orders(&bids, &asks);
+        let state = l4_state(&snap.coin, snap.time, &book);
+        let Some(st) = self.coins.get_mut(&snap.coin) else {
+            return;
+        };
+        st.transition(BookAction::Snapshot(state.clone()));
+        st.l4 = Some(book);
+        self.cache.update(&snap.coin, |c| {
+            c.book = Some(state.to_l2_book());
+            c.updated_local_ms = now_ms;
+        });
+        signals.push(Signal::BookSnapshot {
+            coin: snap.coin.clone(),
+        });
+        let event = MarketEvent::OrderBook {
+            coin: snap.coin,
+            time_ms: snap.time,
+            bids,
+            asks,
+        };
+        self.push(now_ms, state.time, RANK_BOOK, true, event);
+        self.push_book(now_ms, &state, true);
+    }
+
+    /// One block of `l4Book` changes. Hyperliquid runs a block's cancels before any action that
+    /// sends a GTC or IOC order (docs: hypercore/order-book), so cancels of orders resting before
+    /// the block go out first, then the trades its fills make, top of book, the remaining
+    /// diffs, and the aggregate book.
+    fn on_l4_updates(&mut self, now_ms: u64, upd: L4Updates) {
+        let Some(coin) = upd.book_diffs.first().map(|d| d.coin.clone()) else {
+            return; // a block with no book change for this coin
+        };
+        if !self.touch_lag(&coin, now_ms, Some(upd.time), true) {
+            return;
+        }
+        let Some(st) = self.coins.get_mut(&coin) else {
+            return;
+        };
+        let Some(book) = st.l4.as_mut() else {
+            self.stats.diffs_while_awaiting += 1;
+            return;
+        };
+        let statuses: BTreeMap<u64, (&str, Option<Side>)> = upd
+            .order_statuses
+            .iter()
+            .map(|s| (s.order.oid, (s.status.as_str(), s.order.side)))
+            .collect();
+        let mut cancels = Vec::new();
+        let mut diffs = Vec::with_capacity(upd.book_diffs.len());
+        let mut trades = Vec::new();
+        let resting_before: std::collections::BTreeSet<u64> = upd
+            .book_diffs
+            .iter()
+            .filter(|d| book.order(d.oid).is_some())
+            .map(|d| d.oid)
+            .collect();
+        let mut unknown = 0;
+        for (i, d) in upd.book_diffs.iter().enumerate() {
+            let status = statuses.get(&d.oid);
+            let side = d
+                .side
+                .or_else(|| status.and_then(|s| s.1))
+                .or_else(|| book.order(d.oid).map(|o| o.0));
+            let Some(side) = side else {
+                unknown += 1;
+                continue;
+            };
+            let change = match &d.raw_book_diff {
+                RawBookDiff::New { sz, insert_before } => OrderChange::New {
+                    sz: sz.get(),
+                    insert_before: *insert_before,
+                },
+                // Most updates shrink an order without a trade; a partial fill comes with a
+                // `filled` status for the order in the same block.
+                RawBookDiff::Update { new_sz, .. } => OrderChange::Reduce {
+                    new_sz: new_sz.get(),
+                    filled: status.is_some_and(|s| s.0 == "filled"),
+                },
+                RawBookDiff::Remove => OrderChange::Reduce {
+                    new_sz: Decimal::ZERO,
+                    filled: status.is_some_and(|s| s.0 == "filled"),
+                },
+            };
+            let diff = OrderDiff {
+                oid: d.oid,
+                side,
+                px: d.px.get(),
+                change,
+            };
+            match book.apply(&diff) {
+                Applied::UnknownOrder => unknown += 1,
+                Applied::Changed { removed } => {
+                    if matches!(diff.change, OrderChange::Reduce { filled: true, .. })
+                        && removed > Decimal::ZERO
+                    {
+                        // A maker fill is one trade print; ids only need to be unique per coin.
+                        trades.push(MarketEvent::Trade {
+                            coin: coin.clone(),
+                            time_ms: upd.time,
+                            px: diff.px,
+                            sz: removed,
+                            aggressor: side.opposite(),
+                            tid: upd.height.saturating_mul(100_000).saturating_add(i as u64),
+                            hash: format!("0x{:064x}", upd.height),
+                        });
+                    }
+                }
+            }
+            let cancel = matches!(diff.change, OrderChange::Reduce { new_sz, filled: false } if new_sz.is_zero())
+                && resting_before.contains(&diff.oid);
+            if cancel {
+                cancels.push(diff)
+            } else {
+                diffs.push(diff)
+            }
+        }
+        let state = l4_state(&coin, upd.time, book);
+        st.transition(BookAction::Snapshot(state.clone()));
+        self.stats.l4_unknown_orders += unknown;
+        let bbo = MarketEvent::Bbo {
+            coin: coin.clone(),
+            time_ms: upd.time,
+            bid: state.bids.first().cloned(),
+            ask: state.asks.first().cloned(),
+        };
+        self.cache.update(&coin, |c| {
+            c.book = Some(state.to_l2_book());
+            c.updated_local_ms = now_ms;
+        });
+        if !cancels.is_empty() {
+            let event = MarketEvent::OrderDiffs {
+                coin: coin.clone(),
+                time_ms: upd.time,
+                diffs: cancels,
+            };
+            self.push(now_ms, upd.time, RANK_TRADE, false, event);
+        }
+        for t in trades {
+            self.push(now_ms, upd.time, RANK_TRADE, false, t);
+        }
+        self.push(now_ms, upd.time, RANK_BBO, false, bbo);
+        let event = MarketEvent::OrderDiffs {
+            coin,
+            time_ms: upd.time,
+            diffs,
+        };
+        self.push(now_ms, upd.time, RANK_BOOK, false, event);
+        self.push_book(now_ms, &state, false);
+    }
+
     fn on_trades(&mut self, now_ms: u64, trades: Vec<WsTrade>) {
         let Some(first) = trades.first() else { return };
         let coin = first.coin.clone();
@@ -1067,6 +1246,16 @@ impl FeedCore {
             _ => {}
         }
         out.push(event);
+    }
+}
+
+/// The visible (20-level) book of an order-level book.
+fn l4_state(coin: &str, time: u64, book: &L4Book) -> BookState {
+    BookState {
+        coin: coin.to_string(),
+        time,
+        bids: book.levels(Side::Bid, crate::book::MAX_LEVELS),
+        asks: book.levels(Side::Ask, crate::book::MAX_LEVELS),
     }
 }
 

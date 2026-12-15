@@ -4,8 +4,10 @@
 //! at the order's price ([`QueueState::on_sample`], rules 3-6) and real trade rows at or through
 //! that price ([`QueueState::on_trade`], rule 2). It never sees the order book itself.
 
+use std::collections::BTreeMap;
+
 use rust_decimal::Decimal;
-use sb_core::{Sz, TimeMs};
+use sb_core::{OrderChange, OrderDiff, Sz, TimeMs};
 use serde::{Deserialize, Serialize};
 
 use crate::types::QueueFillInfo;
@@ -29,6 +31,8 @@ pub enum QueueSource {
     Resync,
     /// Rule 3b: hidden turnover inferred from the level's order count (issue #39).
     Churn,
+    /// Counted from an order-level feed: the real orders ahead were seen to fill or cancel.
+    Observed,
 }
 
 /// Per-coin settings of the estimator (`EngineConfig::queue`).
@@ -110,6 +114,11 @@ pub struct QueueState {
     blk_ahead: Option<Sz>,
     blk_lo: Sz,
     blk_hi: Option<Sz>,
+    /// With an order-level feed: the real orders ahead, by oid, with their remaining size.
+    /// `ahead` is then their sum and rules 3-6 leave it alone; [`QueueState::on_order_diff`]
+    /// moves it. Dropped on a feed gap, after which the order falls back to the estimate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exact: Option<BTreeMap<u64, Sz>>,
 }
 
 impl QueueState {
@@ -130,7 +139,54 @@ impl QueueState {
             blk_ahead: None,
             blk_lo: Decimal::ZERO,
             blk_hi: None,
+            exact: None,
         }
+    }
+
+    /// Placement with an order-level book: every real order resting at the price is ahead.
+    pub fn at_placement_exact(ahead: impl IntoIterator<Item = (u64, Sz)>) -> Self {
+        let map: BTreeMap<u64, Sz> = ahead.into_iter().collect();
+        let sum: Sz = map.values().copied().sum();
+        let mut q = Self::at_placement(Some(sum));
+        q.level_n = Some(u32::try_from(map.len()).unwrap_or(u32::MAX));
+        q.exact = Some(map);
+        q
+    }
+
+    /// Whether `ahead` is counted from real orders rather than estimated.
+    pub fn is_exact(&self) -> bool {
+        self.exact.is_some()
+    }
+
+    /// One change to a real order at this order's price and side. An order ahead that fills or
+    /// cancels leaves the queue ahead; a new order joins it only when it was inserted directly in
+    /// front of an order that is ahead (priority ALO). Everything else joined behind. No-op
+    /// without an order-level book.
+    pub fn on_order_diff(&mut self, diff: &OrderDiff) {
+        let Some(map) = self.exact.as_mut() else {
+            return;
+        };
+        match &diff.change {
+            OrderChange::New {
+                sz,
+                insert_before: Some(anchor),
+            } if map.contains_key(anchor) => {
+                map.insert(diff.oid, *sz);
+            }
+            OrderChange::Reduce { new_sz, .. } if map.contains_key(&diff.oid) => {
+                if new_sz.is_zero() {
+                    map.remove(&diff.oid);
+                } else {
+                    map.insert(diff.oid, *new_sz);
+                }
+            }
+            _ => return,
+        }
+        let sum: Sz = map.values().copied().sum();
+        self.ahead = Some(sum);
+        self.ahead_lo = sum;
+        self.ahead_hi = Some(sum);
+        self.source = QueueSource::Observed;
     }
 
     /// Rule 1 with the order count of the level, so rule 3b can start from the first sample.
@@ -174,6 +230,10 @@ impl QueueState {
         self.in_gap = false;
         let traded = std::mem::replace(&mut self.traded_since_sample, zero);
         let prev_n = std::mem::replace(&mut self.level_n, displayed.and(n));
+        if self.exact.is_some() {
+            self.level_sz = displayed;
+            return; // the order-level diffs move `ahead`
+        }
         let Some(new) = displayed else {
             // Rule 6: freeze the estimate, widen the pessimistic bound to unknown.
             self.ahead_hi = None;

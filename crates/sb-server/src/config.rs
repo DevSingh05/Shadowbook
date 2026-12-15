@@ -210,6 +210,10 @@ pub struct ServerConfig {
     /// Keep a second upstream websocket subscribed to the same coins, so losing one connection
     /// costs no gap. Doubles the subscriptions used per coin (5 becomes 10).
     pub feed_standby: bool,
+    /// Websocket URL of a Hyperliquid node's `order_book_server`. When set, market data comes
+    /// from its `l4Book` channel and the engine counts the real orders ahead of each paper order
+    /// instead of estimating them (see docs/accuracy.md, "Order-level data").
+    pub feed_order_level_url: Option<String>,
     /// How long a request waits for a coin's first book or for the engine's answer.
     pub request_timeout_ms: u64,
     /// Close a websocket this long after the last pong or streamed frame (mainnet: 60 s).
@@ -265,6 +269,7 @@ impl Default for ServerConfig {
             stale_after_ms: 10_000,
             max_coins: 50,
             feed_standby: true,
+            feed_order_level_url: None,
             request_timeout_ms: 15_000,
             ws_idle_timeout_ms: 60_000,
             ws_all_mids_interval_ms: 12_000,

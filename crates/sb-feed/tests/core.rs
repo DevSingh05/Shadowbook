@@ -418,3 +418,45 @@ fn random_book_actions_agree_with_the_model_and_engine() {
         assert_eq!(gap, !synced, "engine at step {step}");
     }
 }
+
+/// Hyperliquid runs a block's cancels before its takers, whatever order `order_book_server`
+/// lists them in: a cancel of an order resting ahead must reach the engine before the trade.
+#[test]
+fn l4_block_sends_cancels_before_trades() {
+    let mut c = core();
+    c.add_coin("X", 0);
+    let user = "0x0000000000000000000000000000000000000001";
+    let o = |oid: u64| json!({"user": user, "coin": "X", "side": "B", "limitPx": "100.0", "sz": "1.0", "oid": oid, "timestamp": 1000, "triggerCondition": "N/A", "isTrigger": false, "triggerPx": "0.0", "isPositionTpsl": false, "reduceOnly": false, "orderType": "Limit", "tif": "Alo", "cloid": null});
+    c.on_value(
+        0,
+        json!({"channel": "l4Book", "data": {"Snapshot": {"coin": "X", "time": 1000, "height": 1, "levels": [[o(1), o(2)], []]}}}),
+    );
+    let status = |s: &str, oid: u64| json!({"time": "2025-12-01T00:00:00.000", "user": user, "status": s, "order": {"coin": "X", "side": "B", "limitPx": "100.0", "sz": "0", "oid": oid, "timestamp": 1000}});
+    let diff = |oid: u64, raw: Value| json!({"user": user, "oid": oid, "px": "100.0", "coin": "X", "raw_book_diff": raw});
+    // Listed fill first, cancel second: the order the node happens to write them in.
+    c.on_value(
+        10,
+        json!({"channel": "l4Book", "data": {"Updates": {"time": 1100, "height": 2,
+            "order_statuses": [status("filled", 2), status("canceled", 1)],
+            "book_diffs": [diff(2, json!("remove")), diff(1, json!("remove"))]}}}),
+    );
+    let events = c.flush();
+    let kinds: Vec<String> = events
+        .iter()
+        .filter(|e| e.time_ms() == 1100)
+        .map(|e| match e {
+            MarketEvent::OrderDiffs { diffs, .. } => {
+                format!("diffs{:?}", diffs.iter().map(|d| d.oid).collect::<Vec<_>>())
+            }
+            MarketEvent::Trade { sz, .. } => format!("trade {sz}"),
+            MarketEvent::Bbo { .. } => "bbo".into(),
+            MarketEvent::Book { .. } => "book".into(),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        ["diffs[1]", "trade 1.0", "bbo", "diffs[2]", "book"],
+        "{events:?}"
+    );
+}
