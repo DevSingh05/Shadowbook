@@ -185,8 +185,16 @@ async fn extra(state: &AppState, ty: &str, body: &Value) -> Reply {
     };
     state.note_user(user.as_str()).await;
     match ty {
-        // Paper accounts are standard mode (ARCHITECTURE: "Accounts are standard mode").
-        "userAbstraction" => Reply::json(&"default"),
+        // `"default"` until the account sets a mode with `userSetAbstraction`.
+        "userAbstraction" => {
+            let user = user.as_str().to_string();
+            let mode = state
+                .rt
+                .view(move |e| e.account(&user).map(|a| a.abstraction).unwrap_or_default())
+                .await
+                .unwrap_or_default();
+            Reply::json(&mode.wire())
+        }
         "userNonFundingLedgerUpdates"
         | "userVaultEquities"
         | "userTwapSliceFills"

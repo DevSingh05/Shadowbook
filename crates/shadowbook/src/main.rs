@@ -205,6 +205,7 @@ Config file (TOML), every key optional:
   record_segment_mb = 256          # new segment file past this size
   record_checkpoint_secs = 60      # exchange time between checkpoints (seek granularity)
   liquidations = true              # liquidate below maintenance margin on mark updates
+  unified_accounts = false         # new accounts start in unified mode (spot = perp USDC)
   liquidation_partial_threshold = \"100000\"   # notional above which 20% goes at a time
   ip_rate_limit = true             # mainnet's 1200 weight/min per IP, 429 + null past it
   address_rate_limit = true        # mainnet's 10000 + 1 per USDC traded actions per address
@@ -304,6 +305,11 @@ struct ServeArgs {
     /// Never liquidate: positions survive any mark price (trigger orders still fire).
     #[arg(long, action = ArgAction::SetTrue)]
     no_liquidations: bool,
+
+    /// New accounts start as unified accounts: one USDC balance for spot and perps, as bots
+    /// configured for Hyperliquid's unified mode (nofx's default) expect.
+    #[arg(long, action = ArgAction::SetTrue)]
+    unified_accounts: bool,
 
     /// Do not create accounts for unknown signers; create them through the admin API instead.
     #[arg(long, action = ArgAction::SetTrue)]
@@ -482,6 +488,9 @@ fn build_config(args: &ServeArgs) -> anyhow::Result<ServerConfig> {
     }
     if let Some(v) = args.cancel_share {
         cfg.cancel_share = v;
+    }
+    if args.unified_accounts {
+        cfg.unified_accounts = true;
     }
     if args.no_liquidations {
         cfg.liquidations = false;

@@ -91,7 +91,7 @@ These come from `docs/spec/market-data-measurements.md` and `docs/spec/client-co
 - **Orders wait for the feed.** The public feed runs about 0.3 seconds behind the chain. A paper order is applied to the first book state at or after its modelled arrival time, so replies come slightly later than mainnet's instead of being decided on a stale book. The arrival time is the engine's exchange time plus `latency_ms` (the feed lag and reorder hold, about 450 ms, plus the bot's one-way trip) plus a jitter drawn from the request's hash, the same model for orders, cancels and modifies (`docs/configuration.md`, Latency model).
 - **Funding is mirrored, not recomputed.** Each hour the engine applies mainnet's own funding rate and oracle price.
 - **Margin is recomputed on every read.** Only cash, position size, entry price, the leverage setting and isolated margin are stored.
-- **Accounts are standard mode**, not unified or portfolio margin.
+- **Accounts are standard mode unless switched.** `userSetAbstraction` (or `--unified-accounts` for every new account) makes an account unified: free spot USDC is swept into the first dex's cross balance after every command and event, and that balance tops up spot USDC before a spot bid, so both sides spend one balance. `spotClearinghouseState` then reports it: USDC `total` adds the perp account value (mark to market) and `hold` adds the margin in use. Portfolio margin (borrowing against HYPE, BTC, USDT) is refused, and the 50k actions-per-day cap of unified accounts is not enforced.
 
 ## Signer resolution
 

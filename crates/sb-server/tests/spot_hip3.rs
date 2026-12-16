@@ -378,3 +378,165 @@ async fn replay_answers_metaandassetctxs_for_every_builder_dex() {
         .await;
     assert_eq!(status, 500);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Unified account (`userSetAbstraction`)
+// ---------------------------------------------------------------------------------------------
+
+fn set_mode(w: &Wallet, mode: &str) -> Value {
+    user_signed(
+        w,
+        json!({"type": "userSetAbstraction", "user": w.address, "abstraction": mode}),
+    )
+}
+
+#[tokio::test]
+async fn unified_account_spends_one_usdc_balance_on_spot_and_perps() {
+    let t = start_on(spot_recording(), "@107").await;
+    let w = Wallet::new(81, Source::Testnet);
+    let mode = json!({"type": "userAbstraction", "user": w.address});
+    let spot = json!({"type": "spotClearinghouseState", "user": w.address});
+    let perp = json!({"type": "clearinghouseState", "user": w.address});
+    assert_eq!(t.info(mode.clone()).await, "default");
+
+    let r = t.exchange(&set_mode(&w, "unifiedAccount")).await;
+    assert_eq!(r, json!({"status": "ok", "response": {"type": "default"}}));
+    assert_eq!(t.info(mode.clone()).await, "unifiedAccount");
+    // The spot view is the source of truth: all 10000 USDC show there.
+    let s = t.info(spot.clone()).await;
+    assert_eq!(
+        dec(&balance(&s, "USDC")["total"]),
+        Decimal::from(10_000),
+        "{s}"
+    );
+    assert_eq!(dec(&balance(&s, "USDC")["hold"]), Decimal::ZERO);
+
+    // A spot buy needs no transfer first (in standard mode it is refused, see above).
+    let r = t
+        .exchange(&w.l1(order_action(vec![limit(10107, true, "72", "10", "Ioc")])))
+        .await;
+    assert!(statuses(&r)[0]["filled"].is_object(), "{r}");
+    let s = t.info(spot.clone()).await;
+    let usdc = dec(&balance(&s, "USDC")["total"]);
+    assert_eq!(usdc, Decimal::from(10_000) - dec(&json!("718.44")), "{s}");
+    assert!(dec(&balance(&s, "HYPE")["total"]) > Decimal::ZERO, "{s}");
+    // ...and the perp side shrank by the same amount: one pool.
+    let cs = t.info(perp.clone()).await;
+    assert_eq!(dec(&cs["marginSummary"]["accountValue"]), usdc, "{cs}");
+
+    // A resting spot bid holds its USDC; cancelling releases it back to the pool.
+    let r = t
+        .exchange(&w.l1(order_action(vec![limit(10107, true, "70", "10", "Gtc")])))
+        .await;
+    let oid = statuses(&r)[0]["resting"]["oid"].as_u64().expect("rests");
+    let s = t.info(spot.clone()).await;
+    assert_eq!(dec(&balance(&s, "USDC")["hold"]), Decimal::from(700), "{s}");
+    assert_eq!(
+        dec(&balance(&s, "USDC")["total"]),
+        usdc,
+        "hold is inside total: {s}"
+    );
+    let r = t
+        .exchange(&w.l1(json!({"type": "cancel", "cancels": [{"a": 10107, "o": oid}]})))
+        .await;
+    assert_eq!(r["status"], "ok", "{r}");
+    let cs = t.info(perp.clone()).await;
+    assert_eq!(dec(&cs["marginSummary"]["accountValue"]), usdc, "{cs}");
+
+    // Selling the HYPE puts the proceeds back in the same balance.
+    // HYPE sizes have 2 decimals; the fee left more.
+    let hype = dec(&balance(&t.info(spot.clone()).await, "HYPE")["total"])
+        .round_dp_with_strategy(2, rust_decimal::RoundingStrategy::ToZero)
+        .to_string();
+    let r = t
+        .exchange(&w.l1(order_action(vec![limit(10107, false, "71", &hype, "Ioc")])))
+        .await;
+    assert!(statuses(&r)[0]["filled"].is_object(), "{r}");
+    let s = t.info(spot.clone()).await;
+    assert!(
+        dec(&balance(&s, "USDC")["total"]) > usdc + Decimal::from(700),
+        "{s}"
+    );
+    // The same balance, give or take spot's sub-micro dust (perp keeps 6 decimals).
+    let cs = t.info(perp).await;
+    let gap = dec(&balance(&s, "USDC")["total"]) - dec(&cs["marginSummary"]["accountValue"]);
+    assert!(
+        gap >= Decimal::ZERO && gap < Decimal::new(1, 6),
+        "{gap} {s} {cs}"
+    );
+
+    // Back to standard mode; portfolio margin is refused.
+    let r = t.exchange(&set_mode(&w, "disabled")).await;
+    assert_eq!(r["status"], "ok", "{r}");
+    assert_eq!(t.info(mode).await, "disabled");
+    let r = t.exchange(&set_mode(&w, "portfolioMargin")).await;
+    assert_eq!(r["status"], "err", "{r}");
+    let r = t.exchange(&set_mode(&w, "bogus")).await;
+    assert_eq!(r["status"], "err", "{r}");
+}
+
+#[tokio::test]
+async fn unified_accounts_flag_makes_new_accounts_unified() {
+    let t = start_with(ServerConfig {
+        unified_accounts: true,
+        ..config()
+    })
+    .await;
+    let w = Wallet::new(85, Source::Testnet);
+    // nofx's first read: the account is created unified and its USDC shows on the spot side.
+    let s = t
+        .info(json!({"type": "spotClearinghouseState", "user": w.address}))
+        .await;
+    assert_eq!(
+        dec(&balance(&s, "USDC")["total"]),
+        Decimal::from(10_000),
+        "{s}"
+    );
+    assert_eq!(
+        t.info(json!({"type": "userAbstraction", "user": w.address}))
+            .await,
+        "unifiedAccount"
+    );
+}
+
+#[tokio::test]
+async fn unified_account_reports_perp_margin_as_spot_hold() {
+    let t = start().await;
+    let w = Wallet::new(82, Source::Testnet);
+    let r = t.exchange(&set_mode(&w, "unifiedAccount")).await;
+    assert_eq!(r["status"], "ok", "{r}");
+    let r = t
+        .exchange(&w.l1(order_action(vec![limit(0, true, "60000", "0.01", "Ioc")])))
+        .await;
+    assert!(statuses(&r)[0]["filled"].is_object(), "{r}");
+    let cs = t
+        .info(json!({"type": "clearinghouseState", "user": w.address}))
+        .await;
+    let s = t
+        .info(json!({"type": "spotClearinghouseState", "user": w.address}))
+        .await;
+    let usdc = balance(&s, "USDC");
+    assert_eq!(
+        dec(&usdc["hold"]),
+        dec(&cs["marginSummary"]["totalMarginUsed"]),
+        "{s} {cs}"
+    );
+    // Mark to market: the total moves with unrealized PnL.
+    assert_eq!(
+        dec(&usdc["total"]),
+        dec(&cs["marginSummary"]["accountValue"]),
+        "{s} {cs}"
+    );
+    let fresh = Wallet::new(84, Source::Testnet);
+    let mode = json!({"type": "userAbstraction", "user": fresh.address});
+    assert_eq!(
+        t.info(mode).await,
+        "default",
+        "unified only on request or with the flag"
+    );
+    // Someone else's account cannot be switched.
+    let other = Wallet::new(83, Source::Testnet);
+    let action = json!({"type": "userSetAbstraction", "user": other.address, "abstraction": "unifiedAccount"});
+    let r = t.exchange(&user_signed(&w, action)).await;
+    assert_eq!(r["status"], "err", "{r}");
+}

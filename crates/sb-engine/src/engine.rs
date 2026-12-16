@@ -41,6 +41,10 @@ pub struct EngineConfig {
     /// Create an account the first time a command names an unknown address. When `false` such a
     /// command gets `Must deposit before performing actions. User: 0x…`.
     pub auto_create_accounts: bool,
+    /// Mode a new account starts in (`Default`, or `Unified` for bots that expect a unified
+    /// account, as nofx does by default).
+    #[serde(default, skip_serializing_if = "Abstraction::is_default_mode")]
+    pub new_account_mode: Abstraction,
     /// Share of unexplained level shrinkage assumed to be ahead of a resting order
     /// (`market-data-measurements.md` 8.3 rule 3), for coins without an entry in `queue`.
     pub cancel_share: Decimal,
@@ -168,6 +172,7 @@ impl Default for EngineConfig {
         Self {
             starting_balance: dec!(10000),
             auto_create_accounts: true,
+            new_account_mode: Abstraction::Default,
             cancel_share: dec!(0.5),
             queue: calibrated_queue_params(),
             taker_fee_rate: dec!(0.00045),
@@ -302,6 +307,9 @@ pub struct Account {
     /// Spot token balances by token name. A token stays listed once held.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub spot: BTreeMap<String, SpotBalance>,
+    /// Account mode; recordings made before it existed read as `Default`.
+    #[serde(default, skip_serializing_if = "Abstraction::is_default_mode")]
+    pub abstraction: Abstraction,
 }
 
 /// One spot token balance (`spotClearinghouseState.balances[]` without `hold`, which is
@@ -357,6 +365,9 @@ impl Account {
         self.spot.get(token).map_or(Decimal::ZERO, |b| b.total)
     }
 }
+
+/// The first dex's collateral and the spot quote token unified accounts share (token index 0).
+const USDC: &str = "USDC";
 
 /// The perp dex a coin trades on: `""` for the first dex (and spot), else the builder dex name.
 pub fn coin_dex(coin: &str) -> &str {
@@ -602,8 +613,77 @@ impl Engine {
             }
             MarketEvent::Clock { .. } => {}
         }
+        // Spot fills of resting orders credit spot USDC: back into the unified pool.
+        let unified: Vec<Address> = self
+            .accounts
+            .iter()
+            .filter(|(_, a)| a.abstraction == Abstraction::Unified)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for a in unified {
+            self.unified_sweep(&a);
+        }
         self.enforce_retention();
         fx
+    }
+
+    /// Whether a command may spend spot USDC: a spot bid quoted in USDC.
+    fn spends_spot_usdc(&self, command: &Command) -> bool {
+        let spot_bid = |o: &OrderRequest| {
+            o.side == Side::Bid
+                && self
+                    .assets
+                    .get(&o.coin)
+                    .and_then(|m| m.spot.as_ref())
+                    .is_some_and(|p| p.quote.name == USDC)
+        };
+        match command {
+            Command::Order { orders, .. } => orders.iter().any(spot_bid),
+            Command::BatchModify { modifies } => modifies.iter().any(|m| spot_bid(&m.order)),
+            _ => false,
+        }
+    }
+
+    /// Unified account: move everything the first dex's cross balance can spare to spot USDC,
+    /// so a spot order sees the one balance. [`Engine::unified_sweep`] moves back what is left.
+    fn unified_fund_spot(&mut self, account: &Address) {
+        let Some(acct) = self.accounts.get(account) else {
+            return;
+        };
+        if acct.abstraction != Abstraction::Unified {
+            return;
+        }
+        let amount = self.totals_in(acct, "").cross_transferable();
+        if amount <= Decimal::ZERO {
+            return;
+        }
+        if let Some(acct) = self.accounts.get_mut(account) {
+            *acct.cash_mut("") -= amount;
+            let b = acct.spot.entry(USDC.to_string()).or_default();
+            b.total += amount;
+        }
+    }
+
+    /// Unified account: spot USDC that no open order holds goes into the cross balance.
+    fn unified_sweep(&mut self, account: &Address) {
+        let Some(acct) = self.accounts.get(account) else {
+            return;
+        };
+        if acct.abstraction != Abstraction::Unified {
+            return;
+        }
+        // Perp balances hold 6 decimals (issue #46); dust below that stays on the spot side.
+        let free = (acct.spot_total(USDC) - self.spot_hold(acct, USDC, None))
+            .round_dp_with_strategy(6, RoundingStrategy::ToZero);
+        if free <= Decimal::ZERO {
+            return;
+        }
+        if let Some(acct) = self.accounts.get_mut(account) {
+            if let Some(b) = acct.spot.get_mut(USDC) {
+                b.total -= free;
+            }
+            *acct.cash_mut("") += free;
+        }
     }
 
     /// Queue a command. It is applied when market time passes `apply_at` (see
@@ -729,7 +809,11 @@ impl Engine {
 
     fn run(&mut self, seq: u64, s: Submission, fx: &mut Vec<Effect>) {
         let hash = s.tx_hash.clone().unwrap_or_else(|| format!("0x{seq:064x}"));
+        if self.spends_spot_usdc(&s.command) {
+            self.unified_fund_spot(&s.account);
+        }
         let outcome = self.dispatch(&s.account, s.command, &hash, fx);
+        self.unified_sweep(&s.account);
         fx.push(Effect::CommandResult {
             request_id: s.request_id,
             account: s.account,
@@ -757,6 +841,7 @@ impl Engine {
                     .entry(account.clone())
                     .or_insert_with(|| Account {
                         cash: balance,
+                        abstraction: self.config.new_account_mode,
                         ..Account::default()
                     });
                 return CommandOutcome::Default;
@@ -787,6 +872,7 @@ impl Engine {
                 account.clone(),
                 Account {
                     cash,
+                    abstraction: self.config.new_account_mode,
                     ..Account::default()
                 },
             );
@@ -912,6 +998,13 @@ impl Engine {
                 self.agents.insert(agent, account.clone());
                 CommandOutcome::Default
             }
+            Command::SetAbstraction { mode } => match self.accounts.get_mut(account) {
+                Some(a) => {
+                    a.abstraction = mode;
+                    CommandOutcome::Default
+                }
+                None => CommandOutcome::Error(policy::ERR_INSUFFICIENT_TRANSFER.into()),
+            },
             Command::Transfer {
                 from,
                 to,

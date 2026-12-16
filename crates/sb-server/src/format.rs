@@ -71,18 +71,47 @@ pub fn clearinghouse_state(s: &eng::ClearinghouseState) -> wire::ClearinghouseSt
 /// `spotClearinghouseState` (`info.md` 5.2) and the `spotState` channel body: every token the
 /// account held, by token index, with what open orders hold.
 pub fn spot_clearinghouse_state(e: &eng::Engine, user: &str) -> wire::SpotClearinghouseState {
+    let mut balances: Vec<wire::SpotBalance> = e
+        .spot_balances(user)
+        .into_iter()
+        .map(|(coin, b, hold)| wire::SpotBalance {
+            coin,
+            token: b.token,
+            total: num(b.total),
+            hold: num(hold),
+            entry_ntl: num(b.entry_ntl),
+        })
+        .collect();
+    // A unified account's one USDC balance is reported here (docs: "the source of truth for
+    // trading account balance across spot and perps"). Not documented, taken from nofx's
+    // client (trader_account.go: "Spot USDC total is already the mark-to-market account
+    // equity"): `total` adds the first dex's account value, unrealized PnL included, and
+    // `hold` adds the margin its positions use.
+    if e.account(user)
+        .is_some_and(|a| a.abstraction == eng::Abstraction::Unified)
+    {
+        let ch = e.clearinghouse_state(user);
+        let perp_total = ch.margin_summary.account_value;
+        let perp_hold = ch.margin_summary.total_margin_used;
+        match balances.iter_mut().find(|b| b.coin == "USDC") {
+            Some(b) => {
+                b.total = num(b.total.0 + perp_total);
+                b.hold = num(b.hold.0 + perp_hold);
+            }
+            None => balances.insert(
+                0,
+                wire::SpotBalance {
+                    coin: "USDC".into(),
+                    token: 0,
+                    total: num(perp_total),
+                    hold: num(perp_hold),
+                    entry_ntl: num(Decimal::ZERO),
+                },
+            ),
+        }
+    }
     wire::SpotClearinghouseState {
-        balances: e
-            .spot_balances(user)
-            .into_iter()
-            .map(|(coin, b, hold)| wire::SpotBalance {
-                coin,
-                token: b.token,
-                total: num(b.total),
-                hold: num(hold),
-                entry_ntl: num(b.entry_ntl),
-            })
-            .collect(),
+        balances,
         token_to_available_after_maintenance: None,
     }
 }

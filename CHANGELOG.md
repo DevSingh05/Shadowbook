@@ -9,6 +9,7 @@
 - Keep consumed depth across unchanged quotes and optionally stress large takers with `--impact-share`.
 - Exclude deposits and transfers from session PnL. Show the range of estimated queue positions on both dashboards.
 - Count the real queue from a node's `l4Book` feed (`--order-level-url`) instead of estimating it. `sb-calibrate evaluate-l4` scores both on the public "An Open Book" dataset, with an optional parameter sweep.
+- Support unified accounts: `userSetAbstraction`, `userAbstraction`, one USDC balance for spot and perps reported in `spotClearinghouseState`, and `--unified-accounts` for bots (like nofx by default) that expect it.
 - Let LLM agents paper-trade over MCP: `shadowbook mcp` has 30 tools (market data, fill estimates and order previews, brackets, triggers, modify, close, queue positions, performance, waiting, funding/reset, notes), operator risk limits the agent cannot change, and a kill switch. It signs with a throwaway key.
 - Treat host sleep (a closed laptop lid) as a feed gap: reconnect and resync instead of carrying on with a stream that missed the sleep.
 - Keep a warm standby upstream connection. Losing one connection produces no feed gap; `--single-connection` turns it off.

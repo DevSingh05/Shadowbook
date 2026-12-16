@@ -694,6 +694,23 @@ pub struct UsdClassTransfer {
     pub hyperliquid_chain: String,
 }
 
+/// `userSetAbstraction`: switch the account between standard (`"disabled"`), unified
+/// (`"unifiedAccount"`) and portfolio margin (`"portfolioMargin"`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserSetAbstraction {
+    /// The account being switched; must be the signer.
+    pub user: String,
+    /// `"disabled"`, `"unifiedAccount"` or `"portfolioMargin"`.
+    pub abstraction: String,
+    /// Must equal the envelope nonce.
+    pub nonce: u64,
+    /// EIP-712 domain chain id as hex.
+    pub signature_chain_id: String,
+    /// `"Mainnet"` or `"Testnet"`.
+    pub hyperliquid_chain: String,
+}
+
 /// `approveAgent`: authorise an API wallet.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -805,11 +822,13 @@ pub enum UserSignedAction {
     SpotSend(SpotSend),
     /// Move a token between dexes, sub-accounts or users.
     SendAsset(SendAsset),
+    /// Switch account mode.
+    UserSetAbstraction(UserSetAbstraction),
 }
 
 impl UserSignedAction {
     /// The `type` strings this enum covers.
-    pub const TYPES: [&'static str; 7] = [
+    pub const TYPES: [&'static str; 8] = [
         "usdClassTransfer",
         "approveAgent",
         "approveBuilderFee",
@@ -817,6 +836,7 @@ impl UserSignedAction {
         "withdraw3",
         "spotSend",
         "sendAsset",
+        "userSetAbstraction",
     ];
 
     /// The `type` string of the action.
@@ -829,6 +849,7 @@ impl UserSignedAction {
             UserSignedAction::Withdraw3(_) => "withdraw3",
             UserSignedAction::SpotSend(_) => "spotSend",
             UserSignedAction::SendAsset(_) => "sendAsset",
+            UserSignedAction::UserSetAbstraction(_) => "userSetAbstraction",
         }
     }
 
@@ -841,6 +862,7 @@ impl UserSignedAction {
             UserSignedAction::UsdSend(a) | UserSignedAction::Withdraw3(a) => &a.signature_chain_id,
             UserSignedAction::SpotSend(a) => &a.signature_chain_id,
             UserSignedAction::SendAsset(a) => &a.signature_chain_id,
+            UserSignedAction::UserSetAbstraction(a) => &a.signature_chain_id,
         }
     }
 
@@ -853,6 +875,7 @@ impl UserSignedAction {
             UserSignedAction::UsdSend(a) | UserSignedAction::Withdraw3(a) => &a.hyperliquid_chain,
             UserSignedAction::SpotSend(a) => &a.hyperliquid_chain,
             UserSignedAction::SendAsset(a) => &a.hyperliquid_chain,
+            UserSignedAction::UserSetAbstraction(a) => &a.hyperliquid_chain,
         }
     }
 
@@ -867,6 +890,7 @@ impl UserSignedAction {
             "withdraw3" => fv(v).map(Self::Withdraw3),
             "spotSend" => fv(v).map(Self::SpotSend),
             "sendAsset" => fv(v).map(Self::SendAsset),
+            "userSetAbstraction" => fv(v).map(Self::UserSetAbstraction),
             other => return Err(format!("not a user-signed action type: {other:?}")),
         }
         .map_err(|e| format!("{ty}: {e}"))
@@ -925,6 +949,12 @@ impl Serialize for UserSignedAction {
                 m.serialize_entry("token", &a.token)?;
                 m.serialize_entry("amount", &a.amount)?;
                 m.serialize_entry("fromSubAccount", &a.from_sub_account)?;
+                m.serialize_entry("nonce", &a.nonce)?;
+            }
+            UserSignedAction::UserSetAbstraction(a) => {
+                m.serialize_entry("type", ty)?;
+                m.serialize_entry("user", &a.user)?;
+                m.serialize_entry("abstraction", &a.abstraction)?;
                 m.serialize_entry("nonce", &a.nonce)?;
             }
         }

@@ -41,6 +41,7 @@ The file is strict: an unknown key is an error (`deny_unknown_fields`), so a typ
 | `ws_user_state_interval_ms` | integer | `5000` | none | Interval of periodic user-state pushes (`clearinghouseState`, `openOrders`, `webData3`, `spotState`; mainnet: about 5 s) |
 | `ws_drop_on_bad_subscription` | bool | `false` | none | Drop the connection without a frame on a bad market subscription, as mainnet does. Off: Shadowbook sends an `error` frame instead |
 | `liquidations` | bool | `true` | `--no-liquidations` sets `false` | Liquidate accounts below maintenance margin on mark updates. Trigger orders fire either way |
+| `unified_accounts` | bool | `false` | `--unified-accounts` sets `true` | New accounts start in unified mode (`userAbstraction` = `"unifiedAccount"`): spot and perps share one USDC balance, reported in `spotClearinghouseState`. Accounts can also switch with `userSetAbstraction` |
 | `liquidation_partial_threshold` | decimal | `"100000"` | none | Position notional above which a liquidation closes 20% at a time (mainnet: 100000 USDC) |
 | `ip_rate_limit` | bool | `true` | `--no-rate-limit` sets `false` | Mainnet's REST IP rate limit: 1200 weight per minute per IP, answered with `429` and body `null` past it |
 | `address_rate_limit` | bool | `true` | `--no-address-rate-limit` sets `false` | Mainnet's address-based action limit (trading-rules 13.2): `10000 + floor(cumVlm)` requests per address, a batch of n counting n; cancels may go to `min(cap + 100000, 2 × cap)`; once exhausted one request per 10 s goes through and the rest get `{"status":"err","response":"Too many cumulative requests sent (<used> > <cap>) for cumulative volume traded $<vlm>. Place taker orders to free up 1 request per USDC traded."}`. Refused requests still count in `userRateLimit`. Off, requests are only counted |
@@ -174,6 +175,7 @@ Engine settings that `serve` does not expose (from `EngineConfig::default`):
 | `--latency-jitter-ms <MS>` | the profile's (`120`) | `0` turns jitter off |
 | `--cancel-share <SHARE>` | `0.5` | Checked to be between 0 and 1. Coins other than BTC and ETH only |
 | `--no-liquidations` | off | |
+| `--unified-accounts` | off | For bots set up for Hyperliquid's unified account, such as nofx by default |
 | `--no-auto-create` | off | Create accounts through `POST /shadowbook/accounts` instead |
 | `--no-fund-on-read` | off | An unknown address then reads as an empty account until it signs |
 | `--strict-builder` | off | |

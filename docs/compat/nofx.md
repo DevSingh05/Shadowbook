@@ -97,7 +97,7 @@ preflight exchange_funds: failed, "holds 0.00 USDC but needs at least 12 USDC to
 start: 400 "failed to create trader: initial balance must be greater than 0 ..."
 ```
 
-A follow-up `PUT /api/exchanges` with `hyperliquid_unified_account: false` fixes it. `setup_nofx.py` now sends that PUT whenever either flag is wrong. The first run only worked because its builder-flag PUT happened to set this too. This is nofx-side. Shadowbook would need a unified-account mode to serve nofx's default setting.
+A follow-up `PUT /api/exchanges` with `hyperliquid_unified_account: false` fixes it. `setup_nofx.py` now sends that PUT whenever either flag is wrong. The first run only worked because its builder-flag PUT happened to set this too. This is nofx-side. Since 2026-12-16 Shadowbook has a unified-account mode: start it with `--unified-accounts` and nofx's default (`hyperliquid_unified_account: true`) reads its equity from `spotClearinghouseState` as it would on mainnet, so this step is no longer needed.
 
 ## What nofx sent and how Shadowbook answered
 

@@ -97,6 +97,11 @@ fn engine_config(cfg: &ServerConfig, base: EngineConfig) -> EngineConfig {
     EngineConfig {
         starting_balance: cfg.starting_balance,
         auto_create_accounts: cfg.auto_create,
+        new_account_mode: if cfg.unified_accounts {
+            sb_engine::Abstraction::Unified
+        } else {
+            sb_engine::Abstraction::Default
+        },
         cancel_share: cfg.cancel_share,
         carry_consumption: true,
         impact_share: cfg.impact_share,

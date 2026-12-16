@@ -23,6 +23,8 @@ ap.add_argument("--creds", default=os.path.join(os.path.dirname(__file__), "../.
 ap.add_argument("--llm-url", default="http://198.18.0.10:8000/v1")
 ap.add_argument("--generate", action="store_true", help="create a new credentials file")
 ap.add_argument("--start", action="store_true")
+ap.add_argument("--unified", action="store_true",
+                help="keep nofx's default unified account (start Shadowbook with --unified-accounts)")
 a = ap.parse_args()
 
 if a.generate:
@@ -65,18 +67,19 @@ ex = [e for e in call("GET", "/exchanges")[1] if e.get("exchange_type") == "hype
 if not ex:
     print("exchange", call("POST", "/exchanges", {"exchange_type": "hyperliquid", "account_name": "shadowbook-paper",
           "enabled": True, "api_key": c["hl_private_key"], "hyperliquid_wallet_addr": c["hl_address"],
-          "hyperliquid_unified_account": False, "hyperliquid_builder_approved": True,
+          "hyperliquid_unified_account": a.unified, "hyperliquid_builder_approved": True,
           "testnet": False})[0])
     ex = [e for e in call("GET", "/exchanges")[1] if e.get("exchange_type") == "hyperliquid"]
 ex_id = ex[0]["id"]
-if not ex[0].get("hyperliquidBuilderApproved") or ex[0].get("hyperliquidUnifiedAccount"):
+if not ex[0].get("hyperliquidBuilderApproved") or bool(ex[0].get("hyperliquidUnifiedAccount")) != a.unified:
     # nofx normally sets the builder flag after its wallet-connect flow sends
     # approveBuilderFee to real mainnet; Shadowbook does not need the approval.
     # The create call can store hyperliquid_unified_account=true even when false
-    # was sent; unified mode counts only Spot USDC as equity, so it reads 0 here.
+    # was sent. Unified mode counts only Spot USDC as equity, which Shadowbook
+    # reports only when started with --unified-accounts (then pass --unified).
     print("builder/unified flags", call("PUT", "/exchanges", {"exchanges": {ex_id: {"enabled": True,
           "api_key": c["hl_private_key"], "hyperliquid_wallet_addr": c["hl_address"],
-          "hyperliquid_unified_account": False, "hyperliquid_builder_approved": True}}})[0])
+          "hyperliquid_unified_account": a.unified, "hyperliquid_builder_approved": True}}})[0])
 
 st = [x for x in call("GET", "/strategies")[1]["strategies"] if x["name"] == "shadowbook-btc"]
 if not st:

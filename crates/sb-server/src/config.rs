@@ -228,6 +228,9 @@ pub struct ServerConfig {
     pub ws_drop_on_bad_subscription: bool,
     /// Liquidate accounts whose equity falls below maintenance margin on a mark update.
     pub liquidations: bool,
+    /// New accounts start as unified accounts (`userAbstraction` = `"unifiedAccount"`): one USDC
+    /// balance for spot and perps, reported in `spotClearinghouseState`.
+    pub unified_accounts: bool,
     /// Position notional above which a liquidation closes 20% at a time (mainnet: 100000 USDC).
     pub liquidation_partial_threshold: Decimal,
     /// Apply mainnet's REST IP rate limit (1200 weight per minute per IP, answered with `429`
@@ -276,6 +279,7 @@ impl Default for ServerConfig {
             ws_user_state_interval_ms: 5_000,
             ws_drop_on_bad_subscription: false,
             liquidations: true,
+            unified_accounts: false,
             liquidation_partial_threshold: Decimal::from(100_000),
             ip_rate_limit: true,
             admin_token: None,

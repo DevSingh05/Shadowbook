@@ -133,6 +133,36 @@ pub enum Pool {
     Spot,
 }
 
+/// Account mode (`userAbstraction`). Portfolio margin is not modelled.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Abstraction {
+    /// Never set: standard mode, reported as `"default"`.
+    #[default]
+    Default,
+    /// Standard mode chosen explicitly, reported as `"disabled"`.
+    Disabled,
+    /// Unified account: one USDC balance for spot and first-dex cross margin, reported as
+    /// `"unifiedAccount"`. Free spot USDC is swept into the cross balance after every command
+    /// and event, and the cross balance tops up spot USDC before an order that may spend it.
+    Unified,
+}
+
+impl Abstraction {
+    /// The `userAbstraction` wire string.
+    pub fn wire(self) -> &'static str {
+        match self {
+            Abstraction::Default => "default",
+            Abstraction::Disabled => "disabled",
+            Abstraction::Unified => "unifiedAccount",
+        }
+    }
+
+    /// `true` for [`Abstraction::Default`] (left out of serialized state).
+    pub fn is_default_mode(&self) -> bool {
+        *self == Abstraction::Default
+    }
+}
+
 /// A spot token by name and `spotMeta` index.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenRef {
@@ -224,6 +254,11 @@ pub enum Command {
     Fund {
         /// Amount to add, not negative.
         amount: Usd,
+    },
+    /// `userSetAbstraction`: the account's mode.
+    SetAbstraction {
+        /// The new mode.
+        mode: Abstraction,
     },
     /// Move a token between this account's balances: `usdClassTransfer` (USDC, first perp dex
     /// and spot) and `sendAsset` to oneself (any dex's collateral token). The server checks

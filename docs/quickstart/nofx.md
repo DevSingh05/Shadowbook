@@ -24,7 +24,7 @@ tools/compat/nofx/run.sh up      # write nofx secrets to .research/nofx/.env, st
 tools/compat/nofx/run.sh setup   # throwaway key, user, mock model, Hyperliquid exchange, BTC strategy, start the trader
 ```
 
-`setup` sets the two nofx-side flags it needs: `hyperliquid_builder_approved: true` (nofx's preflight refuses to start without it) and `hyperliquid_unified_account: false` (in unified mode nofx counts only spot USDC and sees 0 equity).
+`setup` sets the two nofx-side flags it needs: `hyperliquid_builder_approved: true` (nofx's preflight refuses to start without it) and `hyperliquid_unified_account: false`. To keep nofx's default unified mode instead, start Shadowbook with `shadowbook serve --unified-accounts`: new accounts are then unified and nofx finds its USDC on the spot side, as on mainnet.
 
 ## 3. Watch it
 

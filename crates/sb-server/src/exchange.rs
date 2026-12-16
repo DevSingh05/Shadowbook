@@ -540,6 +540,28 @@ async fn user_signed(
         UserSignedAction::Withdraw3(_) => paper_mode("withdraw3"),
         UserSignedAction::SpotSend(_) => paper_mode("spotSend"),
         UserSignedAction::SendAsset(a) => send_asset(state, account, &a).await,
+        UserSignedAction::UserSetAbstraction(a) => {
+            // Wording of these two refusals is Shadowbook's own (mainnet's is unknown).
+            let user = sb_types::HexAddress::parse(&a.user).map(|u| u.as_str().to_string());
+            if user.as_deref() != Ok(account) {
+                return paper_mode("userSetAbstraction for another user or a sub-account");
+            }
+            let mode = match a.abstraction.as_str() {
+                "unifiedAccount" => eng::Abstraction::Unified,
+                "disabled" => eng::Abstraction::Disabled,
+                "portfolioMargin" => return unsupported("Portfolio margin"),
+                _ => return err("Invalid abstraction."),
+            };
+            match state
+                .rt
+                .execute(account, eng::Command::SetAbstraction { mode })
+                .await
+            {
+                Ok(eng::CommandOutcome::Error(m)) => err(m),
+                Ok(_) => Reply::json(&ExchangeResponse::default_ok()),
+                Err(e) => err(format!("Shadowbook: {e}")),
+            }
+        }
     }
 }
 
