@@ -2571,6 +2571,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "sb-mcp"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "reqwest",
+ "rust_decimal",
+ "sb-server",
+ "sb-signing",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "sb-recorder"
 version = "0.1.0"
 dependencies = [
@@ -2856,6 +2869,7 @@ dependencies = [
  "clap",
  "rust_decimal",
  "sb-feed",
+ "sb-mcp",
  "sb-recorder",
  "sb-server",
  "sb-tui",

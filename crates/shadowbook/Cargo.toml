@@ -11,6 +11,7 @@ sb-feed = { version = "0.1.0", path = "../sb-feed" }
 anyhow = "1.0.104"
 clap = { version = "4.6.9", features = ["derive", "env"] }
 rust_decimal = "1.43.0"
+sb-mcp = { version = "0.1.0", path = "../sb-mcp" }
 sb-recorder = { version = "0.1.0", path = "../sb-recorder" }
 sb-server = { version = "0.1.0", path = "../sb-server" }
 sb-tui = { version = "0.1.0", path = "../sb-tui" }

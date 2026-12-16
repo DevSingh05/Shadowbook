@@ -68,6 +68,23 @@ enum Cmd {
         json: bool,
     },
 
+    /// Let an LLM agent paper-trade: a Model Context Protocol server on stdin and stdout.
+    ///
+    /// Talks to a running `shadowbook serve` and signs with a throwaway key kept in --key-file
+    /// (created on first use). Add it to an MCP client as the command `shadowbook mcp`.
+    #[command(after_long_help = MCP_EXAMPLES)]
+    Mcp {
+        /// Base URL of the running server.
+        #[arg(long, value_name = "URL", default_value = "http://127.0.0.1:3001")]
+        url: String,
+        /// Where the throwaway signing key lives. One key is one paper account.
+        #[arg(long, value_name = "FILE", default_value = "~/.shadowbook/mcp-key")]
+        key_file: String,
+        /// Bearer token for the admin API, if the server has one.
+        #[arg(long, value_name = "TOKEN", env = "SHADOWBOOK_ADMIN_TOKEN")]
+        admin_token: Option<String>,
+    },
+
     /// List the recorded sessions in a directory.
     Sessions {
         /// Recording directory.
@@ -665,7 +682,32 @@ async fn main() -> anyhow::Result<()> {
         Cmd::Scope(args) => scope(&args),
         Cmd::Report { session, dir, json } => report(session.as_deref(), &dir, json),
         Cmd::Sessions { dir } => sessions(&dir),
+        Cmd::Mcp {
+            url,
+            key_file,
+            admin_token,
+        } => mcp(url, &key_file, admin_token).await,
     }
+}
+
+const MCP_EXAMPLES: &str = "\
+Examples:
+  shadowbook serve &                       # the exchange the agent trades on
+  claude mcp add shadowbook -- shadowbook mcp
+  shadowbook mcp --key-file ./agent-a.key  # a second agent, a second paper account";
+
+async fn mcp(url: String, key_file: &str, admin_token: Option<String>) -> anyhow::Result<()> {
+    let path = match key_file.strip_prefix("~/") {
+        Some(rest) => PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(rest),
+        None => PathBuf::from(key_file),
+    };
+    let key = sb_mcp::load_or_create_key(&path).map_err(anyhow::Error::msg)?;
+    let cfg = sb_mcp::McpConfig {
+        url,
+        key,
+        admin_token,
+    };
+    sb_mcp::serve_stdio(cfg).await.map_err(anyhow::Error::msg)
 }
 
 fn report(session: Option<&str>, dir: &std::path::Path, json: bool) -> anyhow::Result<()> {
