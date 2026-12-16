@@ -1501,7 +1501,7 @@ fn book_diff(prev: &L2Book, next: &L2Book) -> Option<L2Diff> {
 /// value less margin in use) on both sides; `maxTradeSzs` is that margin times the coin's
 /// leverage at the mark price, rounded down to the size decimals, plus the position on the side
 /// that reduces it. Mainnet's exact formula (margin tiers, the closing side) is not measured.
-fn active_asset_data(
+pub(crate) fn active_asset_data(
     e: &sb_engine::Engine,
     user: &str,
     coin: &str,

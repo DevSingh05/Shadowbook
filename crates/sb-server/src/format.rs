@@ -298,6 +298,16 @@ pub fn twap_states(user: &str, acct: &eng::Account, dex: &str) -> Vec<Value> {
 
 /// `userTwapSliceFills`: `{fill, twapId}` for every fill of a TWAP slice, newest first.
 pub fn twap_slice_fills(acct: &eng::Account, max: usize) -> Vec<Value> {
+    twap_slice_fills_between(acct, 0, u64::MAX, max)
+}
+
+/// [`twap_slice_fills`] whose fill time is within `start..=end` (`userTwapSliceFillsByTime`).
+pub fn twap_slice_fills_between(
+    acct: &eng::Account,
+    start: u64,
+    end: u64,
+    max: usize,
+) -> Vec<Value> {
     let owner: std::collections::BTreeMap<u64, u64> = acct
         .twaps
         .values()
@@ -306,6 +316,7 @@ pub fn twap_slice_fills(acct: &eng::Account, max: usize) -> Vec<Value> {
     acct.fills
         .iter()
         .rev()
+        .filter(|f| (start..=end).contains(&f.time))
         .filter_map(|f| {
             owner
                 .get(&f.oid)

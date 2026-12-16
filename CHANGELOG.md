@@ -16,6 +16,7 @@
 - Trade HIP-4 outcome markets on the live feed: every side in `outcomeMeta` is a spot pair `#<10·outcome+side>` (asset `100000000 + enc`, whole shares, USDC-quoted) bought with spot USDC or a unified balance. Prices lie strictly between 0 and 1; opening is free. `userOutcome` splits, merges, negates and merges whole questions. When an outcome leaves `outcomeMeta` its `settledOutcome` fraction pays each share (side 0 the fraction, side 1 the rest) and cancels open orders.
 - Stream the TWAP websocket channels `userTwapSliceFills`, `userTwapHistory` and `twapStates`.
 - Let LLM agents place trailing stops and TWAPs over MCP (`place_trailing_stop`, `place_twap`, `cancel_twap`).
+- 22 `/info` types that mainnet answers and Shadowbook refused with 422: market types are proxied; `activeAssetData`, `approvedBuilders`, `subAccounts2`, `userTwapSliceFillsByTime` and `preTransferCheck` answer from paper state, and the rest with mainnet's fresh-address answers.
 - Chaos: `ws_error_frame_rate` sends a stray websocket `error` frame (no request id) ahead of websocket `post` answers, the case that makes ccxt report a placed order as rejected (ccxt issue 31549).
 - `vaultTransfer` with `usd: 0` withdraws everything; vault and sub-account addresses are hashed lowercase as the node does, so a checksummed signature fails on paper as it does live.
 - HIP-4 fees as measured on mainnet fills: closes scale with `deployerFeeScale` (2× on most markets); settlement pays out through taker `Settlement` fills and merges through `Merge Outcome` fills, both charged the taker rate.

@@ -118,6 +118,20 @@ const EXTRA_MARKET_TYPES: &[&str] = &[
     "liquidatable",
     "vaultSummaries",
     "validatorSummaries",
+    // Answered by mainnet, found missing by probing every type the TypeScript SDK knows
+    // (2026-12-16).
+    "allBorrowLendReserveStates",
+    "borrowLendReserveState",
+    "gossipPriorityAuctionStatus",
+    "gossipRootIps",
+    "outcomeTemplates",
+    "perpConciseAnnotations",
+    "tokenConciseAnnotations",
+    "tokenAnnotation",
+    "perpDexStatus",
+    "settledOutcome",
+    "validatorL1Votes",
+    "usdcRouting",
 ];
 
 /// `userTwapSliceFills`: "Returns at most 2000 most recent TWAP slice fills" (info-endpoint docs).
@@ -197,6 +211,25 @@ async fn extra(state: &AppState, ty: &str, body: &Value) -> Reply {
     else {
         return Reply::e422();
     };
+    // The destination of a transfer: a new address costs the 1 USDC activation fee
+    // (mainnet, 2026-12-16: `"fee":"1.0"` for a fresh address, `"0.0"` for an active one).
+    // On paper an address exists once it has an account. Answered before `note_user`, which
+    // would open one.
+    if ty == "preTransferCheck" {
+        let address = user.as_str().to_string();
+        let exists = state
+            .rt
+            .view(move |e| e.has_account(&address))
+            .await
+            .unwrap_or(false);
+        let signed = exists || state.registry().nonces.contains_key(user.as_str());
+        return Reply::json(&json!({
+            "isSanctioned": false,
+            "userExists": exists,
+            "fee": if exists { "0.0" } else { "1.0" },
+            "userHasSentTx": signed,
+        }));
+    }
     state.note_user(user.as_str()).await;
     match ty {
         // `"default"` until the account sets a mode with `userSetAbstraction`.
@@ -261,9 +294,109 @@ async fn extra(state: &AppState, ty: &str, body: &Value) -> Reply {
             })
             .await
         }
-        "userNonFundingLedgerUpdates" | "delegations" | "delegatorHistory" | "delegatorRewards" => {
-            Reply::json(&json!([]))
+        "userTwapSliceFillsByTime" => {
+            let Some(start) = body.get("startTime").and_then(Value::as_u64) else {
+                return Reply::e422();
+            };
+            let end = body
+                .get("endTime")
+                .and_then(Value::as_u64)
+                .unwrap_or(u64::MAX);
+            let user = user.as_str().to_string();
+            view(state, move |e| {
+                e.account(&user).map_or_else(Vec::new, |a| {
+                    format::twap_slice_fills_between(a, start, end, MAX_TWAP_SLICE_FILLS)
+                })
+            })
+            .await
         }
+        // The perp form of the `activeAssetData` websocket frame; `null` with 500 for a coin
+        // that is not a perp (mainnet, 2026-12-16: `NOPE` and `PURR/USDC`).
+        "activeAssetData" => {
+            let Some(coin) = body.get("coin").and_then(Value::as_str) else {
+                return Reply::e422();
+            };
+            let Some(sz_decimals) = state.market.perp(coin).map(|a| a.sz_decimals) else {
+                return Reply::null_500();
+            };
+            let (user, coin) = (user.as_str().to_string(), coin.to_string());
+            match state
+                .rt
+                .view(move |e| crate::ws::active_asset_data(e, &user, &coin, sz_decimals))
+                .await
+            {
+                Ok(Some(data)) => Reply::json(&data),
+                _ => Reply::null_500(),
+            }
+        }
+        // Builders the user approved a fee for (`approveBuilderFee`), lowercase.
+        "approvedBuilders" => {
+            let prefix = format!("{}|", user.as_str());
+            let builders: Vec<String> = state
+                .registry()
+                .builder_fees
+                .iter()
+                .filter(|(k, fee)| **fee > 0 && k.starts_with(&prefix))
+                .map(|(k, _)| k[prefix.len()..].to_string())
+                .collect();
+            Reply::json(&builders)
+        }
+        // Like `subAccounts`, with every dex's clearinghouse state.
+        "subAccounts2" => {
+            let mut dexes = vec![String::new()];
+            dexes.extend(state.market.dex_names());
+            let user = user.as_str().to_string();
+            view(state, move |e| {
+                let subs: Vec<Value> = e
+                    .sub_accounts_of(&user)
+                    .into_iter()
+                    .map(|(address, link)| {
+                        let per_dex: Vec<Value> = dexes
+                            .iter()
+                            .map(|d| {
+                                json!([
+                                    d,
+                                    format::clearinghouse_state(
+                                        &e.clearinghouse_state_in(address, d)
+                                    )
+                                ])
+                            })
+                            .collect();
+                        json!({
+                            "name": link.name,
+                            "subAccountUser": address,
+                            "master": link.master,
+                            "dexToClearinghouseState": per_dex,
+                            "spotState": format::spot_clearinghouse_state(e, address),
+                        })
+                    })
+                    .collect();
+                (!subs.is_empty()).then_some(subs)
+            })
+            .await
+        }
+        // Constants: Shadowbook models no staking, borrow/lend, VIP tier or terms of use.
+        // Each is mainnet's answer for a fresh address (2026-12-16).
+        "isVip" => Reply::json(&json!(false)),
+        "legalCheck" => {
+            Reply::json(&json!({"acceptedTerms": false, "userAllowed": true, "restrictions": "a"}))
+        }
+        "delegatorSummary" => Reply::json(&json!({
+            "delegated": "0.0",
+            "undelegated": "0.0",
+            "totalPendingWithdrawal": "0.0",
+            "nPendingWithdrawals": 0,
+        })),
+        "borrowLendUserState" => Reply::json(&json!({
+            "tokenToState": [],
+            "health": "healthy",
+            "healthFactor": null,
+        })),
+        "userNonFundingLedgerUpdates"
+        | "delegations"
+        | "delegatorHistory"
+        | "delegatorRewards"
+        | "userBorrowLendInterest" => Reply::json(&json!([])),
         _ => Reply::e422(),
     }
 }

@@ -735,6 +735,13 @@ Everything not listed in a per-type table follows 1.4 mechanically. Confirmed li
 | `vaultDetails` | b | A paper vault (`createVault`) in the live shape: `followers` with the leader's row named `"Leader"`, `followerState` and `maxWithdrawable` for `user`, `leaderCommission` 0.1, `relationship` `{"type":"normal"}`, `apr` 0, `portfolio` one sample. Any other address is proxied upstream with `user` removed. |
 | `userVaultEquities` | b | Paper vault holdings `[{vaultAddress, equity, lockedUntilTimestamp}]` (live carries `lockedUntilTimestamp`, which the docs leave out; mainnet 2026-12-16), `[]` when none. |
 | `leadingVaults` | b | Paper vaults the user leads, `[{address, name}]`, `[]` when none (live shapes, 2026-12-16). |
+| `allBorrowLendReserveStates`, `borrowLendReserveState`, `gossipPriorityAuctionStatus`, `gossipRootIps`, `outcomeTemplates`, `perpConciseAnnotations`, `tokenConciseAnnotations`, `tokenAnnotation`, `perpDexStatus`, `settledOutcome`, `validatorL1Votes`, `usdcRouting` | a | Proxied. Each answered 200 on mainnet on 2026-12-16; they came up when every type the TypeScript SDK sends was probed against mainnet and Shadowbook. |
+| `activeAssetData` | b | The websocket frame's payload for a perp; `null` with 500 for anything else (`NOPE`, `PURR/USDC` on mainnet, 2026-12-16). |
+| `approvedBuilders` | b | Builders with an approved fee (`approveBuilderFee`), lowercase; `[]` when none. |
+| `subAccounts2` | b | `subAccounts` with `dexToClearinghouseState` `[[dex, state], ...]` for the first dex and every builder dex; `null` when none. |
+| `userTwapSliceFillsByTime` | b | `userTwapSliceFills` within `startTime..=endTime`; `startTime` required (422 without it, as on mainnet). |
+| `preTransferCheck` | b | `userExists` and `userHasSentTx` once the address has a paper account (or a signed request); `fee` `"1.0"` for a new address, `"0.0"` otherwise (mainnet answers for a fresh and an active address, 2026-12-16). Reading it does not open an account. |
+| `isVip`, `legalCheck`, `delegatorSummary`, `borrowLendUserState`, `userBorrowLendInterest` | b | Mainnet's answer for a fresh address (2026-12-16): `false`; `{"acceptedTerms":false,"userAllowed":true,"restrictions":"a"}`; zero delegation; `{"tokenToState":[],"health":"healthy","healthFactor":null}`; `[]`. Shadowbook models no VIP tier, terms, staking or borrow/lend. |
 
 No type is safe to proxy with the caller's address: a paper user's real mainnet address may have real positions, and returning those would be wrong.
 

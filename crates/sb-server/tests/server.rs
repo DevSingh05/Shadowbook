@@ -789,6 +789,11 @@ async fn builder_fields_are_accepted_unless_strict() {
             .await,
         json!(50)
     );
+    assert_eq!(
+        t.info(json!({"type": "approvedBuilders", "user": w.address}))
+            .await,
+        json!([builder.to_lowercase()])
+    );
     let r = t.exchange(&w.l1(with_builder())).await;
     assert!(statuses(&r)[0]["filled"].is_object(), "{r}");
 }
@@ -1684,4 +1689,81 @@ async fn trigger_orders_brackets_isolated_margin_and_liquidation() {
         .parse()
         .unwrap();
     assert!(value > 0.0);
+}
+
+/// Account types mainnet answers that a paper account answers from its own state or with the
+/// fresh-address constant (each probed on mainnet, 2026-12-16).
+#[tokio::test]
+async fn newer_account_info_types_have_paper_answers() {
+    let t = start().await;
+    let w = Wallet::new(160, Source::Testnet);
+    let fresh = "0x00000000000000000000000000000000000000aa";
+    let check = t
+        .info(json!({"type": "preTransferCheck", "user": fresh, "source": w.address}))
+        .await;
+    assert_eq!(
+        check,
+        json!({"isSanctioned": false, "userExists": false, "fee": "1.0", "userHasSentTx": false})
+    );
+    let r = t
+        .exchange(&w.l1(order_action(vec![limit(0, true, "60000", "0.001", "Ioc")])))
+        .await;
+    assert!(statuses(&r)[0]["filled"].is_object(), "{r}");
+    let check = t
+        .info(json!({"type": "preTransferCheck", "user": w.address, "source": fresh}))
+        .await;
+    assert_eq!(check["fee"], "0.0", "{check}");
+    assert_eq!(check["userExists"], true);
+
+    let data = t
+        .info(json!({"type": "activeAssetData", "user": w.address, "coin": "BTC"}))
+        .await;
+    assert_eq!(data["coin"], "BTC", "{data}");
+    assert_eq!(data["user"], json!(w.address));
+    assert!(data["leverage"]["type"].is_string(), "{data}");
+    assert_eq!(
+        data["maxTradeSzs"].as_array().map(Vec::len),
+        Some(2),
+        "{data}"
+    );
+    let (s, body) = t
+        .post(
+            "/info",
+            &json!({"type": "activeAssetData", "user": w.address, "coin": "NOPE"}),
+        )
+        .await;
+    assert_eq!((s, body), (500, json!(null)));
+
+    for (ty, want) in [
+        ("isVip", json!(false)),
+        ("subAccounts2", json!(null)),
+        ("approvedBuilders", json!([])),
+        ("userBorrowLendInterest", json!([])),
+        (
+            "borrowLendUserState",
+            json!({"tokenToState": [], "health": "healthy", "healthFactor": null}),
+        ),
+        (
+            "delegatorSummary",
+            json!({"delegated": "0.0", "undelegated": "0.0", "totalPendingWithdrawal": "0.0",
+                "nPendingWithdrawals": 0}),
+        ),
+    ] {
+        assert_eq!(
+            t.info(json!({"type": ty, "user": w.address})).await,
+            want,
+            "{ty}"
+        );
+    }
+    let slices = t
+        .info(json!({"type": "userTwapSliceFillsByTime", "user": w.address, "startTime": 0}))
+        .await;
+    assert_eq!(slices, json!([]));
+    let (s, _) = t
+        .post(
+            "/info",
+            &json!({"type": "userTwapSliceFillsByTime", "user": w.address}),
+        )
+        .await;
+    assert_eq!(s, 422);
 }
