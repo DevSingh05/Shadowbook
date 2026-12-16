@@ -53,6 +53,7 @@ async fn limits_and_fee_discounts_reach_the_wire() {
         .post("/shadowbook/oi-cap", &json!({"coins": ["BTC"]}))
         .await;
     assert_eq!(status, 200, "{body}");
+    assert_eq!(body, json!({"coins": ["BTC"]}));
     let r = t
         .exchange(&w.l1(order_action(vec![limit(0, true, "50000", "0.001", "Gtc")])))
         .await;
@@ -72,6 +73,7 @@ async fn limits_and_fee_discounts_reach_the_wire() {
         )
         .await;
     assert_eq!(status, 200, "{body}");
+    assert_eq!(body["address"], user, "the account's admin row: {body}");
     let fees = t.info(json!({"type": "userFees", "user": user})).await;
     assert_eq!(fees["userCrossRate"], "0.0003825", "{fees}");
     assert_eq!(fees["userAddRate"], "0.0001275");

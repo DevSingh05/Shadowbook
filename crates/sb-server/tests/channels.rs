@@ -1,5 +1,6 @@
-//! Websocket channels added for the TypeScript SDK's subscription set: TWAP state (always empty:
-//! TWAP orders are not modelled), every dex's account state, asset contexts and order history.
+//! Websocket channels added for the TypeScript SDK's subscription set: TWAP state (empty for an
+//! account with no TWAPs; streaming is tested in `twap.rs`), every dex's account state, asset
+//! contexts and order history.
 
 mod common;
 

@@ -536,20 +536,43 @@ impl Conn {
                 self.seen(user.as_str()).await;
                 Kind::Plain
             }
-            // TWAP orders are not modelled (`twapOrder` is refused), so a paper account never has
-            // one: these channels answer with what is true, nothing.
+            // TWAP channels: a snapshot of the engine's TWAPs, then the rows `on_effects` streams.
             Subscription::UserTwapSliceFills { user } => {
                 self.seen(user.as_str()).await;
+                let u = user.as_str().to_string();
+                let mut fills = self
+                    .state
+                    .rt
+                    .view(move |e| {
+                        e.account(&u)
+                            .map(|a| format::twap_slice_fills(a, SNAPSHOT_ROWS))
+                            .unwrap_or_default()
+                    })
+                    .await
+                    .unwrap_or_default();
+                // Newest rows, oldest first, like the `userFills` snapshot.
+                fills.reverse();
                 snapshot.push(
-                    json!({"channel": "userTwapSliceFills", "data": {"isSnapshot": true, "user": user.as_str(), "twapSliceFills": []}})
+                    json!({"channel": "userTwapSliceFills", "data": {"isSnapshot": true, "user": user.as_str(), "twapSliceFills": fills}})
                         .to_string(),
                 );
                 Kind::Plain
             }
             Subscription::UserTwapHistory { user } => {
                 self.seen(user.as_str()).await;
+                let u = user.as_str().to_string();
+                let history = self
+                    .state
+                    .rt
+                    .view(move |e| {
+                        e.account(&u)
+                            .map(|a| format::twap_history(&u, a))
+                            .unwrap_or_default()
+                    })
+                    .await
+                    .unwrap_or_default();
                 snapshot.push(
-                    json!({"channel": "userTwapHistory", "data": {"isSnapshot": true, "user": user.as_str(), "history": []}})
+                    json!({"channel": "userTwapHistory", "data": {"isSnapshot": true, "user": user.as_str(), "history": history}})
                         .to_string(),
                 );
                 Kind::Plain
@@ -918,6 +941,58 @@ impl Conn {
                         })));
                     }
                 }
+                (Subscription::UserTwapSliceFills { user }, _) => {
+                    let fills: Vec<Value> = batch
+                        .effects
+                        .iter()
+                        .filter_map(|e| match e {
+                            Effect::Fill { account, fill } if account == user.as_str() => fill
+                                .twap_id
+                                .map(|id| json!({"fill": format::fill(fill), "twapId": id})),
+                            _ => None,
+                        })
+                        .collect();
+                    if !fills.is_empty() {
+                        frames.push(
+                            json!({"channel": "userTwapSliceFills", "data": {"user": user.as_str(), "twapSliceFills": fills}})
+                                .to_string(),
+                        );
+                    }
+                }
+                (Subscription::UserTwapHistory { user }, _) => {
+                    let history: Vec<Value> = batch
+                        .effects
+                        .iter()
+                        .filter_map(|e| match e {
+                            Effect::TwapUpdate { account, twap } if account == user.as_str() => {
+                                Some(match format::twap_ended_row(user.as_str(), twap) {
+                                    Some((_, row)) => row,
+                                    None => format::twap_activated_row(user.as_str(), twap),
+                                })
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    if !history.is_empty() {
+                        frames.push(
+                            json!({"channel": "userTwapHistory", "data": {"user": user.as_str(), "history": history}})
+                                .to_string(),
+                        );
+                    }
+                }
+                (Subscription::TwapStates { user, .. }, Kind::Timed { due }) => {
+                    // Pushed on a TWAP starting, stopping or filling a slice, and on its timer.
+                    let touched = batch.effects.iter().any(|e| match e {
+                        Effect::TwapUpdate { account, .. } => account == user.as_str(),
+                        Effect::Fill { account, fill } => {
+                            account == user.as_str() && fill.twap_id.is_some()
+                        }
+                        _ => false,
+                    });
+                    if touched {
+                        *due = Instant::now();
+                    }
+                }
                 (Subscription::UserHistoricalOrders { user }, Kind::History { changed }) => {
                     for e in &batch.effects {
                         if let Effect::OrderUpdate { order } = e
@@ -1102,7 +1177,10 @@ impl Conn {
                 // IP's whole 1200/min budget. The slow fields come from a read at most
                 // SPOT_ASSET_CTXS_INTERVAL old; the mid, the field that moves, from the live book.
                 let request = json!({"type": "spotMetaAndAssetCtxs"});
-                let up = state.market.upstream(&request, SPOT_ASSET_CTXS_INTERVAL).await;
+                let up = state
+                    .market
+                    .upstream(&request, SPOT_ASSET_CTXS_INTERVAL)
+                    .await;
                 let (_, ctxs): sb_types::info::SpotMetaAndAssetCtxs =
                     serde_json::from_slice(&up.body).ok()?;
                 // Not aligned with the universe: join on the coin (`info.md` 4.9).
@@ -1193,10 +1271,22 @@ impl Conn {
                         .collect(),
                 })))
             }
-            Subscription::TwapStates { dex, user } => Some(
-                json!({"channel": "twapStates", "data": {"dex": dex, "user": user.as_str(), "states": []}})
-                    .to_string(),
-            ),
+            Subscription::TwapStates { dex, user } => {
+                let (u, d) = (user.as_str().to_string(), dex.clone());
+                let states = state
+                    .rt
+                    .view(move |e| {
+                        e.account(&u)
+                            .map(|a| format::twap_states(&u, a, &d))
+                            .unwrap_or_default()
+                    })
+                    .await
+                    .ok()?;
+                Some(
+                    json!({"channel": "twapStates", "data": {"dex": dex, "user": user.as_str(), "states": states}})
+                        .to_string(),
+                )
+            }
             Subscription::AllDexsClearinghouseState { user } => {
                 // The first dex, then builder dexes alphabetically, as mainnet lists them.
                 let mut names = state.market.dex_names();
@@ -1210,7 +1300,8 @@ impl Conn {
                         dexes
                             .into_iter()
                             .map(|d| {
-                                let cs = format::clearinghouse_state(&e.clearinghouse_state_in(&u, &d));
+                                let cs =
+                                    format::clearinghouse_state(&e.clearinghouse_state_in(&u, &d));
                                 (d, cs)
                             })
                             .collect::<Vec<_>>()
@@ -1232,11 +1323,16 @@ impl Conn {
                     return None;
                 }
                 let (_, ctxs): (Value, Value) = serde_json::from_slice(&up.body).ok()?;
-                Some(json!({"channel": "assetCtxs", "data": {"dex": dex, "ctxs": ctxs}}).to_string())
+                Some(
+                    json!({"channel": "assetCtxs", "data": {"dex": dex, "ctxs": ctxs}}).to_string(),
+                )
             }
             Subscription::SpotAssetCtxs => {
                 let request = json!({"type": "spotMetaAndAssetCtxs"});
-                let up = state.market.upstream(&request, SPOT_ASSET_CTXS_INTERVAL).await;
+                let up = state
+                    .market
+                    .upstream(&request, SPOT_ASSET_CTXS_INTERVAL)
+                    .await;
                 if up.status != 200 {
                     return None;
                 }

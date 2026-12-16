@@ -906,6 +906,11 @@ impl Engine {
         if k >= n || tw.executed_sz >= tw.sz {
             tw.status = TwapStatus::Finished;
             tw.ended = Some(now);
+            let twap = tw.clone();
+            fx.push(Effect::TwapUpdate {
+                account: addr.clone(),
+                twap,
+            });
         }
     }
 
@@ -920,6 +925,7 @@ impl Engine {
         reduce_only: bool,
         minutes: u64,
         randomize: bool,
+        fx: &mut Vec<Effect>,
     ) -> CommandOutcome {
         let Some(sz_decimals) = self
             .assets
@@ -961,7 +967,11 @@ impl Engine {
             ended: None,
         };
         if let Some(acct) = self.accounts.get_mut(account) {
-            acct.twaps.insert(id, twap);
+            acct.twaps.insert(id, twap.clone());
+            fx.push(Effect::TwapUpdate {
+                account: account.clone(),
+                twap,
+            });
         }
         CommandOutcome::Twap(Ok(Some(id)))
     }
@@ -1089,7 +1099,7 @@ impl Engine {
                 reduce_only,
                 minutes,
                 randomize,
-            } => self.start_twap(account, coin, side, sz, reduce_only, minutes, randomize),
+            } => self.start_twap(account, coin, side, sz, reduce_only, minutes, randomize, fx),
             Command::TwapCancel { coin, twap_id } => {
                 let now = self.now;
                 let running = self
@@ -1101,6 +1111,11 @@ impl Engine {
                     Some(t) => {
                         t.status = TwapStatus::Canceled;
                         t.ended = Some(now);
+                        let twap = t.clone();
+                        fx.push(Effect::TwapUpdate {
+                            account: account.clone(),
+                            twap,
+                        });
                         CommandOutcome::Twap(Ok(None))
                     }
                     None => CommandOutcome::Twap(Err(policy::ERR_TWAP_CANCEL.into())),

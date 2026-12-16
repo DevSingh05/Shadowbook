@@ -160,8 +160,14 @@ TWAP as Shadowbook runs it:
 - **`twapHistory`** (shape from the TypeScript SDK's `TwapHistoryResponse`): an `activated` row
   when a TWAP starts and a `finished` / `terminated` row when it ends. `time` is in seconds, and
   `state` carries `stopPx` and `trigger` as `null`, since the API action has neither.
-- **Not built:** the `twapStates`, `userTwapHistory` and `userTwapSliceFills` websocket channels
-  still answer empty, as before.
+- **Websocket:** `userTwapHistory` and `userTwapSliceFills` send a snapshot (`isSnapshot: true`)
+  on subscribe: every `twapHistory` row, and the newest 30 slice fills oldest first, like the
+  `userFills` snapshot. After that they stream a history row when a TWAP starts or ends and a
+  `{fill, twapId}` row for each slice fill. `twapStates` lists `[twapId, state]` for the running
+  TWAPs on its dex (`state` as in `twapHistory`, with the size and notional executed so far). It
+  pushes on subscribe, on the user-state timer, and when a TWAP starts, ends or fills a slice. Row
+  shapes for the three channels come from the docs and the TypeScript SDK; Hyperliquid has only
+  been seen sending them empty (`websocket.md` 5.19).
 
 Trailing stop [DOCS, order-types]: "a market order that is activated when the mark price retraces
 from its best level by the selected distance or percentage". A sell follows the highest mark since

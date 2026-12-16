@@ -1129,6 +1129,14 @@ pub enum Effect {
         /// The warning.
         warning: Warning,
     },
+    /// A TWAP started or stopped (finished, canceled or failed). Slice fills are
+    /// [`Effect::Fill`]s with `twap_id` set.
+    TwapUpdate {
+        /// The TWAP's owner.
+        account: Address,
+        /// The TWAP after the change.
+        twap: Twap,
+    },
 }
 
 /// The four numbers of a margin summary.

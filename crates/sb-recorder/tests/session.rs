@@ -228,6 +228,38 @@ fn record_with(
                 ),
             );
         }
+        // A TWAP: its start, first slice (30 s later) and cancel are effects a replay must match.
+        if i == 30 {
+            s.submit(
+                A,
+                Command::TwapOrder {
+                    coin: "BTC".into(),
+                    side: Side::Bid,
+                    sz: dec!(0.01),
+                    reduce_only: false,
+                    minutes: 5,
+                    randomize: true,
+                },
+            );
+        }
+        if i == 180 {
+            let id = s
+                .engine
+                .account(A)
+                .unwrap()
+                .twaps
+                .keys()
+                .next()
+                .copied()
+                .unwrap();
+            s.submit(
+                A,
+                Command::TwapCancel {
+                    coin: "BTC".into(),
+                    twap_id: id,
+                },
+            );
+        }
         if i == 60 {
             s.input(Input::SetMark {
                 coin: "BTC".into(),
@@ -303,6 +335,23 @@ fn a_recorded_session_replays_to_the_identical_state() {
         })
         .sum();
     assert!(fills >= 2, "the IOC orders filled");
+    let twap: Vec<(bool, bool)> = session
+        .steps_iter()
+        .map(|s| s.unwrap())
+        .flat_map(|s| s.effects)
+        .filter_map(|e| match e {
+            Effect::TwapUpdate { twap, .. } => Some((twap.ended.is_some(), false)),
+            Effect::Fill { fill, .. } if fill.twap_id.is_some() => Some((false, true)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        twap.first(),
+        Some(&(false, false)),
+        "the TWAP start is recorded: {twap:?}"
+    );
+    assert!(twap.contains(&(false, true)), "a slice filled: {twap:?}");
+    assert_eq!(twap.last(), Some(&(true, false)), "the cancel: {twap:?}");
 }
 
 #[test]

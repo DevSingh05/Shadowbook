@@ -250,33 +250,50 @@ pub fn twap_state(user: &str, t: &eng::Twap, executed_sz: Decimal, executed_ntl:
 pub fn twap_history(user: &str, acct: &eng::Account) -> Vec<Value> {
     let mut rows: Vec<(u64, Value)> = Vec::new();
     for t in acct.twaps.values() {
-        rows.push((
-            t.start,
-            json!({
-                "time": t.start / 1000,
-                "state": twap_state(user, t, Decimal::ZERO, Decimal::ZERO),
-                "status": {"status": "activated"},
-                "twapId": t.id,
-            }),
-        ));
-        if let Some(ended) = t.ended {
-            let status = match &t.status {
-                eng::TwapStatus::Error(d) => json!({"status": "error", "description": d}),
-                s => json!({"status": s.wire()}),
-            };
-            rows.push((
-                ended,
-                json!({
-                    "time": ended / 1000,
-                    "state": twap_state(user, t, t.executed_sz, t.executed_ntl),
-                    "status": status,
-                    "twapId": t.id,
-                }),
-            ));
+        rows.push((t.start, twap_activated_row(user, t)));
+        if let Some((ended, row)) = twap_ended_row(user, t) {
+            rows.push((ended, row));
         }
     }
     rows.sort_by_key(|(t, _)| *t);
     rows.into_iter().map(|(_, v)| v).collect()
+}
+
+/// The `twapHistory` row of a TWAP starting: nothing executed yet.
+pub fn twap_activated_row(user: &str, t: &eng::Twap) -> Value {
+    json!({
+        "time": t.start / 1000,
+        "state": twap_state(user, t, Decimal::ZERO, Decimal::ZERO),
+        "status": {"status": "activated"},
+        "twapId": t.id,
+    })
+}
+
+/// The `twapHistory` row of how a TWAP ended, with its end time; `None` while it runs.
+pub fn twap_ended_row(user: &str, t: &eng::Twap) -> Option<(u64, Value)> {
+    let ended = t.ended?;
+    let status = match &t.status {
+        eng::TwapStatus::Error(d) => json!({"status": "error", "description": d}),
+        s => json!({"status": s.wire()}),
+    };
+    Some((
+        ended,
+        json!({
+            "time": ended / 1000,
+            "state": twap_state(user, t, t.executed_sz, t.executed_ntl),
+            "status": status,
+            "twapId": t.id,
+        }),
+    ))
+}
+
+/// `twapStates`: `[twapId, state]` for every running TWAP of `acct` on perp dex `dex`, by id.
+pub fn twap_states(user: &str, acct: &eng::Account, dex: &str) -> Vec<Value> {
+    acct.twaps
+        .values()
+        .filter(|t| t.status == eng::TwapStatus::Running && eng::coin_dex(&t.coin) == dex)
+        .map(|t| json!([t.id, twap_state(user, t, t.executed_sz, t.executed_ntl)]))
+        .collect()
 }
 
 /// `userTwapSliceFills`: `{fill, twapId}` for every fill of a TWAP slice, newest first.

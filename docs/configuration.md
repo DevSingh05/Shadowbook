@@ -164,7 +164,7 @@ Engine settings that `serve` does not expose (from `EngineConfig::default`):
 | Setting | Value | Note |
 |---|---|---|
 | Per-coin queue estimator | BTC `cancel_share` 0.8, ETH `cancel_share` 0.0, `churn_share` 0 for both | Measured in [accuracy.md](accuracy.md). These override `cancel_share` for those coins |
-| Taker / maker fee rate | 0.045% / 0.015% | Hyperliquid's base tier |
+| Base taker / maker fee rate | 0.045% / 0.015% | Hyperliquid's base tier. The rate an account pays still moves: VIP tiers follow its own 14-day volume, and its staking and referral discounts are set per account with `POST /shadowbook/accounts/<addr>/fees` (see [Admin API](#admin-api)) |
 | Depth warning | 25% of visible depth | Orders larger than this share are flagged |
 | Visible book levels | 20 | |
 
@@ -235,6 +235,9 @@ Served under `/shadowbook/` on the same listener. Loopback callers only, unless 
 | `POST /shadowbook/accounts/<addr>/fund` | `{amount}` |
 | `POST /shadowbook/accounts/<addr>/reset` | `{balance?}` |
 | `GET /shadowbook/accounts/<addr>/queue` | The open orders, each with the estimate of its place in the queue (`null` for trigger orders) |
+| `POST /shadowbook/accounts/<addr>/fees` | `{hypeStaked?, referred?}`: the account's fee discounts ([trading-rules](spec/trading-rules.md) 7.1). `hypeStaked` is a non-negative decimal (string or number) that picks the staking tier (more than 10 HYPE is Wood, 5% off, up to more than 500,000, Diamond, 40% off); `referred` (boolean) turns on the 4% referral discount for the account's first 25M USDC of volume. An omitted or `null` key keeps its value. Answers the account's row as in `GET /shadowbook/accounts`. `userFees` shows the result in `activeStakingDiscount` and `activeReferralDiscount` |
+| `POST /shadowbook/oi-cap` | `{coins: [...]}`: replaces the list of coins at their open-interest cap ([trading-rules](spec/trading-rules.md) 4.3); `[]` clears it. Answers `{coins}`. Shadowbook mirrors `perpsAtOpenInterestCap` from mainnet (or the replay's fixtures) every 60 s and replaces the list when that answer changes, which also replaces an override. With `--replay-pace strategy` the list is read once at startup, so an override stays |
+| `POST /shadowbook/clock/advance` | `{toMs?}`, `--replay-pace strategy` only. `{}` releases recorded events through the next full book; `{"toMs": T}` releases them through exchange time `T`. Answers `{timeMs, feedEnded}`. `400 {"error"}` when the server is not strategy-paced or `T` is before the engine's time; other keys are rejected. See [`[replay]` table](#replay-table) |
 | `POST /shadowbook/agents` | `{master, agent, name?}` |
 | `DELETE /shadowbook/agents/<addr>` | |
 | `POST /shadowbook/mark` | `{coin, markPx}` |

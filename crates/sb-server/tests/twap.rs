@@ -194,3 +194,118 @@ async fn bad_twap_requests_are_errors_inside_an_ok_response() {
         "TWAP was never placed, already canceled, or filled."
     );
 }
+
+/// Subscribes and returns the first frame on `channel` (the snapshot).
+async fn subscribe(ws: &mut Ws, sub: Value) -> Value {
+    let channel = sub["type"].as_str().unwrap().to_string();
+    ws.send(json!({"method": "subscribe", "subscription": sub}))
+        .await;
+    ws.next_on(&channel).await["data"].clone()
+}
+
+/// Skips `channel` frames until one passes `ok`.
+async fn frame_where(ws: &mut Ws, channel: &str, ok: impl Fn(&Value) -> bool) -> Value {
+    loop {
+        let data = ws.next_on(channel).await["data"].clone();
+        if ok(&data) {
+            return data;
+        }
+    }
+}
+
+#[tokio::test]
+async fn twap_websocket_channels_snapshot_and_stream_the_engines_twaps() {
+    let t = stepped().await;
+    advance(&t, 5_000).await;
+    let w = Wallet::new(104, Source::Testnet);
+    let id = start(&t, &w, twap("0.01", 5, false)).await;
+    advance(&t, 31_000).await;
+
+    // Snapshots: the activation row, the first slice and the running state.
+    let mut ws = t.ws().await;
+    let history = subscribe(
+        &mut ws,
+        json!({"type": "userTwapHistory", "user": w.address}),
+    )
+    .await;
+    assert_eq!(history["isSnapshot"], true, "{history}");
+    assert_eq!(history["user"], w.address);
+    let rows = history["history"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{history}");
+    assert_eq!(rows[0]["status"], json!({"status": "activated"}));
+    assert_eq!(rows[0]["twapId"], id);
+
+    let fills = subscribe(
+        &mut ws,
+        json!({"type": "userTwapSliceFills", "user": w.address}),
+    )
+    .await;
+    assert_eq!(fills["isSnapshot"], true, "{fills}");
+    let rows = fills["twapSliceFills"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{fills}");
+    assert_eq!(rows[0]["twapId"], id);
+    assert_eq!(rows[0]["fill"]["sz"], "0.001");
+    assert_eq!(rows[0]["fill"]["twapId"], id);
+
+    let states = subscribe(&mut ws, json!({"type": "twapStates", "user": w.address})).await;
+    assert_eq!(states["dex"], "", "{states}");
+    assert_eq!(states["user"], w.address);
+    let rows = states["states"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{states}");
+    assert_eq!(rows[0][0], id);
+    assert_eq!(rows[0][1]["executedSz"], "0.001", "{states}");
+    assert_eq!(rows[0][1]["sz"], "0.01");
+    assert_eq!(rows[0][1]["coin"], "BTC");
+    assert_eq!(rows[0][1]["user"], w.address);
+    // A builder dex the account has no TWAP on lists none.
+    let dexes = t.info(json!({"type": "perpDexs"})).await;
+    let dex = dexes
+        .as_array()
+        .and_then(|d| d.iter().find_map(|x| x["name"].as_str()))
+        .expect("the replay has a builder dex");
+    let other = subscribe(
+        &mut ws,
+        json!({"type": "twapStates", "dex": dex, "user": w.address}),
+    )
+    .await;
+    assert_eq!(other["states"], json!([]), "{other}");
+
+    // The next slice streams as a non-snapshot frame.
+    advance(&t, 30_000).await;
+    let fills = ws.next_on("userTwapSliceFills").await["data"].clone();
+    assert_eq!(fills.get("isSnapshot"), None, "{fills}");
+    let rows = fills["twapSliceFills"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{fills}");
+    assert_eq!(rows[0]["twapId"], id);
+    assert_eq!(rows[0]["fill"]["sz"], "0.001");
+    let states = frame_where(&mut ws, "twapStates", |d| {
+        d["dex"] == "" && d["states"][0][1]["executedSz"] == "0.002"
+    })
+    .await;
+    assert_eq!(states["states"][0][0], id);
+
+    // Canceling streams the terminated row and empties the running states.
+    let r = send(&t, &w, json!({"type": "twapCancel", "a": 0, "t": id})).await;
+    assert_eq!(r["response"]["data"]["status"], "success", "{r}");
+    let history = ws.next_on("userTwapHistory").await["data"].clone();
+    assert_eq!(history.get("isSnapshot"), None, "{history}");
+    let rows = history["history"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{history}");
+    assert_eq!(rows[0]["status"], json!({"status": "terminated"}));
+    assert_eq!(rows[0]["twapId"], id);
+    assert_eq!(rows[0]["state"]["executedSz"], "0.002");
+    frame_where(&mut ws, "twapStates", |d| {
+        d["dex"] == "" && d["states"] == json!([])
+    })
+    .await;
+
+    // A new TWAP streams its activation row.
+    let id2 = start(&t, &w, twap("0.01", 5, false)).await;
+    let history = ws.next_on("userTwapHistory").await["data"].clone();
+    assert_eq!(
+        history["history"][0]["status"],
+        json!({"status": "activated"}),
+        "{history}"
+    );
+    assert_eq!(history["history"][0]["twapId"], id2);
+}
