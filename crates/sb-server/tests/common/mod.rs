@@ -215,6 +215,23 @@ impl Wallet {
         })
     }
 
+    /// The `/exchange` body for an L1 action signed for `vault` (a sub-account or vault): the
+    /// address is hashed into the signature and sent as `vaultAddress`.
+    pub fn l1_vault(&self, action: Value, vault: &str) -> Value {
+        let n = nonce();
+        let address: sb_signing::Address = vault.parse().expect("vault address");
+        let sig =
+            sb_signing::sign_l1_action(&self.key, &action, n, Some(&address), None, self.source)
+                .expect("sign");
+        json!({
+            "action": action,
+            "nonce": n,
+            "signature": sig.to_value(),
+            "vaultAddress": vault,
+            "expiresAfter": null,
+        })
+    }
+
     /// The `/exchange` body for a user-signed action. `action` must hold `signatureChainId`
     /// and `hyperliquidChain`.
     pub fn user_signed(&self, action: Value, nonce: u64) -> Value {

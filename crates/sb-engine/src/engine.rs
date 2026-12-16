@@ -88,6 +88,11 @@ pub struct EngineConfig {
     /// so their recordings replay byte for byte.
     #[serde(default, skip_serializing_if = "is_false")]
     pub address_rate_limit: bool,
+    /// Traded volume (`cumVlm`) a master needs before `createSubAccount` succeeds. Mainnet asks
+    /// for 100000 USDC; zero (the default, and what older states load with) lifts the
+    /// requirement so a fresh paper account can open sub-accounts.
+    #[serde(default, skip_serializing_if = "Decimal::is_zero")]
+    pub sub_account_min_volume: Usd,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -188,6 +193,7 @@ impl Default for EngineConfig {
             liquidation_partial_threshold: policy::LIQ_PARTIAL_THRESHOLD,
             retention: Retention::default(),
             address_rate_limit: true,
+            sub_account_min_volume: Decimal::ZERO,
         }
     }
 }
@@ -465,6 +471,10 @@ pub struct Engine {
     /// and their fills carry its id.
     #[serde(skip)]
     pub(crate) twap_slice: Option<u64>,
+    /// Sub-accounts by address ([`crate::subaccount`]). States written before sub-accounts
+    /// existed have none and serialize without the key, so their recordings replay byte for byte.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) sub_accounts: BTreeMap<Address, crate::subaccount::SubAccountLink>,
 }
 
 impl Default for Engine {
@@ -493,6 +503,7 @@ impl Engine {
             twap_slice: None,
             oi_capped: BTreeSet::new(),
             l4: BTreeMap::new(),
+            sub_accounts: BTreeMap::new(),
             config,
         }
     }
@@ -667,7 +678,7 @@ impl Engine {
 
     /// Unified account: move everything the first dex's cross balance can spare to spot USDC,
     /// so a spot order sees the one balance. [`Engine::unified_sweep`] moves back what is left.
-    fn unified_fund_spot(&mut self, account: &Address) {
+    pub(crate) fn unified_fund_spot(&mut self, account: &Address) {
         let Some(acct) = self.accounts.get(account) else {
             return;
         };
@@ -686,7 +697,7 @@ impl Engine {
     }
 
     /// Unified account: spot USDC that no open order holds goes into the cross balance.
-    fn unified_sweep(&mut self, account: &Address) {
+    pub(crate) fn unified_sweep(&mut self, account: &Address) {
         let Some(acct) = self.accounts.get(account) else {
             return;
         };
@@ -1296,6 +1307,15 @@ impl Engine {
             }
             Command::SetChallengeRules { rules } => self.set_challenge(account, rules),
             Command::UserOutcome { op } => self.outcome_op(account, &op),
+            Command::CreateSubAccount { sub, name } => self.create_sub_account(account, sub, name),
+            Command::RenameSubAccount { sub, name } => self.rename_sub_account(account, &sub, name),
+            Command::SubAccountTransfer {
+                sub,
+                is_deposit,
+                pool,
+                token,
+                amount,
+            } => self.sub_account_transfer(account, &sub, is_deposit, &pool, &token, amount),
             Command::SetFeeDiscounts {
                 hype_staked,
                 referred,

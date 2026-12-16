@@ -111,6 +111,11 @@ fn engine_config(cfg: &ServerConfig, base: EngineConfig) -> EngineConfig {
         liquidations: cfg.liquidations,
         liquidation_partial_threshold: cfg.liquidation_partial_threshold,
         address_rate_limit: cfg.address_rate_limit,
+        sub_account_min_volume: if cfg.sub_account_volume_requirement {
+            sb_engine::policy::SUB_ACCOUNT_VOLUME
+        } else {
+            rust_decimal::Decimal::ZERO
+        },
         ..base
     }
 }
@@ -271,6 +276,7 @@ impl Server {
             limiter: ratelimit::IpLimiter::default(),
             chaos: chaos::Chaos::new(cfg.chaos.clone()),
             signup: Default::default(),
+            sub_account_create: Default::default(),
             cfg: cfg.clone(),
         });
 

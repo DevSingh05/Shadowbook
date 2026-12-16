@@ -246,6 +246,9 @@ pub struct AppState {
     /// opened, so that concurrent first actions of one wallet (a bot firing its startup orders
     /// in parallel) agree on one account instead of each opening one on a different candidate.
     pub(crate) signup: SignupLocks,
+    /// Held while a `createSubAccount` picks its address and opens it, so two concurrent
+    /// creations of one master do not derive the same index.
+    pub(crate) sub_account_create: tokio::sync::Mutex<()>,
 }
 
 /// Only overlapping candidate sets must wait for each other. Keep weak references

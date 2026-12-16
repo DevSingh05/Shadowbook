@@ -170,6 +170,9 @@ pub struct ServerConfig {
     /// Enforce mainnet's address-based action limit (trading-rules 13.2): `10000 + floor(cumVlm)`
     /// requests, more for cancels, one request every 10 s once exhausted.
     pub address_rate_limit: bool,
+    /// Refuse `createSubAccount` until the master traded mainnet's $100,000 (docs, Trading →
+    /// Sub-accounts). Off by default: a fresh paper account has no volume.
+    pub sub_account_volume_requirement: bool,
     /// Share of unexplained level shrinkage assumed to be ahead of a resting paper order.
     pub cancel_share: Decimal,
     /// Fraction of each level unavailable to large takers in the optional stress model.
@@ -256,6 +259,7 @@ impl Default for ServerConfig {
             latency_ms: None,
             latency_jitter_ms: None,
             address_rate_limit: true,
+            sub_account_volume_requirement: false,
             cancel_share: Decimal::new(5, 1),
             impact_share: Decimal::ZERO,
             strict_builder: false,

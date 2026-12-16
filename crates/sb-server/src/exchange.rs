@@ -249,13 +249,30 @@ pub async fn handle(state: &AppState, body: Value) -> Reply {
             "Action expired: expiresAfter {t} is before the current time {wall}."
         ));
     }
-    if let Some(v) = vault
-        && v.to_string() != account
-    {
-        return err(format!(
-            "Vault not registered: {v}. Shadowbook has no vaults or sub-accounts."
-        ));
-    }
+    // A `vaultAddress` naming a sub-account of the resolved master acts on the sub-account
+    // ("Subaccounts and vaults do not have private keys", exchange endpoint docs). Only an L1
+    // action signs `vaultAddress`; a user-signed action keeps acting for the signer.
+    let account = match vault.map(|v| v.to_string()) {
+        Some(v) if v != account => {
+            let sub = v.clone();
+            let master = state
+                .rt
+                .view(move |e| e.sub_account_master(&sub).map(str::to_string))
+                .await
+                .ok()
+                .flatten();
+            if master.as_deref() != Some(account.as_str()) {
+                return err(format!(
+                    "Vault not registered: {v}. Shadowbook has no vaults; a sub-account must be one of the signer's own."
+                ));
+            }
+            match typed {
+                Action::L1(_) => v,
+                Action::UserSigned(_) => account,
+            }
+        }
+        _ => account,
+    };
 
     // 5. Execute.
     let exchange_offset = Offset {
@@ -411,7 +428,7 @@ fn pending_action(
     }
     if let Some(v) = vault {
         return err(format!(
-            "Vault not registered: {v}. Shadowbook has no vaults or sub-accounts."
+            "Vault not registered: {v}. Shadowbook has no vaults; a sub-account must be one of the signer's own."
         ));
     }
     let referrer = match typed {
@@ -526,15 +543,33 @@ async fn user_signed(
             Reply::json(&ExchangeResponse::default_ok())
         }
         UserSignedAction::UsdClassTransfer(a) => {
-            if a.amount.contains("subaccount:") {
-                return unsupported("Sub-accounts");
-            }
+            // For a sub-account the master appends ` subaccount:0x…` to `amount`
+            // (`exchange.md` 11.9) and the transfer happens inside the sub-account.
+            let (amount, target) = match a.amount.split_once(" subaccount:") {
+                Some((amount, sub)) => {
+                    let sub = sb_types::HexAddress::parse(sub.trim())
+                        .map(|s| s.as_str().to_string())
+                        .unwrap_or_default();
+                    let probe = sub.clone();
+                    let master = state
+                        .rt
+                        .view(move |e| e.sub_account_master(&probe).map(str::to_string))
+                        .await
+                        .ok()
+                        .flatten();
+                    if master.as_deref() != Some(account) {
+                        return err(eng::policy::err_sub_account_not_registered(&sub, account));
+                    }
+                    (amount, sub)
+                }
+                None => (a.amount.as_str(), account.to_string()),
+            };
             let Some(amount) =
-                parse_amount(&a.amount).and_then(|x| fit_precision(x, PERP_USD_DECIMALS))
+                parse_amount(amount).and_then(|x| fit_precision(x, PERP_USD_DECIMALS))
             else {
                 return err(eng::policy::ERR_INVALID_AMOUNT);
             };
-            class_transfer(state, account, amount, a.to_perp).await
+            class_transfer(state, &target, amount, a.to_perp).await
         }
         UserSignedAction::UsdSend(_) => paper_mode("usdSend"),
         UserSignedAction::Withdraw3(_) => paper_mode("withdraw3"),
@@ -633,6 +668,110 @@ async fn class_transfer(state: &AppState, account: &str, amount: Decimal, to_per
     transfer(state, account, from, to, usdc(), amount).await
 }
 
+/// A spot token named `NAME:0x…` (or just `NAME`) and its `weiDecimals`, from `spotMeta`.
+/// USDC is index 0 and needs no lookup.
+async fn spot_token(state: &AppState, token: &str) -> Option<(eng::TokenRef, u32)> {
+    let name = token.split(':').next().unwrap_or_default().to_string();
+    if name == "USDC" {
+        return Some((usdc(), SPOT_MAX_DECIMALS));
+    }
+    let request = serde_json::json!({"type": "spotMeta"});
+    let up = state
+        .market
+        .upstream(&request, Duration::from_secs(300))
+        .await;
+    serde_json::from_slice::<sb_types::info::SpotMeta>(&up.body)
+        .ok()
+        .and_then(|m| {
+            m.tokens.iter().find(|t| t.name == name).map(|t| {
+                (
+                    eng::TokenRef {
+                        name: name.clone(),
+                        index: t.index,
+                    },
+                    t.wei_decimals,
+                )
+            })
+        })
+}
+
+/// `createSubAccount`: derive the next address of `master`, open it, and answer it in
+/// `{"type":"createSubAccount","data":"0x…"}` (shape of the `nktkas/hyperliquid` SDK's
+/// `CreateSubAccountResponse`; the official docs do not document it).
+async fn create_sub_account(state: &AppState, master: &str, name: String) -> Reply {
+    let _creating = state.sub_account_create.lock().await;
+    let owner = master.to_string();
+    let index = match state
+        .rt
+        .view(move |e| e.sub_accounts_of(&owner).len() as u64)
+        .await
+    {
+        Ok(n) => n,
+        Err(e) => return err(format!("Shadowbook: {e}")),
+    };
+    let Some(sub) = sub_account_address(master, index) else {
+        return err("Shadowbook: invalid master address.");
+    };
+    let command = eng::Command::CreateSubAccount {
+        sub: sub.clone(),
+        name,
+    };
+    match state.rt.execute(master, command).await {
+        Ok(eng::CommandOutcome::Error(m)) => err(m),
+        Ok(_) => {
+            tracing::info!(%master, %sub, "created sub-account");
+            Reply::json(&json!({
+                "status": "ok",
+                "response": {"type": "createSubAccount", "data": sub},
+            }))
+        }
+        Err(e) => err(format!("Shadowbook: {e}")),
+    }
+}
+
+/// Shadowbook's own sub-account address scheme (Hyperliquid's derivation is not public): the last
+/// 20 bytes of `keccak256("shadowbook:subAccount" ‖ master (20 bytes) ‖ index (u64 big-endian))`,
+/// `index` counting the master's sub-accounts from 0. Deterministic, so the same master gets the
+/// same addresses on every run and replay.
+pub fn sub_account_address(master: &str, index: u64) -> Option<String> {
+    let master: sb_signing::Address = master.parse().ok()?;
+    let mut preimage = b"shadowbook:subAccount".to_vec();
+    preimage.extend_from_slice(master.as_bytes());
+    preimage.extend_from_slice(&index.to_be_bytes());
+    let hash = sb_signing::keccak256(&preimage);
+    let mut bytes = [0u8; 20];
+    bytes.copy_from_slice(&hash[12..]);
+    Some(sb_signing::Address::from_bytes(bytes).to_string())
+}
+
+/// `subAccountTransfer` / `subAccountSpotTransfer` from `master`.
+async fn sub_account_transfer(
+    state: &AppState,
+    master: &str,
+    sub: &str,
+    is_deposit: bool,
+    pool: eng::Pool,
+    token: eng::TokenRef,
+    amount: Decimal,
+) -> Reply {
+    let sub = match sb_types::HexAddress::parse(sub) {
+        Ok(a) => a.as_str().to_string(),
+        Err(_) => sub.to_ascii_lowercase(),
+    };
+    let command = eng::Command::SubAccountTransfer {
+        sub,
+        is_deposit,
+        pool,
+        token,
+        amount,
+    };
+    match state.rt.execute(master, command).await {
+        Ok(eng::CommandOutcome::Error(m)) => err(m),
+        Ok(_) => Reply::json(&ExchangeResponse::default_ok()),
+        Err(e) => err(format!("Shadowbook: {e}")),
+    }
+}
+
 /// `sendAsset` to the signer's own address: a token between spot (`"spot"`) and perp dexes
 /// (`""` = the first dex), each perp dex taking only its own collateral token
 /// (`meta.collateralToken`; USDC on the first dex, USDH on `flx`). Sending to another address or
@@ -645,25 +784,8 @@ async fn send_asset(state: &AppState, account: &str, a: &sb_types::exchange::Sen
     let Some(amount) = parse_amount(&a.amount) else {
         return err(eng::policy::ERR_INVALID_AMOUNT);
     };
-    let name = a.token.split(':').next().unwrap_or_default().to_string();
-    let token = if name == "USDC" {
-        Some((0, SPOT_MAX_DECIMALS))
-    } else {
-        let request = serde_json::json!({"type": "spotMeta"});
-        let up = state
-            .market
-            .upstream(&request, Duration::from_secs(300))
-            .await;
-        serde_json::from_slice::<sb_types::info::SpotMeta>(&up.body)
-            .ok()
-            .and_then(|m| {
-                m.tokens
-                    .iter()
-                    .find(|t| t.name == name)
-                    .map(|t| (t.index, t.wei_decimals))
-            })
-    };
-    let Some((index, wei_decimals)) = token else {
+    let Some((eng::TokenRef { name, index }, wei_decimals)) = spot_token(state, &a.token).await
+    else {
         return err(ERR_TOKEN_NOT_COLLATERAL);
     };
     let pool = |dex: &str| -> Result<eng::Pool, &'static str> {
@@ -1266,9 +1388,67 @@ async fn l1_action(
         L1Action::ReserveRequestWeight { .. } => unsupported("reserveRequestWeight"),
         L1Action::ClaimRewards => unsupported("claimRewards"),
         L1Action::EvmUserModify { .. } => unsupported("evmUserModify"),
-        L1Action::CreateSubAccount { .. } => unsupported("Sub-accounts"),
-        L1Action::SubAccountTransfer { .. } => paper_mode("subAccountTransfer"),
-        L1Action::SubAccountSpotTransfer { .. } => paper_mode("subAccountSpotTransfer"),
+        L1Action::CreateSubAccount { name } => create_sub_account(state, account, name).await,
+        L1Action::SubAccountModify {
+            sub_account_user,
+            name,
+        } => {
+            let Ok(sub) = sb_types::HexAddress::parse(&sub_account_user) else {
+                return err(eng::policy::err_sub_account_not_registered(
+                    &sub_account_user,
+                    account,
+                ));
+            };
+            let command = eng::Command::RenameSubAccount {
+                sub: sub.as_str().to_string(),
+                name,
+            };
+            respond(state.rt.execute(account, command).await)
+        }
+        L1Action::SubAccountTransfer {
+            sub_account_user,
+            is_deposit,
+            usd,
+        } => {
+            // `usd` is USD x 1e6: the Python SDK's example sends 1_000_000 for 1 USD.
+            let amount = Decimal::from(usd) / Decimal::from(1_000_000);
+            sub_account_transfer(
+                state,
+                account,
+                &sub_account_user,
+                is_deposit,
+                eng::Pool::Perp(String::new()),
+                usdc(),
+                amount,
+            )
+            .await
+        }
+        L1Action::SubAccountSpotTransfer {
+            sub_account_user,
+            is_deposit,
+            token,
+            amount,
+        } => {
+            let Some(amount) = parse_amount(&amount) else {
+                return err(eng::policy::ERR_INVALID_AMOUNT);
+            };
+            let Some((token, wei_decimals)) = spot_token(state, &token).await else {
+                return err(ERR_TOKEN_NOT_COLLATERAL);
+            };
+            let Some(amount) = fit_precision(amount, SPOT_MAX_DECIMALS.min(wei_decimals)) else {
+                return err(eng::policy::ERR_INVALID_AMOUNT);
+            };
+            sub_account_transfer(
+                state,
+                account,
+                &sub_account_user,
+                is_deposit,
+                eng::Pool::Spot,
+                token,
+                amount,
+            )
+            .await
+        }
         L1Action::VaultTransfer { .. } => paper_mode("vaultTransfer"),
         L1Action::SpotUser { class_transfer: t } => {
             // `usdc` is USD x 1e6 (`exchange.md` 11.9).

@@ -45,6 +45,7 @@ The file is strict: an unknown key is an error (`deny_unknown_fields`), so a typ
 | `liquidation_partial_threshold` | decimal | `"100000"` | none | Position notional above which a liquidation closes 20% at a time (mainnet: 100000 USDC) |
 | `ip_rate_limit` | bool | `true` | `--no-rate-limit` sets `false` | Mainnet's REST IP rate limit: 1200 weight per minute per IP, answered with `429` and body `null` past it |
 | `address_rate_limit` | bool | `true` | `--no-address-rate-limit` sets `false` | Mainnet's address-based action limit (trading-rules 13.2): `10000 + floor(cumVlm)` requests per address, a batch of n counting n; cancels may go to `min(cap + 100000, 2 × cap)`; once exhausted one request per 10 s goes through and the rest get `{"status":"err","response":"Too many cumulative requests sent (<used> > <cap>) for cumulative volume traded $<vlm>. Place taker orders to free up 1 request per USDC traded."}`. Refused requests still count in `userRateLimit`. Off, requests are only counted |
+| `sub_account_volume_requirement` | bool | `false` | `--sub-account-volume-requirement` sets `true` | Refuse `createSubAccount` with `Cannot create sub-accounts until enough volume traded` until the master's paper `cumVlm` reaches $100,000, as mainnet does (docs, Trading → Sub-accounts). Off by default because a fresh paper account has no volume. Either way a master may hold 10 sub-accounts, one more per further $100M traded, at most 80 |
 | `admin_token` | string | none | `--admin-token`, env `SHADOWBOOK_ADMIN_TOKEN` | Token for the admin API (`Authorization: Bearer <token>`). With a token set, non-loopback callers are let in and the token is required |
 
 ### `[replay]` table
@@ -198,6 +199,7 @@ Engine settings that `serve` does not expose (from `EngineConfig::default`):
 | `--admin-token <TOKEN>` | none | Also read from `SHADOWBOOK_ADMIN_TOKEN` |
 | `--no-rate-limit` | off | |
 | `--no-address-rate-limit` | off | Requests are then only counted for `userRateLimit` |
+| `--sub-account-volume-requirement` | off | `createSubAccount` needs $100,000 of traded volume |
 | `--single-connection` | off | One upstream websocket, no standby |
 | `--order-level-url URL` | none | Sets `feed_order_level_url` |
 | `--chaos-http-error-rate <RATE>` | `0` | Share of `/info` and `/exchange` requests answered `429` (body `null`) or `502`, alternately, unprocessed |

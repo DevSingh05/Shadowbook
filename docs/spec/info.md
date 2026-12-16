@@ -638,7 +638,7 @@ Request: `{"type":"userRole","user":addr}`.
 | `{"role":"user"}` | Normal account |
 | `{"role":"agent","data":{"user":"0x…"}}` | API wallet; `data.user` is the master |
 | `{"role":"vault"}` | Vault address |
-| `{"role":"subAccount","data":{"master":"0x…"}}` | [DOCS], not captured |
+| `{"role":"subAccount","data":{"master":"0x…"}}` | Sub-account; `data.master` is its master. [DOCS]; seen live on testnet 2026-12-16 for `0x1d9470d4b963f552e6f671a81619d395877bf409` (the address of the Python SDK's signing test vector). Shadowbook answers it for its paper sub-accounts |
 
 Weight 60. Fixtures: `userRole`, `userRole__empty`, `userRole__vault`, `userRole__agent`.
 
@@ -674,7 +674,9 @@ Request: `{"type":"subAccounts","user":addr}`.
 
 Response: JSON **`null`** when the user has no sub-accounts (not `[]`). Every address probed returned `null`, including the docs' own example master.
 
-Populated shape [DOCS only, UNVERIFIED live]: array of `{ "name": str, "subAccountUser": addr, "master": addr, "clearinghouseState": <5.1>, "spotState": { "balances": [...] } }`.
+Populated shape [DOCS]: array of `{ "name": str, "subAccountUser": addr, "master": addr, "clearinghouseState": <5.1>, "spotState": { "balances": [...] } }`. The key set was seen live on testnet (2026-12-16, master `0x624a7ec5d0c976e148e060caa382aa8504ddfa8d`, 4 rows); no populated body is saved as a fixture.
+
+Shadowbook lists the master's paper sub-accounts in creation order with their current `clearinghouseState` (first dex) and `spotClearinghouseState`, and `null` when there are none (`exchange.md` 11.13).
 
 Weight 20. Fixtures: `subAccounts`, `subAccounts__empty`.
 
@@ -726,10 +728,10 @@ Everything not listed in a per-type table follows 1.4 mechanically. Confirmed li
 | `userRateLimit` | b | `10000 + floor(paper cumVlm)`. |
 | `portfolio` | b | Paper equity history (sampled values depend on upstream marks at sample time). |
 | `extraAgents` | b | Paper agent registry (`approveAgent`). |
-| `userRole` | b | `missing` / `user` / `agent` from paper registry. |
+| `userRole` | b | `missing` / `user` / `agent` / `subAccount` from paper registry. |
 | `maxBuilderFee` | b | Paper approvals (`approveBuilderFee`); `0` by default. |
 | `referral` | b | Static no-referral body is enough. |
-| `subAccounts` | b | `null` unless sub-accounts are implemented. |
+| `subAccounts` | b | Paper sub-accounts (`createSubAccount`), `null` when there are none. |
 
 No type is safe to proxy with the caller's address: a paper user's real mainnet address may have real positions, and returning those would be wrong.
 
@@ -753,6 +755,6 @@ No type is safe to proxy with the caller's address: a paper user's real mainnet 
 1. 429 response for the IP weight limit (body, headers, `Retry-After`): not provoked.
 2. `openOrders`: does a `cloid` key appear when the order has one, and are HIP-3 orders listed without `dex`?
 3. Isolated-position `leverage` object and a populated HIP-3 `clearinghouseState`: no live sample.
-4. `subAccounts` populated body, `userRole` `subAccount`, non-zero `maxBuilderFee`, `builderFee` on fills: docs only.
+4. Non-zero `maxBuilderFee` and `builderFee` on fills: docs only. A populated `subAccounts` body and `userRole` `subAccount` were seen live on testnet but are not saved as fixtures.
 5. `exchangeStatus.specialStatuses` when non-null.
 6. Whether rate-limit weights are enforced exactly as documented (not measured).

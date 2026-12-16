@@ -26,6 +26,12 @@ enum Flow {
     Open(Decimal),
     Fund(Decimal),
     Deposit(Decimal),
+    /// USDC of the first perp dex moved from the account to its sub-account `sub` (negative:
+    /// back from it).
+    ToSubAccount {
+        sub: String,
+        amount: Decimal,
+    },
 }
 
 /// The same observer runs in the live server and while walking a recording.
@@ -98,6 +104,16 @@ impl SessionCapital {
                         amount,
                         ..
                     } if d.is_empty() => Flow::Deposit(*amount),
+                    Command::SubAccountTransfer {
+                        sub,
+                        is_deposit,
+                        pool: Pool::Perp(d),
+                        amount,
+                        ..
+                    } if d.is_empty() => Flow::ToSubAccount {
+                        sub: sub.clone(),
+                        amount: if *is_deposit { *amount } else { -*amount },
+                    },
                     _ => return,
                 };
                 self.pending.insert(s.request_id, (s.account.clone(), flow));
@@ -136,13 +152,85 @@ impl SessionCapital {
                     net: Decimal::ZERO,
                 }
             });
-            if let Some(Flow::Deposit(delta) | Flow::Fund(delta)) = flow
-                && matches!(outcome, CommandOutcome::Default)
-            {
-                entry.net += delta;
-                changed = true;
+            let ok = matches!(outcome, CommandOutcome::Default);
+            match flow {
+                Some(Flow::Deposit(delta) | Flow::Fund(delta)) if ok => {
+                    entry.net += delta;
+                    changed = true;
+                }
+                Some(Flow::ToSubAccount { sub, amount }) if ok => {
+                    entry.net -= amount;
+                    // A sub-account opens empty, so it starts at zero.
+                    self.accounts.entry(sub).or_default().net += amount;
+                    changed = true;
+                }
+                _ => {}
             }
         }
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rust_decimal_macros::dec;
+    use sb_engine::{EngineConfig, Submission, TokenRef};
+
+    const A: &str = "0x00000000000000000000000000000000000000aa";
+    const S: &str = "0x00000000000000000000000000000000000000c1";
+
+    #[test]
+    fn a_sub_account_transfer_is_a_flow_on_both_sides() {
+        let mut engine = Engine::new(EngineConfig::default());
+        let mut capital = SessionCapital::new(&engine);
+        let commands = [
+            Command::CreateAccount {
+                balance: Some(dec!(1000)),
+            },
+            Command::CreateSubAccount {
+                sub: S.into(),
+                name: "a".into(),
+            },
+            Command::SubAccountTransfer {
+                sub: S.into(),
+                is_deposit: true,
+                pool: Pool::Perp(String::new()),
+                token: TokenRef {
+                    name: "USDC".into(),
+                    index: 0,
+                },
+                amount: dec!(300),
+            },
+            Command::SubAccountTransfer {
+                sub: S.into(),
+                is_deposit: false,
+                pool: Pool::Perp(String::new()),
+                token: TokenRef {
+                    name: "USDC".into(),
+                    index: 0,
+                },
+                amount: dec!(100),
+            },
+        ];
+        for (i, command) in commands.into_iter().enumerate() {
+            let input = Input::Execute(Submission {
+                request_id: i as u64 + 1,
+                account: A.into(),
+                apply_at: 0,
+                command,
+                tx_hash: None,
+            });
+            let (_, fx) = input.apply(&mut engine);
+            capital.input(&input, &engine);
+            capital.results(&fx, &engine);
+        }
+        let a = capital.get(A);
+        let s = capital.get(S);
+        assert_eq!((a.start, a.net), (dec!(1000), dec!(-200)));
+        assert_eq!((s.start, s.net), (dec!(0), dec!(200)));
+        let equity = |x: &str| engine.clearinghouse_state(x).margin_summary.account_value;
+        assert_eq!(a.pnl(equity(A)), Decimal::ZERO);
+        assert_eq!(s.pnl(equity(S)), Decimal::ZERO);
     }
 }

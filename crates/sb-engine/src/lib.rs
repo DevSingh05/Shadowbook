@@ -53,6 +53,7 @@ pub mod outcome;
 pub mod policy;
 pub mod queue;
 pub mod rules;
+pub mod subaccount;
 pub mod types;
 
 pub use challenge::{Breach, Challenge, ChallengeRule, ChallengeRules};
@@ -64,4 +65,5 @@ pub use market::Market;
 pub use outcome::OutcomeOp;
 pub use policy::OversizedReduceOnly;
 pub use queue::{QueueParams, QueueSource, QueueState};
+pub use subaccount::SubAccountLink;
 pub use types::*;
