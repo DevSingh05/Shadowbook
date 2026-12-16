@@ -235,3 +235,27 @@ fn burn_shares(acct: &mut Account, burn: &[(String, Decimal)]) -> Decimal {
     }
     cost
 }
+
+impl Engine {
+    /// HIP-4 outcomes this exchange still lists or anyone holds shares of. A server restarted
+    /// from a snapshot hands these to the feed, so outcomes that settled while it was down are
+    /// still paid out.
+    pub fn open_outcomes(&self) -> std::collections::BTreeSet<u64> {
+        let listed = self
+            .assets
+            .values()
+            .filter(|m| !m.is_delisted)
+            .filter_map(|m| m.coin.strip_prefix('#'));
+        let held = self.accounts.values().flat_map(|a| {
+            a.spot
+                .iter()
+                .filter(|(_, b)| !b.total.is_zero())
+                .filter_map(|(t, _)| t.strip_prefix('+'))
+        });
+        listed
+            .chain(held)
+            .filter_map(|enc| enc.parse::<u64>().ok())
+            .map(|enc| enc / 10)
+            .collect()
+    }
+}

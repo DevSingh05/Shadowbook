@@ -551,6 +551,9 @@ fn a_settled_outcome_pays_each_side_and_stops_trading() {
     assert_eq!(balance(&h, "USDC").0, dec!(944));
     assert_eq!(balance(&h, "+538920").0, dec!(100));
 
+    // Listed and held: a restarted server hands it to the feed to watch.
+    assert!(h.e.open_outcomes().contains(&53_892));
+
     // Yes settles at 0.3: 100 × 0.3 + 40 × 0.7 = 58 USDC back.
     let fx = h.ev(MarketEvent::OutcomeSettled {
         time_ms: 2000,
@@ -560,6 +563,10 @@ fn a_settled_outcome_pays_each_side_and_stops_trading() {
     assert_eq!(balance(&h, "USDC").0, dec!(1002));
     assert_eq!(balance(&h, "+538920").0, dec!(0));
     assert_eq!(balance(&h, "+538921").0, dec!(0));
+    assert!(
+        !h.e.open_outcomes().contains(&53_892),
+        "settled: nothing to watch"
+    );
     assert!(
         updates_of(&fx)
             .iter()

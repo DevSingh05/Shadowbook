@@ -126,6 +126,10 @@ pub struct FeedConfig {
     /// actor's loop, the host was asleep (a laptop lid closed): the connection is dropped and
     /// every coin resynced, so the missed stretch is a `Gap` rather than silently skipped.
     pub suspend_gap: Duration,
+    /// HIP-4 outcomes the caller still lists or holds shares of (a server restarted from a
+    /// snapshot). Any of them missing from the first `outcomeMeta` settled while the caller was
+    /// down, and its `OutcomeSettled` is emitted like one seen to vanish.
+    pub known_outcomes: Vec<u64>,
 }
 
 impl Default for FeedConfig {
@@ -158,6 +162,7 @@ impl Default for FeedConfig {
             event_buffer: 16_384,
             standby: false,
             order_level_url: None,
+            known_outcomes: Vec::new(),
         }
     }
 }

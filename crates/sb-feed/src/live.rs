@@ -401,7 +401,12 @@ fn start_actor(
     let (event_tx, event_rx) = mpsc::channel(cfg.event_buffer.max(1));
 
     if cfg.load_meta {
-        tokio::spawn(meta_task(rest.clone(), cfg.meta_refresh, int_tx.clone()));
+        tokio::spawn(meta_task(
+            rest.clone(),
+            cfg.meta_refresh,
+            cfg.known_outcomes.iter().copied().collect(),
+            int_tx.clone(),
+        ));
     }
     if cfg.poll_funding {
         tokio::spawn(funding::run(
@@ -705,9 +710,17 @@ async fn run_merger(
     }
 }
 
-async fn meta_task(rest: RestClient, refresh: Duration, out: mpsc::UnboundedSender<Internal>) {
-    // Outcomes seen in the last `outcomeMeta`: one that disappears has settled.
-    let mut known: BTreeSet<u64> = BTreeSet::new();
+async fn meta_task(
+    rest: RestClient,
+    refresh: Duration,
+    seed: BTreeSet<u64>,
+    out: mpsc::UnboundedSender<Internal>,
+) {
+    // Outcomes seen in the last `outcomeMeta` (at first: the caller's seed): one that
+    // disappears has settled. It stays in `unsettled` until `settledOutcome` answers with the
+    // fraction, so a failed or early lookup is asked again next round instead of lost.
+    let mut known: BTreeSet<u64> = seed;
+    let mut unsettled: BTreeSet<u64> = BTreeSet::new();
     loop {
         let result = match rest.all_perp_metas().await {
             Ok(metas) => {
@@ -735,10 +748,18 @@ async fn meta_task(rest: RestClient, refresh: Duration, out: mpsc::UnboundedSend
                         .flatten()
                         .filter_map(|x| x["outcome"].as_u64())
                         .collect();
-                    for gone in known.difference(&now) {
-                        match rest.settled_outcome(*gone).await {
-                            Ok(Some(f)) => settled.push((*gone, f)),
-                            Ok(None) => {}
+                    unsettled.extend(known.difference(&now).copied());
+                    // One listed again (a stale snapshot seed) is not settled.
+                    unsettled.retain(|o| !now.contains(o));
+                    for gone in unsettled.clone() {
+                        match rest.settled_outcome(gone).await {
+                            Ok(Some(f)) => {
+                                settled.push((gone, f));
+                                unsettled.remove(&gone);
+                            }
+                            Ok(None) => {
+                                tracing::debug!(outcome = gone, "outcome gone, no settlement yet")
+                            }
                             Err(e) => {
                                 tracing::warn!(error = %e, outcome = gone, "settledOutcome failed")
                             }

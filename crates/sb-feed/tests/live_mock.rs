@@ -335,14 +335,24 @@ async fn start_info_stub() -> String {
                     Some("l2Book") => Some("l2Book.response.json"),
                     _ => None,
                 };
-                let (status, payload) =
-                    match file.and_then(|f| std::fs::read_to_string(dir.join(f)).ok()) {
-                        Some(text) => ("200 OK", text),
-                        None => (
-                            "422 Unprocessable Entity",
-                            "Failed to deserialize the JSON body into the target type".to_string(),
-                        ),
-                    };
+                // No outcomes are listed; outcome 7 settled at 0.25 (and no other did).
+                let inline = match request["type"].as_str() {
+                    Some("outcomeMeta") => Some(r#"{"outcomes":[],"questions":[]}"#.to_string()),
+                    Some("settledOutcome") if request["outcome"] == 7 => {
+                        Some(r#"{"outcome":7,"settleFraction":"0.25"}"#.to_string())
+                    }
+                    Some("settledOutcome") => Some("null".to_string()),
+                    _ => None,
+                };
+                let (status, payload) = match inline
+                    .or_else(|| file.and_then(|f| std::fs::read_to_string(dir.join(f)).ok()))
+                {
+                    Some(text) => ("200 OK", text),
+                    None => (
+                        "422 Unprocessable Entity",
+                        "Failed to deserialize the JSON body into the target type".to_string(),
+                    ),
+                };
                 let response = format!(
                     "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{payload}",
                     payload.len()
@@ -1200,4 +1210,42 @@ async fn meta_is_loaded_over_rest_and_decides_which_coins_are_probed() {
     subscribe(&feed, "AAA").await.expect("AAA live");
     assert_eq!((mock.connections(), feed.stats().probes), (2, 1));
     feed.shutdown().await;
+}
+
+/// A server restarted from a snapshot names the outcomes it still lists or holds; one missing
+/// from the first `outcomeMeta` settled while it was down and is paid out now. One without a
+/// published settlement yet is asked again, not forgotten.
+#[tokio::test]
+async fn outcomes_that_settled_while_down_are_reported_after_a_restart() {
+    let mock = Mock::start().await;
+    let http = start_info_stub().await;
+    let cfg = FeedConfig {
+        http_url: http,
+        load_meta: true,
+        meta_refresh: Duration::from_millis(300),
+        known_outcomes: vec![7, 8],
+        ..config(&mock)
+    };
+    let (_feed, mut rx) = Feed::spawn(cfg).expect("spawn");
+    let events = until(&mut rx, "settlement", |e| {
+        matches!(e, MarketEvent::OutcomeSettled { .. })
+    })
+    .await;
+    let MarketEvent::OutcomeSettled {
+        outcome,
+        settle_fraction,
+        ..
+    } = events.last().expect("settled")
+    else {
+        unreachable!()
+    };
+    assert_eq!((*outcome, settle_fraction.to_string()), (7, "0.25".into()));
+    // Outcome 8 has no settlement yet: nothing for it, and 7 is not reported twice.
+    let later = collect(&mut rx, Duration::from_millis(1000)).await;
+    assert!(
+        !later
+            .iter()
+            .any(|e| matches!(e, MarketEvent::OutcomeSettled { .. })),
+        "{later:?}"
+    );
 }

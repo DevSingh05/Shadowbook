@@ -218,6 +218,7 @@ impl Server {
                     user_agent: "shadowbook".to_string(),
                     standby: cfg.feed_standby,
                     order_level_url: cfg.feed_order_level_url.clone(),
+                    known_outcomes: engine.open_outcomes().into_iter().collect(),
                     ..FeedConfig::default()
                 };
                 let (handle, events) = Feed::spawn(feed_cfg)?;

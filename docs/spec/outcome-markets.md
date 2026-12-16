@@ -30,6 +30,10 @@ confirm.
   `settledOutcome`; its `settleFraction` becomes a `MarketEvent::OutcomeSettled`, recorded and
   replayed like any event. Side 0 pays the fraction per share, side 1 pays the rest, open orders
   are canceled and both coins stop trading.
+- **Restarts.** A server started from a snapshot hands the feed every outcome it still lists or
+  anyone holds shares of. One missing from the first `outcomeMeta` settled while the server was
+  down and is paid out then. An outcome that is gone but has no published `settleFraction` yet
+  (or whose lookup failed) is asked for again on every meta refresh until it has one.
 - **Price bound.** Outcome prices must be strictly between 0 and 1 ("Order has invalid price."
   otherwise). Some guides give 0.001 to 0.999, but on 2026-12-16 mainnet books held resting orders
   at 0.0002 and 0.9998, so only the open interval is enforced.
