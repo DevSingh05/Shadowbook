@@ -214,6 +214,90 @@ mod tests {
     const S: &str = "0x00000000000000000000000000000000000000c1";
 
     #[test]
+    fn vault_creation_deposits_withdrawals_and_distributions_are_flows() {
+        const B: &str = "0x00000000000000000000000000000000000000bb";
+        let mut engine = Engine::new(EngineConfig::default());
+        let mut capital = SessionCapital::new(&engine);
+        let steps = [
+            (
+                A,
+                Command::CreateAccount {
+                    balance: Some(dec!(1000)),
+                },
+            ),
+            (
+                B,
+                Command::CreateAccount {
+                    balance: Some(dec!(1000)),
+                },
+            ),
+            (
+                A,
+                Command::CreateVault {
+                    vault: S.into(),
+                    name: "vault".into(),
+                    description: "a paper vault".into(),
+                    initial: dec!(400),
+                },
+            ),
+            (
+                B,
+                Command::VaultTransfer {
+                    vault: S.into(),
+                    is_deposit: true,
+                    amount: dec!(600),
+                },
+            ),
+            (
+                A,
+                Command::VaultDistribute {
+                    vault: S.into(),
+                    amount: dec!(100),
+                },
+            ),
+            (
+                A,
+                Command::VaultTransfer {
+                    vault: S.into(),
+                    is_deposit: false,
+                    amount: dec!(50),
+                },
+            ),
+        ];
+        for (i, (account, command)) in steps.into_iter().enumerate() {
+            let input = Input::Execute(Submission {
+                request_id: i as u64 + 1,
+                account: account.into(),
+                apply_at: 0,
+                command,
+                tx_hash: None,
+            });
+            let (_, fx) = input.apply(&mut engine);
+            assert!(
+                fx.iter().any(|e| matches!(
+                    e,
+                    Effect::CommandResult {
+                        outcome: CommandOutcome::Default,
+                        ..
+                    }
+                )),
+                "step {i}: {fx:?}"
+            );
+            capital.input(&input, &engine);
+            capital.results(&fx, &engine);
+        }
+        let equity = |x: &str| engine.clearinghouse_state(x).margin_summary.account_value;
+        // Nothing traded: every account's PnL is zero, the vault's included.
+        for x in [A, B, S] {
+            assert_eq!(capital.get(x).pnl(equity(x)), Decimal::ZERO, "{x}");
+        }
+        // A: -400 in, +40 distributed, +50 out; B: -600 in, +60 distributed.
+        assert_eq!(capital.get(A).net, dec!(-310));
+        assert_eq!(capital.get(B).net, dec!(-540));
+        assert_eq!(capital.get(S).net, dec!(850));
+    }
+
+    #[test]
     fn a_sub_account_transfer_is_a_flow_on_both_sides() {
         let mut engine = Engine::new(EngineConfig::default());
         let mut capital = SessionCapital::new(&engine);
