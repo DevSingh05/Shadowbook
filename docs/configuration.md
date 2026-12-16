@@ -117,7 +117,14 @@ Off by default. The `[chaos]` table, the `--chaos-*` flags or `POST /shadowbook/
 http_error_rate = 0.02   # 429 (body null) or 502, alternately, before the request is processed
 lost_reply_rate = 0.01   # /exchange only: processed, then answered 502
 ws_drop_secs = 300       # each websocket dropped after 0.5x-1.5x of this, no close frame
+ws_error_frame_rate = 0.05  # websocket posts preceded by a stray {"channel":"error",...} frame
 ```
+
+`ws_error_frame_rate` sends mainnet's answer to a malformed request,
+`{"channel":"error","data":"Error parsing JSON into valid websocket request: {\"type\":\"allMids\"}"}`,
+just before the answer to a websocket `post`. The frame carries no request id. A client that fails
+every pending request on such a frame reports an order as rejected although it was placed
+(ccxt issue 31549; the reporter confirmed this on mainnet).
 
 Faults are transport-level: the engine never sees them, so the Flight Recorder and `shadowbook replay` are unaffected. A new `ws_drop_secs` applies to connections opened after the change; `POST /shadowbook/chaos/drop-websockets` drops the open ones.
 
@@ -206,6 +213,7 @@ Engine settings that `serve` does not expose (from `EngineConfig::default`):
 | `--order-level-url URL` | none | Sets `feed_order_level_url` |
 | `--chaos-http-error-rate <RATE>` | `0` | Share of `/info` and `/exchange` requests answered `429` (body `null`) or `502`, alternately, unprocessed |
 | `--chaos-lost-reply-rate <RATE>` | `0` | Share of `/exchange` requests processed but answered `502` |
+| `--chaos-ws-error-frame-rate <RATE>` | `0` | Share of websocket `post` answers preceded by a stray `error` frame |
 | `--chaos-ws-drop-secs <SECS>` | off | Drop each websocket, without a close frame, after a random 0.5x-1.5x of this |
 | `-v, --verbose` | warnings only | Repeat: `-v` info, `-vv` debug, `-vvv` trace |
 | `--log-json` | off | Log as JSON lines |
@@ -251,7 +259,7 @@ Served under `/shadowbook/` on the same listener. Loopback callers only, unless 
 | `GET /shadowbook/recordings` | |
 | `POST /shadowbook/annotate` | `{user, kind, text, ...}`; `oid` links to an order already placed, `link: false` to none (see ARCHITECTURE, Annotations) |
 | `GET /shadowbook/chaos` | Fault injection settings and counts of what was injected |
-| `POST /shadowbook/chaos` | `{httpErrorRate?, lostReplyRate?, wsDropSecs?}`; omitted keys are off, `{}` turns it all off |
+| `POST /shadowbook/chaos` | `{httpErrorRate?, lostReplyRate?, wsDropSecs?, wsErrorFrameRate?}`; omitted keys are off, `{}` turns it all off |
 | `POST /shadowbook/chaos/drop-websockets` | Drops every open websocket now; answers `{dropped}` |
 
 ### Continuous market archives

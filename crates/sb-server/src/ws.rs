@@ -224,6 +224,12 @@ impl Conn {
             return Flow::Continue;
         };
         if value.get("method").and_then(Value::as_str) == Some("post") {
+            if self.state.chaos.stray_error_frame() {
+                // The frame mainnet sends for a malformed `{"type":"allMids"}` request, arriving
+                // inside this post's ack window as in ccxt issue 31549.
+                self.out
+                    .push(frame(&ServerMessage::parse_error(r#"{"type":"allMids"}"#)));
+            }
             match self.post(&value).await {
                 Some(reply) => self.out.push(reply),
                 None => self.out.push(parse_error()),

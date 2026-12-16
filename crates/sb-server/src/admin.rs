@@ -771,7 +771,7 @@ async fn chaos_get(State(state): State<Shared>) -> Response {
         .into_response()
 }
 
-/// `POST /shadowbook/chaos {httpErrorRate?, lostReplyRate?, wsDropSecs?}`: replaces the settings
+/// `POST /shadowbook/chaos {httpErrorRate?, lostReplyRate?, wsDropSecs?, wsErrorFrameRate?}`: replaces the settings
 /// (omitted keys are off; `{}` turns everything off).
 async fn chaos_set(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
     let settings = match serde_json::from_value::<crate::chaos::ChaosSettings>(body)

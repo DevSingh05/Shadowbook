@@ -218,6 +218,7 @@ Config file (TOML), every key optional:
   http_error_rate = 0.02           # share of requests answered 429 / 502, unprocessed
   lost_reply_rate = 0.01           # share of /exchange requests processed, answered 502
   ws_drop_secs = 300               # drop each websocket after 0.5x-1.5x of this
+  ws_error_frame_rate = 0.05       # share of websocket posts preceded by a stray error frame
   [replay]
   recording = \"fixtures/ws/BTC.all.jsonl\"
   pace = \"recorded\"               # recorded | fast
@@ -229,7 +230,7 @@ Admin API (loopback callers only, unless admin_token is set; then the token is r
   GET  /shadowbook/events (NDJSON stream)      POST /shadowbook/agents {master, agent, name?}
   DELETE /shadowbook/agents/<addr>             POST /shadowbook/mark {coin, markPx}
   GET  /shadowbook/recordings                  POST /shadowbook/annotate {user, kind, text, ...}
-  GET  /shadowbook/chaos                       POST /shadowbook/chaos {httpErrorRate?, lostReplyRate?, wsDropSecs?}
+  GET  /shadowbook/chaos                       POST /shadowbook/chaos {httpErrorRate?, lostReplyRate?, wsDropSecs?, wsErrorFrameRate?}
   GET  /shadowbook/accounts/<addr>/queue       POST /shadowbook/chaos/drop-websockets
                                                (annotate is open to any caller)";
 
@@ -421,6 +422,11 @@ struct ServeArgs {
     #[arg(long, value_name = "RATE")]
     chaos_lost_reply_rate: Option<f64>,
 
+    /// Fault injection: send a stray websocket error frame (no request id) ahead of this share
+    /// (0-1) of websocket post answers. Tests clients that fail every pending request on one.
+    #[arg(long, value_name = "RATE")]
+    chaos_ws_error_frame_rate: Option<f64>,
+
     /// Fault injection: drop each websocket connection, without a close frame, after a random
     /// 0.5x-1.5x of this many seconds. Tests reconnect and resubscribe logic.
     #[arg(long, value_name = "SECS")]
@@ -542,6 +548,9 @@ fn build_config(args: &ServeArgs) -> anyhow::Result<ServerConfig> {
     }
     if let Some(v) = args.chaos_lost_reply_rate {
         cfg.chaos.lost_reply_rate = v;
+    }
+    if let Some(v) = args.chaos_ws_error_frame_rate {
+        cfg.chaos.ws_error_frame_rate = v;
     }
     if let Some(v) = args.chaos_ws_drop_secs {
         cfg.chaos.ws_drop_secs = Some(v);

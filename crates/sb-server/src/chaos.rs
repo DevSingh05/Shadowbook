@@ -12,6 +12,11 @@
 //! - `ws_drop_secs`: every websocket connection is dropped, without a close frame, after a
 //!   random 0.5x to 1.5x of this many seconds. `POST /shadowbook/chaos/drop-websockets` drops all
 //!   of them at once.
+//! - `ws_error_frame_rate`: before answering that share of websocket `post` requests, the
+//!   connection sends an unsolicited `{"channel":"error","data":"Error parsing JSON into valid
+//!   websocket request: …"}` frame, mainnet's answer to a malformed request. An error frame
+//!   carries no request id; a client that fails every pending request on one (ccxt issue 31549)
+//!   reports an order as rejected although it was placed.
 //!
 //! Faults are transport-level: the engine never sees them, so recordings and replays are
 //! unaffected. Everything is off by default.
@@ -35,6 +40,9 @@ pub struct ChaosSettings {
     /// Mean lifetime of a websocket connection before it is dropped, in seconds.
     #[serde(alias = "ws_drop_secs")]
     pub ws_drop_secs: Option<f64>,
+    /// Share of websocket `post` requests preceded by a stray `error` frame.
+    #[serde(alias = "ws_error_frame_rate")]
+    pub ws_error_frame_rate: f64,
 }
 
 impl ChaosSettings {
@@ -43,6 +51,7 @@ impl ChaosSettings {
         for (name, r) in [
             ("httpErrorRate", self.http_error_rate),
             ("lostReplyRate", self.lost_reply_rate),
+            ("wsErrorFrameRate", self.ws_error_frame_rate),
         ] {
             if !(0.0..=1.0).contains(&r) {
                 return Err(format!("{name} must be between 0 and 1, got {r}"));
@@ -60,7 +69,10 @@ impl ChaosSettings {
 
     /// True when nothing is injected.
     pub fn is_off(&self) -> bool {
-        self.http_error_rate == 0.0 && self.lost_reply_rate == 0.0 && self.ws_drop_secs.is_none()
+        self.http_error_rate == 0.0
+            && self.lost_reply_rate == 0.0
+            && self.ws_drop_secs.is_none()
+            && self.ws_error_frame_rate == 0.0
     }
 }
 
@@ -74,6 +86,8 @@ pub struct ChaosCounts {
     pub lost_replies: u64,
     /// Websocket connections dropped.
     pub ws_drops: u64,
+    /// Stray websocket `error` frames sent.
+    pub ws_error_frames: u64,
 }
 
 /// The injected error for a refused request.
@@ -92,6 +106,7 @@ pub struct Chaos {
     http_errors: AtomicU64,
     lost_replies: AtomicU64,
     ws_drops: AtomicU64,
+    ws_error_frames: AtomicU64,
     drop_all: broadcast::Sender<()>,
 }
 
@@ -105,6 +120,7 @@ impl Chaos {
             http_errors: AtomicU64::new(0),
             lost_replies: AtomicU64::new(0),
             ws_drops: AtomicU64::new(0),
+            ws_error_frames: AtomicU64::new(0),
             drop_all,
         }
     }
@@ -131,6 +147,7 @@ impl Chaos {
             http_errors: self.http_errors.load(Ordering::Relaxed),
             lost_replies: self.lost_replies.load(Ordering::Relaxed),
             ws_drops: self.ws_drops.load(Ordering::Relaxed),
+            ws_error_frames: self.ws_error_frames.load(Ordering::Relaxed),
         }
     }
 
@@ -168,6 +185,17 @@ impl Chaos {
         }
         self.lost_replies.fetch_add(1, Ordering::Relaxed);
         tracing::info!("fault injection: exchange reply lost after processing");
+        true
+    }
+
+    /// Whether to send a stray `error` frame ahead of this websocket `post`'s answer.
+    pub fn stray_error_frame(&self) -> bool {
+        let rate = self.settings().ws_error_frame_rate;
+        if rate <= 0.0 || self.uniform() >= rate {
+            return false;
+        }
+        self.ws_error_frames.fetch_add(1, Ordering::Relaxed);
+        tracing::info!("fault injection: stray websocket error frame");
         true
     }
 
@@ -209,10 +237,12 @@ mod tests {
             http_error_rate: 1.0,
             lost_reply_rate: 1.0,
             ws_drop_secs: Some(10.0),
+            ws_error_frame_rate: 1.0,
         });
         assert_eq!(c.refuse(), Some(Refusal::RateLimited));
         assert_eq!(c.refuse(), Some(Refusal::BadGateway));
         assert!(c.lose_reply());
+        assert!(c.stray_error_frame());
         let life = c.ws_lifetime().unwrap().as_secs_f64();
         assert!((5.0..15.0).contains(&life), "{life}");
         assert_eq!(
@@ -220,7 +250,8 @@ mod tests {
             ChaosCounts {
                 http_errors: 2,
                 lost_replies: 1,
-                ws_drops: 0
+                ws_drops: 0,
+                ws_error_frames: 1,
             }
         );
         c.set(ChaosSettings {

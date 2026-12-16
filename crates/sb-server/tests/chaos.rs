@@ -102,3 +102,35 @@ async fn websockets_are_dropped_on_demand_and_on_a_timer() {
     let state = t.get("/shadowbook/chaos").await;
     assert_eq!(state["injected"]["wsDrops"], 2);
 }
+
+/// A stray `error` frame (no request id) arrives inside a websocket order's ack window, and the
+/// order is placed and acknowledged as usual (the ccxt issue 31549 situation).
+#[tokio::test]
+async fn a_stray_error_frame_precedes_a_websocket_post_that_still_succeeds() {
+    let t = start().await;
+    let (s, _) = t
+        .post("/shadowbook/chaos", &json!({"wsErrorFrameRate": 1.0}))
+        .await;
+    assert_eq!(s, 200);
+    let w = Wallet::new(153, Source::Testnet);
+    let mut ws = t.ws().await;
+    let action = w.l1(order_action(vec![limit(0, true, "50000", "0.001", "Gtc")]));
+    ws.send(json!({"method": "post", "id": 7, "request": {"type": "action", "payload": action}}))
+        .await;
+    let first = ws.next().await;
+    assert_eq!(
+        first,
+        json!({"channel": "error",
+            "data": "Error parsing JSON into valid websocket request: {\"type\":\"allMids\"}"})
+    );
+    let reply = ws.next_on("post").await;
+    assert_eq!(reply["data"]["id"], 7, "{reply}");
+    let response = &reply["data"]["response"]["payload"];
+    assert!(statuses(response)[0]["resting"]["oid"].is_u64(), "{reply}");
+    let state = t.get("/shadowbook/chaos").await;
+    assert_eq!(state["injected"]["wsErrorFrames"], 1);
+    let (s, body) = t
+        .post("/shadowbook/chaos", &json!({"wsErrorFrameRate": -0.1}))
+        .await;
+    assert_eq!(s, 400, "{body}");
+}
