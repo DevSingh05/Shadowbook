@@ -85,6 +85,8 @@ pub struct FillRow {
     pub px: Decimal,
     /// Total size.
     pub sz: Decimal,
+    /// Signed position in the coin before the row's first fill.
+    pub start_position: Decimal,
     /// Realised PnL of the closed part, gross of fees.
     pub closed_pnl: Decimal,
     /// Fees paid.
@@ -486,6 +488,7 @@ fn push_fill(rows: &mut Vec<FillRow>, account: &str, fill: &Fill) {
         buy: fill.side.is_buy(),
         px: fill.px,
         sz: fill.sz,
+        start_position: fill.start_position,
         closed_pnl: fill.closed_pnl,
         fee: fill.fee,
         oid: fill.oid,
