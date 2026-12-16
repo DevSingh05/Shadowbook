@@ -294,6 +294,7 @@ async fn extra(state: &AppState, ty: &str, body: &Value) -> Reply {
             })
             .await
         }
+        "webData2" => web_data2(state, user.as_str()).await,
         "userTwapSliceFillsByTime" => {
             let Some(start) = body.get("startTime").and_then(Value::as_u64) else {
                 return Reply::e422();
@@ -399,6 +400,75 @@ async fn extra(state: &AppState, ty: &str, body: &Value) -> Reply {
         | "userBorrowLendInterest" => Reply::json(&json!([])),
         _ => Reply::e422(),
     }
+}
+
+/// `webData2`, the frontend's one-call snapshot, in mainnet's shape (2026-12-16): the paper
+/// account's first-dex `clearinghouseState`, `frontendOpenOrders`, vaults and TWAPs, with the
+/// upstream perp and spot contexts. No agent expiry or ledger total is kept on paper
+/// (`agentAddress` and `agentValidUntil` `null`, `cumLedger` `"0.0"`, as for a fresh address).
+async fn web_data2(state: &AppState, user: &str) -> Reply {
+    async fn part(state: &AppState, body: Value) -> Option<Value> {
+        let reply = Box::pin(handle(state, body)).await;
+        (reply.status == 200)
+            .then(|| serde_json::from_slice(&reply.body).ok())
+            .flatten()
+    }
+    let clearinghouse = part(state, json!({"type": "clearinghouseState", "user": user})).await;
+    let orders = part(state, json!({"type": "frontendOpenOrders", "user": user})).await;
+    let perp = part(state, json!({"type": "metaAndAssetCtxs"})).await;
+    let spot = part(state, json!({"type": "spotMetaAndAssetCtxs"})).await;
+    // Not captured for replays (no fixture), where it is `[]`.
+    let cap = part(state, json!({"type": "perpsAtOpenInterestCap"}))
+        .await
+        .unwrap_or_else(|| json!([]));
+    let (Some(clearinghouse), Some(orders), Some(Value::Array(perp)), Some(Value::Array(spot))) =
+        (clearinghouse, orders, perp, spot)
+    else {
+        return Reply::null_500();
+    };
+    let u = user.to_string();
+    let Ok((leading, vault_equity, is_vault, twaps)) = state
+        .rt
+        .view(move |e| {
+            let leading: Vec<Value> = e
+                .vaults()
+                .iter()
+                .filter(|(_, v)| v.leader == u)
+                .map(|(a, v)| json!({"address": a, "name": v.name}))
+                .collect();
+            let equity: Decimal = e
+                .vault_equities_of(&u)
+                .into_iter()
+                .map(|(_, eq, _)| eq)
+                .sum();
+            let is_vault = e.vaults().contains_key(u.as_str());
+            let twaps = e
+                .account(&u)
+                .map(|a| format::twap_states(&u, a, ""))
+                .unwrap_or_default();
+            (leading, equity, is_vault, twaps)
+        })
+        .await
+    else {
+        return Reply::null_500();
+    };
+    Reply::json(&json!({
+        "clearinghouseState": clearinghouse,
+        "leadingVaults": leading,
+        "totalVaultEquity": format::usd(vault_equity).to_string(),
+        "openOrders": orders,
+        "agentAddress": null,
+        "agentValidUntil": null,
+        "cumLedger": "0.0",
+        "meta": perp.first().cloned().unwrap_or(Value::Null),
+        "assetCtxs": perp.get(1).cloned().unwrap_or(Value::Null),
+        "serverTime": state.wall_ms(),
+        "isVault": is_vault,
+        "user": user,
+        "twapStates": twaps,
+        "spotAssetCtxs": spot.get(1).cloned().unwrap_or(Value::Null),
+        "perpsAtOpenInterestCap": cap,
+    }))
 }
 
 async fn all_mids(state: &AppState, body: &Value, dex: Option<&str>) -> Reply {

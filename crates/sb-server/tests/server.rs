@@ -1767,3 +1767,48 @@ async fn newer_account_info_types_have_paper_answers() {
         .await;
     assert_eq!(s, 422);
 }
+
+/// `webData2` in mainnet's key order (compared live, 2026-12-16), from paper state and the
+/// upstream contexts.
+#[tokio::test]
+async fn web_data2_composes_paper_state_and_contexts() {
+    let t = start().await;
+    let w = Wallet::new(161, Source::Testnet);
+    let r = t
+        .exchange(&w.l1(order_action(vec![limit(0, true, "50000", "0.001", "Gtc")])))
+        .await;
+    assert!(statuses(&r)[0]["resting"]["oid"].is_u64(), "{r}");
+    let (s, d) = t
+        .post("/info", &json!({"type": "webData2", "user": w.address}))
+        .await;
+    assert_eq!(s, 200, "{d}");
+    let keys: Vec<&str> = d.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        [
+            "clearinghouseState",
+            "leadingVaults",
+            "totalVaultEquity",
+            "openOrders",
+            "agentAddress",
+            "agentValidUntil",
+            "cumLedger",
+            "meta",
+            "assetCtxs",
+            "serverTime",
+            "isVault",
+            "user",
+            "twapStates",
+            "spotAssetCtxs",
+            "perpsAtOpenInterestCap",
+        ]
+    );
+    assert_eq!(d["openOrders"].as_array().map(Vec::len), Some(1), "{d}");
+    assert_eq!(d["openOrders"][0]["coin"], "BTC");
+    assert_eq!(d["user"], json!(w.address));
+    assert_eq!(d["isVault"], false);
+    assert_eq!(
+        d["meta"]["universe"].as_array().map(Vec::len),
+        d["assetCtxs"].as_array().map(Vec::len)
+    );
+}
