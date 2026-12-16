@@ -102,6 +102,37 @@ pub async fn handle(state: &AppState, body: Value) -> Reply {
         Some("convertToMultiSigUser") => {
             return multisig::convert(state, action, signature, nonce, expected_chain).await;
         }
+        // Mainnet actions Shadowbook does not model: a plain answer instead of the 422 an
+        // unknown type gets, so a bot logs what is missing (types from the TypeScript SDK).
+        Some(
+            ty @ ("tokenDelegate"
+            | "cDeposit"
+            | "cWithdraw"
+            | "linkStakingUser"
+            | "stakingLinkDisableTradingUser"),
+        ) => {
+            return unsupported(&format!("Staking ({ty})"));
+        }
+        Some("borrowLend") => return unsupported("Borrow and lend (borrowLend)"),
+        Some("userPortfolioMargin") => return unsupported("Portfolio margin"),
+        Some(ty @ ("userDexAbstraction" | "agentEnableDexAbstraction")) => {
+            return unsupported(&format!("Dex abstraction ({ty})"));
+        }
+        Some(
+            ty @ ("perpDeploy"
+            | "spotDeploy"
+            | "activateOutcomeDeployer"
+            | "finalizeEvmContract"
+            | "sendToEvmWithData"
+            | "cSignerAction"
+            | "cValidatorAction"
+            | "validatorL1Stream"
+            | "gossipPriorityBid"
+            | "hip3LiquidatorTransfer"
+            | "authorizeAqav2Role"),
+        ) => {
+            return unsupported(ty);
+        }
         _ => {}
     }
     let Ok(typed) = serde_json::from_value::<Action>(action.clone()) else {
@@ -608,22 +639,28 @@ async fn user_signed(
             if user.as_deref() != Ok(account) {
                 return paper_mode("userSetAbstraction for another user or a sub-account");
             }
-            let mode = match a.abstraction.as_str() {
-                "unifiedAccount" => eng::Abstraction::Unified,
-                "disabled" => eng::Abstraction::Disabled,
-                "portfolioMargin" => return unsupported("Portfolio margin"),
-                _ => return err("Invalid abstraction."),
-            };
-            match state
-                .rt
-                .execute(account, eng::Command::SetAbstraction { mode })
-                .await
-            {
-                Ok(eng::CommandOutcome::Error(m)) => err(m),
-                Ok(_) => Reply::json(&ExchangeResponse::default_ok()),
-                Err(e) => err(format!("Shadowbook: {e}")),
-            }
+            set_abstraction(state, account, &a.abstraction).await
         }
+    }
+}
+
+/// Switches `account`'s abstraction mode, named as `userSetAbstraction` names it or by
+/// `agentSetAbstraction`'s letter.
+async fn set_abstraction(state: &AppState, account: &str, mode: &str) -> Reply {
+    let mode = match mode {
+        "unifiedAccount" | "u" => eng::Abstraction::Unified,
+        "disabled" | "i" => eng::Abstraction::Disabled,
+        "portfolioMargin" | "p" => return unsupported("Portfolio margin"),
+        _ => return err("Invalid abstraction."),
+    };
+    match state
+        .rt
+        .execute(account, eng::Command::SetAbstraction { mode })
+        .await
+    {
+        Ok(eng::CommandOutcome::Error(m)) => err(m),
+        Ok(_) => Reply::json(&ExchangeResponse::default_ok()),
+        Err(e) => err(format!("Shadowbook: {e}")),
     }
 }
 
@@ -1474,6 +1511,39 @@ async fn l1_action(
         }
         L1Action::ReserveRequestWeight { .. } => unsupported("reserveRequestWeight"),
         L1Action::ClaimRewards => unsupported("claimRewards"),
+        L1Action::AgentSetAbstraction { abstraction } => {
+            set_abstraction(state, account, &abstraction).await
+        }
+        L1Action::AgentSendAsset {
+            destination,
+            source_dex,
+            destination_dex,
+            token,
+            amount,
+            from_sub_account,
+            nonce,
+        } => {
+            let a = sb_types::exchange::SendAsset {
+                destination,
+                source_dex,
+                destination_dex,
+                token,
+                amount,
+                from_sub_account: from_sub_account.unwrap_or_default(),
+                nonce,
+                signature_chain_id: String::new(),
+                hyperliquid_chain: String::new(),
+            };
+            send_asset(state, account, &a).await
+        }
+        // Accepted; nothing on paper shows a display name or a registered code.
+        L1Action::SetDisplayName { display_name } if display_name.chars().count() <= 20 => {
+            Reply::json(&ExchangeResponse::default_ok())
+        }
+        L1Action::RegisterReferrer { code } if (1..=20).contains(&code.chars().count()) => {
+            Reply::json(&ExchangeResponse::default_ok())
+        }
+        L1Action::SetDisplayName { .. } | L1Action::RegisterReferrer { .. } => Reply::e422(),
         L1Action::EvmUserModify { .. } => unsupported("evmUserModify"),
         L1Action::CreateSubAccount { name } => create_sub_account(state, account, name).await,
         L1Action::SubAccountModify {

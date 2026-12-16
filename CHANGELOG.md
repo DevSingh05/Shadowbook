@@ -16,6 +16,7 @@
 - Trade HIP-4 outcome markets on the live feed: every side in `outcomeMeta` is a spot pair `#<10·outcome+side>` (asset `100000000 + enc`, whole shares, USDC-quoted) bought with spot USDC or a unified balance. Prices lie strictly between 0 and 1; opening is free. `userOutcome` splits, merges, negates and merges whole questions. When an outcome leaves `outcomeMeta` its `settledOutcome` fraction pays each share (side 0 the fraction, side 1 the rest) and cancels open orders.
 - Stream the TWAP websocket channels `userTwapSliceFills`, `userTwapHistory` and `twapStates`.
 - Let LLM agents place trailing stops and TWAPs over MCP (`place_trailing_stop`, `place_twap`, `cancel_twap`).
+- `agentSetAbstraction` and `agentSendAsset` (agent-signed, acting for the master), `setDisplayName` and `registerReferrer`. Twenty mainnet actions Shadowbook does not model (staking, borrow/lend, dex abstraction, deployer and validator actions) now answer "not supported by Shadowbook yet" instead of 422.
 - Live test `hip3_dexes_live`: every builder dex is funded in its own collateral token (stablecoins bought on spot first) and, where a market is listed, trades a round trip (nofx issue 1554).
 - `webData2` (paper account state with upstream contexts, in mainnet's key order).
 - 22 `/info` types that mainnet answers and Shadowbook refused with 422: market types are proxied; `activeAssetData`, `approvedBuilders`, `subAccounts2`, `userTwapSliceFillsByTime` and `preTransferCheck` answer from paper state, and the rest with mainnet's fresh-address answers.

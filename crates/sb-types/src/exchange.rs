@@ -576,6 +576,40 @@ pub enum L1Action {
         /// Referral code.
         code: String,
     },
+    /// `userSetAbstraction` signed by an agent: `"i"` disabled, `"u"` unified account, `"p"`
+    /// portfolio margin (TypeScript SDK `agentSetAbstraction`).
+    AgentSetAbstraction {
+        /// `"i"`, `"u"` or `"p"`.
+        abstraction: String,
+    },
+    /// `sendAsset` signed by an agent (TypeScript SDK `agentSendAsset`), fields in its order.
+    AgentSendAsset {
+        /// Destination address, verbatim.
+        destination: String,
+        /// Source dex name (`""` = first perp dex, `"spot"` = spot).
+        source_dex: String,
+        /// Destination dex name.
+        destination_dex: String,
+        /// Token, `NAME:0x…`.
+        token: String,
+        /// Amount as the client printed it.
+        amount: String,
+        /// Sub-account to send from; omitted (and skipped in hashing) when unset.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_sub_account: Option<String>,
+        /// The envelope nonce, repeated.
+        nonce: u64,
+    },
+    /// Public display name, at most 20 characters.
+    SetDisplayName {
+        /// The name.
+        display_name: String,
+    },
+    /// Create a referral code for others to use.
+    RegisterReferrer {
+        /// The code, 1 to 20 characters.
+        code: String,
+    },
     /// Create a sub-account.
     CreateSubAccount {
         /// Sub-account name.
@@ -776,6 +810,10 @@ impl L1Action {
             L1Action::UserOutcome { .. } => "userOutcome",
             L1Action::ReserveRequestWeight { .. } => "reserveRequestWeight",
             L1Action::SetReferrer { .. } => "setReferrer",
+            L1Action::AgentSetAbstraction { .. } => "agentSetAbstraction",
+            L1Action::AgentSendAsset { .. } => "agentSendAsset",
+            L1Action::SetDisplayName { .. } => "setDisplayName",
+            L1Action::RegisterReferrer { .. } => "registerReferrer",
             L1Action::CreateSubAccount { .. } => "createSubAccount",
             L1Action::SubAccountTransfer { .. } => "subAccountTransfer",
             L1Action::SubAccountSpotTransfer { .. } => "subAccountSpotTransfer",

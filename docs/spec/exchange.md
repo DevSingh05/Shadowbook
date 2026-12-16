@@ -655,6 +655,23 @@ of a basis point — `0` when not approved [LIVE].
 | `withdraw3` | user | `{"destination","amount","time","type":"withdraw3", …}` | [PY] |
 | `sendAsset` | user | see type table in section 5 | [PY] |
 | `multiSig` | mixed | envelope around an inner action | [PY] |
+| `agentSetAbstraction` | L1 | `{"type":"agentSetAbstraction","abstraction":"i"\|"u"\|"p"}`: disabled, unified account, portfolio margin, set by an agent for its master | [TS] |
+| `agentSendAsset` | L1 | `{"type":"agentSendAsset","destination","sourceDex","destinationDex","token","amount","fromSubAccount"?,"nonce"}`, the agent-signed `sendAsset` | [TS] |
+| `setDisplayName` | L1 | `{"type":"setDisplayName","displayName":"…"}` (at most 20 characters) | [TS] |
+| `registerReferrer` | L1 | `{"type":"registerReferrer","code":"…"}` (1 to 20 characters) | [TS] |
+
+In Shadowbook, `agentSetAbstraction` and `agentSendAsset` act for the signing agent's master, as
+`userSetAbstraction` and `sendAsset` act for their signer ("p" is refused, as portfolio margin is
+for `userSetAbstraction`). `setDisplayName` and `registerReferrer` are accepted, and nothing on
+paper shows them. Mainnet action types that Shadowbook does not model answer
+`{"status":"err","response":"<what> is not supported by Shadowbook yet."}`, so a bot can log what
+is missing; a type mainnet does not know stays a 422. They are:
+- staking: `tokenDelegate`, `cDeposit`, `cWithdraw`, `linkStakingUser`, `stakingLinkDisableTradingUser`;
+- `borrowLend` and `userPortfolioMargin`;
+- dex abstraction: `userDexAbstraction`, `agentEnableDexAbstraction`;
+- deployer and validator actions: `perpDeploy`, `spotDeploy`, `activateOutcomeDeployer`,
+  `finalizeEvmContract`, `sendToEvmWithData`, `cSignerAction`, `cValidatorAction`,
+  `validatorL1Stream`, `gossipPriorityBid`, `hip3LiquidatorTransfer`, `authorizeAqav2Role`.
 
 **Multi-sig in Shadowbook** (`crates/sb-server/src/exchange/multisig.rs`):
 - `convertToMultiSigUser` sets up to 10 authorized users, each an existing account, and a

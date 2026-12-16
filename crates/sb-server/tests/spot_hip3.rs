@@ -540,3 +540,84 @@ async fn unified_account_reports_perp_margin_as_spot_hold() {
     let r = t.exchange(&user_signed(&w, action)).await;
     assert_eq!(r["status"], "err", "{r}");
 }
+
+/// The agent-signed forms of `userSetAbstraction` and `sendAsset` (TypeScript SDK
+/// `agentSetAbstraction`, `agentSendAsset`) act for the master; actions Shadowbook does not
+/// model say so instead of answering 422.
+#[tokio::test]
+async fn agents_set_abstraction_and_send_assets_for_their_master() {
+    let t = start_on(
+        repo().join("fixtures/ws/xyz_XYZ100.all.jsonl"),
+        "xyz:XYZ100",
+    )
+    .await;
+    let master = Wallet::new(90, Source::Testnet);
+    let agent = Wallet::new(91, Source::Testnet);
+    let approve =
+        json!({"type": "approveAgent", "agentAddress": agent.address, "agentName": "bot"});
+    assert_eq!(
+        t.exchange(&user_signed(&master, approve)).await,
+        json!({"status": "ok", "response": {"type": "default"}})
+    );
+    let ok = json!({"status": "ok", "response": {"type": "default"}});
+
+    let r = t
+        .exchange(&agent.l1(json!({"type": "agentSetAbstraction", "abstraction": "u"})))
+        .await;
+    assert_eq!(r, ok);
+    let mode = t
+        .info(json!({"type": "userAbstraction", "user": master.address}))
+        .await;
+    assert_eq!(mode, "unifiedAccount");
+    let r = t
+        .exchange(&agent.l1(json!({"type": "agentSetAbstraction", "abstraction": "i"})))
+        .await;
+    assert_eq!(r, ok);
+    let mode = t
+        .info(json!({"type": "userAbstraction", "user": master.address}))
+        .await;
+    assert_eq!(mode, "disabled");
+    let r = t
+        .exchange(&agent.l1(json!({"type": "agentSetAbstraction", "abstraction": "p"})))
+        .await;
+    assert_eq!(r["status"], "err", "{r}");
+
+    let n = nonce();
+    let send = json!({"type": "agentSendAsset", "destination": master.address, "sourceDex": "",
+        "destinationDex": "xyz", "token": "USDC:0x6d1e7cde53ba9467b783cb7c530ce054",
+        "amount": "250", "nonce": n});
+    let r = t.exchange(&agent.l1_with(send, n, None)).await;
+    assert_eq!(r, ok);
+    let xyz = t
+        .info(json!({"type": "clearinghouseState", "user": master.address, "dex": "xyz"}))
+        .await;
+    assert_eq!(xyz["marginSummary"]["accountValue"], "250.0", "{xyz}");
+
+    for action in [
+        json!({"type": "setDisplayName", "displayName": "paper bot"}),
+        json!({"type": "registerReferrer", "code": "PAPER"}),
+    ] {
+        assert_eq!(t.exchange(&master.l1(action)).await, ok);
+    }
+    for (ty, what) in [
+        ("tokenDelegate", "Staking (tokenDelegate)"),
+        ("borrowLend", "Borrow and lend (borrowLend)"),
+        ("userPortfolioMargin", "Portfolio margin"),
+        (
+            "agentEnableDexAbstraction",
+            "Dex abstraction (agentEnableDexAbstraction)",
+        ),
+        ("perpDeploy", "perpDeploy"),
+    ] {
+        let r = t.exchange(&master.l1(json!({"type": ty}))).await;
+        assert_eq!(
+            r,
+            json!({"status": "err", "response": format!("{what} is not supported by Shadowbook yet.")})
+        );
+    }
+    // A type mainnet does not know is still the 422 class.
+    let (s, _) = t
+        .post("/exchange", &master.l1(json!({"type": "notAnAction"})))
+        .await;
+    assert_eq!(s, 422);
+}
