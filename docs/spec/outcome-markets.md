@@ -1,0 +1,92 @@
+# HIP-4 outcome markets: research notes (2026-12-16)
+
+Planning notes for paper trading Hyperliquid's prediction markets. Nothing here is built yet.
+Tags: **[LIVE]** means an unauthenticated call to `api.hyperliquid.xyz` on 2026-12-16. **[DOCS]**
+means the official gitbook. **[2ND]** means a secondary source that the official docs don't
+confirm.
+
+## Status
+
+- **Live on mainnet [LIVE].** `{"type":"outcomeMeta"}` listed 321 outcomes in 25 questions.
+- **Market mix [LIVE]:**
+  - Templated price binaries (`template:binaryPrice`, `priceTouch`, `scalarPrice`)
+  - NBA and NFL winners
+  - FOMC rate decisions
+  - Recurring daily BTC/ETH/HYPE binaries
+- **Underlyings** include HIP-3 perps such as `xyz:SP500` and `xyz:CL` [LIVE].
+- **Third-party venues:** `out`, `skew`, `fox`, `port`, `txyz` [LIVE].
+- **Launch:** the first market was a recurring BTC binary that settles daily at 06:00 UTC to the BTC
+  mark [DOCS]. Chainstack gives the launch date as 2026-05-02 [2ND].
+
+## Mechanics [DOCS]
+
+- **Collateral:** fully collateralized in USDC. No leverage, no liquidation.
+- **Tokens:** each outcome has a Yes and a No token. At settlement Yes pays `settleFraction` and No
+  pays `1 - settleFraction`.
+- **One book:** Yes and No share a merged book, so buying Yes at p is selling No at 1-p.
+  Priority is price, then side, then time.
+- **Questions:** a question groups outcomes where exactly one settles Yes. You can split, merge and
+  negate between them, and No holders can redeem early.
+
+## API surface
+
+- **Encoding:** `enc = 10*outcome + side` [DOCS, asset-ids].
+  - Coin name: `#<enc>` in `l2Book`, orders and websocket.
+  - Balance token: `+<enc>`.
+  - Order asset id: `100_000_000 + enc`.
+- **Info requests [LIVE]:**
+  - `outcomeMeta` returns `{outcomes, questions, deployers, feeScale}`. Third-party outcomes also
+    carry `venue` and `deployerFeeScale`.
+  - `{"type":"settledOutcome","outcome":N}` returns `{spec, settleFraction, details}`.
+  - `l2Book`, `recentTrades` and `candleSnapshot` accept `#` coins. `allMids` has the `#` keys.
+- **Books [LIVE]:** the No book is the exact mirror of the Yes book. With Yes at bid 0.43289 /
+  ask 0.4612, No was at bid 0.5388 / ask 0.56711. Prices go to 5 decimals; sizes are whole shares.
+- **Websocket [LIVE]:**
+  - `l2Book`, `trades` and `bbo` work with `#` coins.
+  - Subscribing to `activeAssetCtx` for a `#` coin answers on `activeSpotAssetCtx`.
+  - There is an `outcomeMetaUpdates` channel, which Shadowbook refuses today
+    (`crates/sb-server/tests/channels.rs`).
+- **Fees [2ND]:** charged only on closing, burning or settling. The spot tier applies, with no
+  maker rebates. `deployerFeeScale` 1.0 doubles the fee.
+- **Settlement [2ND]:** linear interpolation of the mark around expiry. Settled outcomes leave
+  `outcomeMeta`.
+- **Client support:** ccxt has a prediction API for Hyperliquid (`BTC_ABOVE_78213_20260503:YES`,
+  `fetchEvents`), which makes it a ready-made client to test against.
+
+## Plan (ranked)
+
+1. **Binary outcomes (L).**
+   - Mirror live: `outcomeMeta`, `#` books, trades, candles, `allMids`. Poll `settledOutcome` for
+     settlement rather than modelling the interpolation.
+   - Model locally:
+     - Merged Yes/No matching against the mirrored book.
+     - Full-collateral USDC locks.
+     - The fee-on-close rule.
+     - `+enc` balances in `spotClearinghouseState`.
+     - The `100_000_000 + enc` asset id.
+     - Payout at settlement.
+   - Validate with the Python SDK and ccxt.
+2. **Questions (M).**
+   - Split, merge, negate and early No redemption.
+   - The `outcomeMetaUpdates` channel.
+   - New-outcome and settled-outcome events in the recorder.
+3. **MCP outcome tools (S).** Turn the `description` templates
+   (`class:priceBinary|underlying:BTC|targetPrice…`) into plain questions with implied
+   probabilities, so agents can trade events.
+4. **HIP-3 fidelity (S–M).** Mirror halts and delistings (settle at mark), and the trade.xyz
+   off-hours discovery bounds.
+
+Polymarket and Kalshi shims are low priority. Their wire formats are unrelated, Kalshi runs an
+official demo, and several paper tools exist for both. My searches found no paper venue that speaks
+HIP-4's wire protocol.
+
+**To confirm before building:**
+- The fee table and the exact settlement formula (only [2ND] so far).
+- Whether ccxt's prediction calls go through `/info` types other than the ones above.
+
+## Sources
+
+- https://hyperliquid.gitbook.io/hyperliquid-docs/hyperliquid-improvement-proposals-hips/hip-4-outcome-markets
+- https://hyperliquid.gitbook.io/hyperliquid-docs/for-developers/api/asset-ids
+- https://docs.chainstack.com/docs/hyperliquid-hip4-outcome-markets-trading
+- https://docs.ccxt.com/docs/prediction/hyperliquid

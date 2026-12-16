@@ -99,6 +99,8 @@ start: 400 "failed to create trader: initial balance must be greater than 0 ..."
 
 A follow-up `PUT /api/exchanges` with `hyperliquid_unified_account: false` fixes it. `setup_nofx.py` now sends that PUT whenever either flag is wrong. The first run only worked because its builder-flag PUT happened to set this too. This is nofx-side. Since 2026-12-16 Shadowbook has a unified-account mode: start it with `--unified-accounts` and nofx's default (`hyperliquid_unified_account: true`) reads its equity from `spotClearinghouseState` as it would on mainnet, so this step is no longer needed.
 
+Re-run on 2026-12-16 with `shadowbook serve --unified-accounts` and `NOFX_UNIFIED=1 tools/compat/nofx/run.sh setup` (same nofx commit). Preflight passed with `exchange_funds` at 10000 USDC, and nofx logged `Unified Account mode enabled`. It opened a 0.0023 BTC long with a stop-loss and a take-profit. Its next balance read was `Found Spot balance: 10000.12 USDC (hold 50.22)` and `Total equity: 10000.12 | Available: 9949.90`: the hold is the position's margin and the total moves with unrealized PnL, as nofx's client expects. One read before the unified flag was set logged `Total equity: 20000.00`: a client in standard mode adds spot to perps, and an account that is really unified then counts its USDC twice. Mainnet would show the same, so keep nofx's flag and the account's mode in step.
+
 ## What nofx sent and how Shadowbook answered
 
 Three traders over about two hours, 1275 HTTP requests to Shadowbook through the proxy, all HTTP 200, `application/json`:
