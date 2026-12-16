@@ -650,11 +650,17 @@ impl Conn {
                 };
                 Kind::Relay { seq }
             }
-            // Not served: outcome markets are not modelled.
+            // Live: acknowledged and quiet. Mainnet acknowledged it and sent nothing for 90 s
+            // (2026-12-16), so its update frames have not been seen to mirror. New and settled
+            // outcomes reach the engine through `outcomeMeta` polling instead. A replay has no
+            // upstream and refuses it, as for the relayed channels.
             Subscription::OutcomeMetaUpdates => {
-                self.out
-                    .push(frame(&ServerMessage::invalid_subscription(&sub)));
-                return Flow::Continue;
+                if !self.state.market.fast_asset_ctxs().can_connect() {
+                    self.out
+                        .push(frame(&ServerMessage::invalid_subscription(&sub)));
+                    return Flow::Continue;
+                }
+                Kind::Plain
             }
         };
         self.out.push(frame(&ServerMessage::SubscriptionResponse(

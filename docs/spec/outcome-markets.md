@@ -40,7 +40,6 @@ confirm.
   (`crates/sb-recorder/tests/session.rs`).
 - **Not built.**
   - Question actions: split, merge, negate and early No redemption.
-  - The `outcomeMetaUpdates` channel.
   - A settlement fee.
   - The merged Yes/No book: each side matches against its own mirrored book.
   `outcomeMeta` itself (questions included) is answered from mainnet.
@@ -71,8 +70,9 @@ confirm.
 - **Websocket [LIVE]:**
   - `l2Book`, `trades` and `bbo` work with `#` coins.
   - Subscribing to `activeAssetCtx` for a `#` coin answers on `activeSpotAssetCtx`.
-  - There is an `outcomeMetaUpdates` channel, which Shadowbook refuses today
-    (`crates/sb-server/tests/channels.rs`).
+  - There is an `outcomeMetaUpdates` channel. On 2026-12-16 mainnet acknowledged a subscription
+    and sent nothing for 90 s. Shadowbook acknowledges it live and stays quiet; a replay refuses
+    it (`crates/sb-server/tests/channels.rs`).
 - **Fees [2ND]:** charged only on closing, burning or settling. The spot tier applies, with no
   maker rebates. `deployerFeeScale` 1.0 doubles the fee.
 - **Settlement [2ND]:** linear interpolation of the mark around expiry. Settled outcomes leave
