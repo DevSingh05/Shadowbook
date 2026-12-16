@@ -249,6 +249,24 @@ nofx logged `Long position closed successfully` and `Cancelled all pending order
 - `avgPx` for a multi-level fill is unrounded (`"57800.10404624"`). go-hyperliquid parses it. Mainnet's formatting for this case was not checked.
 - The agent-wallet path (`POST /shadowbook/agents`, `info extraAgents`) was checked directly in the first run but not exercised by nofx. A registered agent is not funded on read.
 
+## Builder dexes beyond `xyz` (nofx issue 1554)
+
+nofx's Frontier executes on the first dex and `xyz` only, and marks `para`, `io` and `mkts`
+markets "Chart only". Shadowbook executes on every builder dex. `crates/sb-server/tests/hip3_dexes_live.rs`
+(opt-in, live mainnet data) funds each dex in its own collateral token and trades its most active
+market. Results on 2026-12-16:
+
+| Dex | Collateral | Result |
+|---|---|---|
+| `xyz`, `para`, `mkts`, `io` | USDC (token 0) | Position opened by asset id `100000 + 10000 × dex + index`, held on that dex only, closed |
+| `flx`, `vntl`, `km` | token 360, bought on its spot pair | Funded; every market delisted on mainnet that day |
+| `hyna` | token 235, bought on spot | Funded; every market delisted |
+| `cash` | token 268, bought on spot | Funded; every market delisted |
+| `abcd` | USDC | Funded; its one market delisted |
+
+The issue also found `FormatCoinForAPI("para:AVGO")` returning `PARA:AVGO`. Mainnet answers
+`l2Book` for `PARA:UNITREE` with `null` and 500; Shadowbook does the same.
+
 ## First run (Shadowbook `7affdf9`)
 
 Before trigger orders, Shadowbook answered nofx's mandatory stop-loss with a per-order `{"error":"Trigger orders are not supported by Shadowbook yet."}`. nofx then emergency-closed every position straight away. nofx also would not start on a fresh address until the account was created with `POST /shadowbook/accounts`, because it reads its balance before it signs anything. Trigger orders and `fund_on_read` fixed both. That run's captures are in `.research/nofx/run1-2026-11-21/`.
