@@ -8,7 +8,8 @@ userFills and orderUpdates over the SDK's websocket manager, places a stop loss 
 profit on the open position and a normalTpsl bracket, reads them back with frontend_open_orders,
 cancels them, market-closes, then opens and closes a small isolated-margin position.
 
-It then converts a fresh account into a 2-of-2 multi-sig user, trades for it through multiSig
+It then creates a sub-account, funds it, trades for it through vaultAddress, converts a fresh
+account into a 2-of-2 multi-sig user, trades for it through multiSig
 with the SDK's own signing helpers and converts it back.
 
 With --hip3-coin it also sends USDC to that builder dex, market-opens and closes there and checks
@@ -446,9 +447,42 @@ def main():
 
     if not args.skip_main:
         multi_sig_steps(run, info, base_url, coin, args.size, perp_dexs)
+        sub_account_steps(run, info, exchange, wallet, base_url, address, coin, args.size, perp_dexs)
 
     run.step("disconnect websocket", info.disconnect_websocket)
     return finish(run, ws_messages)
+
+
+def sub_account_steps(run, info, exchange, wallet, base_url, address, coin, size, perp_dexs):
+    """A sub-account: created, funded in micro-USD, listed, traded through vaultAddress, refunded."""
+    created = run.step("exchange.create_sub_account", lambda: exchange.create_sub_account("sb-e2e"), expect_ok)
+    sub = (created or {}).get("response", {}).get("data")
+    if not isinstance(sub, str):
+        run.step("sub-account address in the answer", lambda: created, lambda r: f"no address in {r!r}")
+        return
+    run.step("exchange.sub_account_transfer 100 USD in", lambda: exchange.sub_account_transfer(sub, True, 100_000_000),
+             expect_ok)
+
+    def listed(r):
+        rows = [x for x in r or [] if x.get("subAccountUser", "").lower() == sub.lower()]
+        if not rows:
+            return f"{sub} not listed: {r!r}"
+        value = float(rows[0]["clearinghouseState"]["marginSummary"]["accountValue"])
+        return None if abs(value - 100) < 1e-6 else f"expected accountValue 100, got {value}"
+
+    run.step("info.query_sub_accounts", lambda: info.query_sub_accounts(address), listed)
+    for_sub = Exchange(wallet, base_url, vault_address=sub, perp_dexs=perp_dexs)
+    px = float(f"{float(info.all_mids()[coin]) * 0.9:.5g}")
+    rested = run.step("exchange.order for the sub-account (vaultAddress)",
+                      lambda: for_sub.order(coin, True, size, px, {"limit": {"tif": "Gtc"}}), expect_status("resting"))
+    run.step("info.open_orders of the sub-account",
+             lambda: info.open_orders(sub),
+             lambda r: None if isinstance(r, list) and len(r) == 1 else f"expected 1 order, got {r!r}")
+    oid = (statuses(rested) or [{}])[0].get("resting", {}).get("oid")
+    run.step("exchange.cancel for the sub-account", lambda: for_sub.cancel(coin, oid),
+             lambda r: expect_ok(r) or (None if statuses(r) == ["success"] else f"statuses {statuses(r)!r}"))
+    run.step("exchange.sub_account_transfer 50 USD out",
+             lambda: exchange.sub_account_transfer(sub, False, 50_000_000), expect_ok)
 
 
 def multi_sig_steps(run, info, base_url, coin, size, perp_dexs):
