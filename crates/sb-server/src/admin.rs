@@ -7,6 +7,7 @@
 //! | `GET /shadowbook/health` | Liveness, feed status, engine time |
 //! | `GET /shadowbook/config` | The configuration in effect |
 //! | `GET /shadowbook/accounts` | Every paper account with its value and counts |
+//! | `GET /shadowbook/leaderboard?window=&sort=` | Accounts ranked by window PnL, ROI, volume or value, in mainnet's leaderboard shape |
 //! | `POST /shadowbook/accounts` `{address, balance?}` | Create an account |
 //! | `POST /shadowbook/accounts/{address}/fund` `{amount}` | Add USDC |
 //! | `POST /shadowbook/accounts/{address}/reset` `{balance?}` | Back to a fresh account |
@@ -48,6 +49,7 @@ pub fn router(state: Shared) -> Router<Shared> {
         .route("/clock/advance", post(advance))
         .route("/config", get(config))
         .route("/accounts", get(accounts).post(create_account))
+        .route("/leaderboard", get(leaderboard))
         .route("/accounts/{address}/queue", get(queue))
         .route("/accounts/{address}/fund", post(fund))
         .route("/accounts/{address}/fees", post(fee_discounts))
@@ -258,6 +260,105 @@ async fn accounts(State(state): State<Shared>) -> Response {
         }
     }
     Json(rows).into_response()
+}
+
+/// Query of `GET /shadowbook/leaderboard`.
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct LeaderboardQuery {
+    window: Option<String>,
+    sort: Option<String>,
+}
+
+/// `GET /shadowbook/leaderboard?window=day|week|month|allTime&sort=pnl|roi|vlm|accountValue`:
+/// every paper account in the row shape of mainnet's leaderboard
+/// (`stats-data.hyperliquid.xyz/Mainnet/leaderboard`, 2026-12-16): `ethAddress`,
+/// `accountValue`, `windowPerformances` with `pnl`, `roi` and `vlm` per window, `prize` 0 and the
+/// `setDisplayName` name. Mainnet's file is unordered; this one is ranked, highest first, by
+/// `sort` (default `pnl`) in `window` (default `allTime`). PnL and ROI come from the `portfolio`
+/// history (deposits are not profit).
+async fn leaderboard(
+    State(state): State<Shared>,
+    axum::extract::Query(q): axum::extract::Query<LeaderboardQuery>,
+) -> Response {
+    let window = q.window.unwrap_or_else(|| "allTime".into());
+    let Some(slot) = ["day", "week", "month", "allTime"]
+        .iter()
+        .position(|w| *w == window)
+    else {
+        return bad("window must be day, week, month or allTime");
+    };
+    let sort = q.sort.unwrap_or_else(|| "pnl".into());
+    if !["pnl", "roi", "vlm", "accountValue"].contains(&sort.as_str()) {
+        return bad("sort must be pnl, roi, vlm or accountValue");
+    }
+    let names = state.registry().display_names.clone();
+    let rows = state
+        .rt
+        .view_capital_portfolio(move |e, capital, history| {
+            e.account_addresses()
+                .into_iter()
+                .filter_map(|a| {
+                    let acct = e.account(a)?;
+                    let value = e.clearinghouse_state(a).margin_summary.account_value;
+                    let now = crate::portfolio::Sample {
+                        t: e.now().max(1),
+                        value,
+                        pnl: capital.get(a).pnl(value),
+                    };
+                    let day_vlm = acct
+                        .daily_vlm
+                        .iter()
+                        .map(|(d, (t, m))| (*d, *t + *m))
+                        .collect();
+                    let perf = crate::portfolio::performances(
+                        history.samples(a),
+                        now,
+                        &day_vlm,
+                        acct.cum_vlm,
+                    );
+                    Some((a.to_string(), value, perf))
+                })
+                .collect::<Vec<_>>()
+        })
+        .await;
+    let mut rows = match rows {
+        Ok(r) => r,
+        Err(e) => return unavailable(e),
+    };
+    let key = |(_, value, perf): &(String, Decimal, Vec<crate::portfolio::Performance>)| {
+        let (_, pnl, roi, vlm) = perf[slot];
+        match sort.as_str() {
+            "roi" => roi,
+            "vlm" => vlm,
+            "accountValue" => *value,
+            _ => pnl,
+        }
+    };
+    rows.sort_by(|a, b| key(b).cmp(&key(a)).then_with(|| a.0.cmp(&b.0)));
+    let rows: Vec<Value> = rows
+        .into_iter()
+        .map(|(address, value, perf)| {
+            let windows: Vec<Value> = perf
+                .into_iter()
+                .map(|(w, pnl, roi, vlm)| {
+                    json!([w, {
+                        "pnl": format::usd(pnl).to_string(),
+                        "roi": sb_types::Num(roi.round_dp(10)).to_string(),
+                        "vlm": format::usd(vlm).to_string(),
+                    }])
+                })
+                .collect();
+            json!({
+                "ethAddress": address,
+                "accountValue": format::usd(value).to_string(),
+                "windowPerformances": windows,
+                "prize": 0,
+                "displayName": names.get(&address),
+            })
+        })
+        .collect();
+    Json(json!({"leaderboardRows": rows})).into_response()
 }
 
 /// `GET /shadowbook/accounts/<addr>/queue`: the account's open orders, each with the engine's

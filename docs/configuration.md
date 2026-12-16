@@ -259,6 +259,7 @@ Served under `/shadowbook/` on the same listener. Loopback callers only, unless 
 | `GET /shadowbook/recordings` | |
 | `POST /shadowbook/annotate` | `{user, kind, text, ...}`; `oid` links to an order already placed, `link: false` to none (see ARCHITECTURE, Annotations) |
 | `GET /shadowbook/chaos` | Fault injection settings and counts of what was injected |
+| `GET /shadowbook/leaderboard` | `?window=day\|week\|month\|allTime` (default `allTime`), `?sort=pnl\|roi\|vlm\|accountValue` (default `pnl`). `{"leaderboardRows":[{ethAddress, accountValue, windowPerformances, prize, displayName}]}` as on `stats-data.hyperliquid.xyz/Mainnet/leaderboard`, ranked highest first. ROI is PnL over the value now less that PnL |
 | `POST /shadowbook/chaos` | `{httpErrorRate?, lostReplyRate?, wsDropSecs?, wsErrorFrameRate?}`; omitted keys are off, `{}` turns it all off |
 | `POST /shadowbook/chaos/drop-websockets` | Drops every open websocket now; answers `{dropped}` |
 

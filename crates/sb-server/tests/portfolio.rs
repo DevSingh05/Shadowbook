@@ -57,8 +57,13 @@ async fn advance(t: &TestServer, ms: u64) {
     assert_eq!(code, 200, "{reply}");
 }
 
+static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Signs on the replay clock, a distinct nonce each time (exchange time may not move).
 async fn send(t: &TestServer, w: &Wallet, action: Value) -> Value {
-    t.exchange(&w.l1_with(action, now(t).await, None)).await
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    t.exchange(&w.l1_with(action, now(t).await + seq, None))
+        .await
 }
 
 fn dec(v: &Value) -> Decimal {
@@ -107,7 +112,8 @@ async fn history_is_sampled_and_a_deposit_is_not_profit() {
     let pnls = all["pnlHistory"].as_array().unwrap();
     assert!(values.len() >= 5, "{all}");
     assert_eq!(values.len(), pnls.len());
-    assert_eq!(pnls[0][1], "0.0", "{all}");
+    // The first sample is taken after the opening buy, so it already carries its fee.
+    assert!(dec(&pnls[0][1]) <= Decimal::ZERO, "{all}");
     assert!(
         values
             .windows(2)
@@ -125,10 +131,101 @@ async fn history_is_sampled_and_a_deposit_is_not_profit() {
         pnls.iter().all(|p| dec(&p[1]).abs() < Decimal::from(50)),
         "{all}"
     );
-    assert_eq!(last - first - pnl, Decimal::from(500), "{all}");
+    assert_eq!(
+        last - first - (pnl - dec(&pnls[0][1])),
+        Decimal::from(500),
+        "{all}"
+    );
     // The day window covers the same few hours; its traded volume counts the buy.
     let day = window(&p, "day");
     assert_eq!(day["pnlHistory"], all["pnlHistory"]);
     assert!(dec(&day["vlm"]) > Decimal::ZERO, "{day}");
     assert_eq!(window(&p, "perpAllTime"), all);
+}
+
+/// `GET /shadowbook/leaderboard`: mainnet's row shape, ranked; a deposit does not rank anyone up,
+/// and `setDisplayName` shows.
+#[tokio::test]
+async fn leaderboard_ranks_by_window_pnl_and_shows_display_names() {
+    let t = stepped().await;
+    let trader = Wallet::new(171, Source::Testnet);
+    let funded = Wallet::new(172, Source::Testnet);
+    // The trader crosses the spread both ways (a loss of spread plus fees); the other only opens
+    // an account and gets a deposit.
+    let r = send(
+        &t,
+        &trader,
+        order_action(vec![limit(0, true, "60100", "0.1", "Ioc")]),
+    )
+    .await;
+    assert!(statuses(&r)[0]["filled"].is_object(), "{r}");
+    let r = send(
+        &t,
+        &trader,
+        order_action(vec![limit(0, false, "59900", "0.1", "Ioc")]),
+    )
+    .await;
+    assert!(statuses(&r)[0]["filled"].is_object(), "{r}");
+    let r = send(
+        &t,
+        &funded,
+        json!({"type": "setDisplayName", "displayName": "saver"}),
+    )
+    .await;
+    assert_eq!(r["status"], "ok", "{r}");
+    advance(&t, HOUR).await;
+    let (s, _) = t
+        .post(
+            &format!("/shadowbook/accounts/{}/fund", funded.address),
+            &json!({"amount": "5000"}),
+        )
+        .await;
+    assert_eq!(s, 200);
+    advance(&t, HOUR).await;
+
+    let board = t.get("/shadowbook/leaderboard").await;
+    let rows = board["leaderboardRows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{board}");
+    assert_eq!(rows[0]["ethAddress"], json!(funded.address), "{board}");
+    assert_eq!(rows[0]["displayName"], "saver");
+    assert_eq!(rows[0]["accountValue"], "15000.0");
+    assert_eq!(rows[1]["displayName"], json!(null));
+    assert_eq!(rows[0]["prize"], 0);
+    let windows: Vec<&Value> = rows[0]["windowPerformances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| &w[0])
+        .collect();
+    assert_eq!(
+        windows,
+        [
+            &json!("day"),
+            &json!("week"),
+            &json!("month"),
+            &json!("allTime")
+        ]
+    );
+    let perf = &rows[0]["windowPerformances"][3][1];
+    assert_eq!(perf["pnl"], "0.0", "{perf}");
+    assert_eq!(perf["roi"], "0.0", "{perf}");
+    let loss = &rows[1]["windowPerformances"][3][1];
+    assert!(dec(&loss["pnl"]) < Decimal::ZERO, "{loss}");
+    assert!(dec(&loss["roi"]) < Decimal::ZERO, "{loss}");
+    assert!(dec(&loss["vlm"]) > Decimal::from(11_000), "{loss}");
+
+    // Ranked by volume instead, the trader comes first.
+    let board = t.get("/shadowbook/leaderboard?window=day&sort=vlm").await;
+    assert_eq!(
+        board["leaderboardRows"][0]["ethAddress"],
+        json!(trader.address)
+    );
+    let s = t
+        .http
+        .get(format!("{}/shadowbook/leaderboard?window=year", t.base))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(s.as_u16(), 400);
 }

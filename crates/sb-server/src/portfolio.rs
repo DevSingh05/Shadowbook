@@ -100,22 +100,27 @@ const WINDOWS: [(&str, Option<u64>); 4] = [
 ];
 
 /// One window of `all` (samples then `now`, oldest first): from the last sample at or before
-/// the window's start, with the volume traded since that UTC day (`cum_vlm` for all time).
+/// the window's start, with the volume traded since that UTC day (`cum_vlm` for all time), and
+/// the PnL the window is measured from. That is the PnL of the sample it starts at, or 0 when
+/// the account's history begins inside the window (or for all time): the session ledger counts
+/// PnL from the account's start, so trades made before the first sample still count.
 fn window<'a>(
     all: &'a [Sample],
     span: Option<u64>,
     day_vlm: &BTreeMap<u64, Decimal>,
     cum_vlm: Decimal,
-) -> (&'a [Sample], Decimal) {
+) -> (&'a [Sample], Decimal, Decimal) {
     let now = all.last().map_or(0, |s| s.t);
     match span {
         Some(span) => {
             let start = now.saturating_sub(span);
-            let first = all.iter().rposition(|s| s.t <= start).unwrap_or(0);
             let vlm = day_vlm.range(start / DAY..).map(|(_, v)| *v).sum();
-            (&all[first..], vlm)
+            match all.iter().rposition(|s| s.t <= start) {
+                Some(first) => (&all[first..], vlm, all[first].pnl),
+                None => (all, vlm, Decimal::ZERO),
+            }
         }
-        None => (all, cum_vlm),
+        None => (all, cum_vlm, Decimal::ZERO),
     }
 }
 
@@ -125,6 +130,9 @@ fn with_now(samples: &[Sample], now: Sample) -> Vec<Sample> {
     all
 }
 
+/// Window name, PnL, ROI and volume.
+pub type Performance = (&'static str, Decimal, Decimal, Decimal);
+
 /// A leaderboard row's `windowPerformances`: per window, the PnL, the ROI (PnL over the capital
 /// that earned it: value at the window's start plus deposits since, that is the value now less
 /// the PnL) and the volume.
@@ -133,13 +141,13 @@ pub fn performances(
     now: Sample,
     day_vlm: &BTreeMap<u64, Decimal>,
     cum_vlm: Decimal,
-) -> Vec<(&'static str, Decimal, Decimal, Decimal)> {
+) -> Vec<Performance> {
     let all = with_now(samples, now);
     WINDOWS
         .iter()
         .map(|(name, span)| {
-            let (series, vlm) = window(&all, *span, day_vlm, cum_vlm);
-            let pnl = now.pnl - series[0].pnl;
+            let (_, vlm, base) = window(&all, *span, day_vlm, cum_vlm);
+            let pnl = now.pnl - base;
             let capital = now.value - pnl;
             let roi = if capital > Decimal::ZERO {
                 (pnl / capital).round_dp(10)
@@ -173,8 +181,7 @@ pub fn windows(
                     .iter()
                     .find(|(w, _)| w.to_ascii_lowercase() == name)
                     .and_then(|(_, s)| *s);
-                let (series, vlm) = window(&all, span, day_vlm, cum_vlm);
-                let base = series[0].pnl;
+                let (series, vlm, base) = window(&all, span, day_vlm, cum_vlm);
                 let values: Vec<Value> = series
                     .iter()
                     .map(|s| json!([s.t, format::usd(s.value).to_string()]))
