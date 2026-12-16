@@ -726,7 +726,7 @@ Everything not listed in a per-type table follows 1.4 mechanically. Confirmed li
 | `userFunding` | b | Stored rows; the rate applied when the row is created comes from upstream funding. |
 | `userFees` | c | `dailyUserVlm[].exchange` and `feeSchedule` from upstream; user volumes and rates from paper state. |
 | `userRateLimit` | b | `10000 + floor(paper cumVlm)`. |
-| `portfolio` | b | Paper equity history (sampled values depend on upstream marks at sample time). |
+| `portfolio` | b | First perp dex value and session PnL (value less start less net deposits), sampled every 15 min of exchange time, thinned to 2 h after a day, 12 h after a week, daily after a month, plus the current point. Each window starts at its last sample at or before the window start, PnL from there. `perp*` windows repeat the same series. History restarts with the session. |
 | `extraAgents` | b | Paper agent registry (`approveAgent`). |
 | `userRole` | b | `missing` / `user` / `agent` / `subAccount` / `vault` from paper registry. |
 | `maxBuilderFee` | b | Paper approvals (`approveBuilderFee`); `0` by default. |

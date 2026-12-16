@@ -1536,10 +1536,17 @@ async fn l1_action(
             };
             send_asset(state, account, &a).await
         }
-        // Accepted; nothing on paper shows a display name or a registered code.
+        // Shown on `GET /shadowbook/leaderboard`; an empty name clears it.
         L1Action::SetDisplayName { display_name } if display_name.chars().count() <= 20 => {
+            let mut reg = state.registry();
+            if display_name.is_empty() {
+                reg.display_names.remove(account);
+            } else {
+                reg.display_names.insert(account.to_string(), display_name);
+            }
             Reply::json(&ExchangeResponse::default_ok())
         }
+        // Accepted; nothing on paper shows a registered code.
         L1Action::RegisterReferrer { code } if (1..=20).contains(&code.chars().count()) => {
             Reply::json(&ExchangeResponse::default_ok())
         }

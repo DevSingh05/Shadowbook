@@ -1,0 +1,253 @@
+//! `portfolio` history: each paper account's value and trading PnL, sampled on exchange time.
+//!
+//! Mainnet answers every window with a value series and a PnL series that starts at `"0.0"`, and
+//! has 38 to 82 irregular points per window (an active address, 2026-12-16). Shadowbook samples
+//! every account every [`STEP_MS`] of exchange time, keeps older samples thinner
+//! ([`thin`]), and appends the current value when it answers. The value is the first perp dex's
+//! account value; the PnL is the session capital ledger's (`value - start - net deposits`), so
+//! deposits, transfers and vault or sub-account moves are not profit. History is kept for the
+//! session: after a restart it starts again from the restored accounts.
+
+use std::collections::BTreeMap;
+
+use rust_decimal::Decimal;
+use sb_engine::Engine;
+use sb_recorder::SessionCapital;
+use sb_types::info as winfo;
+use serde_json::{Value, json};
+
+use crate::format;
+
+const MINUTE: u64 = 60_000;
+const HOUR: u64 = 60 * MINUTE;
+const DAY: u64 = 24 * HOUR;
+
+/// Sampling interval in exchange time.
+pub const STEP_MS: u64 = 15 * MINUTE;
+
+/// One sample of one account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sample {
+    /// Exchange time, ms.
+    pub t: u64,
+    /// First perp dex account value.
+    pub value: Decimal,
+    /// Trading PnL since the session started.
+    pub pnl: Decimal,
+}
+
+/// Samples of every account.
+#[derive(Debug, Default)]
+pub struct PortfolioHistory {
+    next_at: u64,
+    accounts: BTreeMap<String, Vec<Sample>>,
+}
+
+impl PortfolioHistory {
+    /// Samples every account once exchange time reaches the next step.
+    pub fn observe(&mut self, engine: &Engine, capital: &SessionCapital) {
+        let now = engine.now();
+        if now < self.next_at {
+            return;
+        }
+        self.next_at = now - now % STEP_MS + STEP_MS;
+        for address in engine.account_addresses() {
+            let value = engine
+                .clearinghouse_state(address)
+                .margin_summary
+                .account_value;
+            let pnl = capital.get(address).pnl(value);
+            let samples = self.accounts.entry(address.to_string()).or_default();
+            samples.push(Sample { t: now, value, pnl });
+            thin(samples, now);
+        }
+    }
+
+    /// The samples of one account, oldest first.
+    pub fn samples(&self, address: &str) -> &[Sample] {
+        self.accounts.get(address).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// Keeps every sample of the last day, then one per 2 hours for the week, one per 12 hours for
+/// the month and one per day before that (the last sample of each bucket).
+fn thin(samples: &mut Vec<Sample>, now: u64) {
+    let key = |s: &Sample| {
+        let age = now.saturating_sub(s.t);
+        let width = match age {
+            a if a < DAY => return (0, s.t),
+            a if a < 7 * DAY => 2 * HOUR,
+            a if a < 30 * DAY => 12 * HOUR,
+            _ => DAY,
+        };
+        (width, s.t / width)
+    };
+    let keys: Vec<(u64, u64)> = samples.iter().map(key).collect();
+    let mut i = 0;
+    samples.retain(|_| {
+        let keep = i + 1 == keys.len() || keys[i] != keys[i + 1];
+        i += 1;
+        keep
+    });
+}
+
+/// The four windows: name and span (`None` for all time).
+const WINDOWS: [(&str, Option<u64>); 4] = [
+    ("day", Some(DAY)),
+    ("week", Some(7 * DAY)),
+    ("month", Some(30 * DAY)),
+    ("allTime", None),
+];
+
+/// One window of `all` (samples then `now`, oldest first): from the last sample at or before
+/// the window's start, with the volume traded since that UTC day (`cum_vlm` for all time).
+fn window<'a>(
+    all: &'a [Sample],
+    span: Option<u64>,
+    day_vlm: &BTreeMap<u64, Decimal>,
+    cum_vlm: Decimal,
+) -> (&'a [Sample], Decimal) {
+    let now = all.last().map_or(0, |s| s.t);
+    match span {
+        Some(span) => {
+            let start = now.saturating_sub(span);
+            let first = all.iter().rposition(|s| s.t <= start).unwrap_or(0);
+            let vlm = day_vlm.range(start / DAY..).map(|(_, v)| *v).sum();
+            (&all[first..], vlm)
+        }
+        None => (all, cum_vlm),
+    }
+}
+
+fn with_now(samples: &[Sample], now: Sample) -> Vec<Sample> {
+    let mut all: Vec<Sample> = samples.iter().copied().filter(|s| s.t < now.t).collect();
+    all.push(now);
+    all
+}
+
+/// A leaderboard row's `windowPerformances`: per window, the PnL, the ROI (PnL over the capital
+/// that earned it: value at the window's start plus deposits since, that is the value now less
+/// the PnL) and the volume.
+pub fn performances(
+    samples: &[Sample],
+    now: Sample,
+    day_vlm: &BTreeMap<u64, Decimal>,
+    cum_vlm: Decimal,
+) -> Vec<(&'static str, Decimal, Decimal, Decimal)> {
+    let all = with_now(samples, now);
+    WINDOWS
+        .iter()
+        .map(|(name, span)| {
+            let (series, vlm) = window(&all, *span, day_vlm, cum_vlm);
+            let pnl = now.pnl - series[0].pnl;
+            let capital = now.value - pnl;
+            let roi = if capital > Decimal::ZERO {
+                (pnl / capital).round_dp(10)
+            } else {
+                Decimal::ZERO
+            };
+            (*name, pnl, roi, vlm)
+        })
+        .collect()
+}
+
+/// The `portfolio` answer for an account: its samples and `now`, per window. A window starts at
+/// the last sample at or before its start (so it spans the whole window when history allows)
+/// and its PnL is measured from there. `day_vlm` gives the traded volume of each UTC day;
+/// `cum_vlm` is the all-time volume.
+pub fn windows(
+    samples: &[Sample],
+    now: Sample,
+    day_vlm: &BTreeMap<u64, Decimal>,
+    cum_vlm: Decimal,
+) -> Value {
+    let all = with_now(samples, now);
+    Value::Array(
+        winfo::PORTFOLIO_PERIODS
+            .iter()
+            .map(|period| {
+                // `perpDay` and the rest are the same series: the value sampled is the perp
+                // clearinghouse's.
+                let name = period.trim_start_matches("perp").to_ascii_lowercase();
+                let span = WINDOWS
+                    .iter()
+                    .find(|(w, _)| w.to_ascii_lowercase() == name)
+                    .and_then(|(_, s)| *s);
+                let (series, vlm) = window(&all, span, day_vlm, cum_vlm);
+                let base = series[0].pnl;
+                let values: Vec<Value> = series
+                    .iter()
+                    .map(|s| json!([s.t, format::usd(s.value).to_string()]))
+                    .collect();
+                let pnls: Vec<Value> = series
+                    .iter()
+                    .map(|s| json!([s.t, format::usd(s.pnl - base).to_string()]))
+                    .collect();
+                json!([period, {
+                    "accountValueHistory": values,
+                    "pnlHistory": pnls,
+                    "vlm": format::usd(vlm).to_string(),
+                }])
+            })
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(t: u64, value: i64, pnl: i64) -> Sample {
+        Sample {
+            t,
+            value: Decimal::from(value),
+            pnl: Decimal::from(pnl),
+        }
+    }
+
+    #[test]
+    fn thinning_keeps_the_last_day_whole_and_older_buckets_once() {
+        let now = 40 * DAY;
+        let mut v: Vec<Sample> = (0..=(now / STEP_MS))
+            .map(|i| s(i * STEP_MS, 0, 0))
+            .collect();
+        thin(&mut v, now);
+        let recent = v.iter().filter(|x| now - x.t < DAY).count();
+        assert_eq!(recent as u64, DAY / STEP_MS);
+        let week = v
+            .iter()
+            .filter(|x| (DAY..7 * DAY).contains(&(now - x.t)))
+            .count();
+        assert!((70..=74).contains(&week), "{week}");
+        assert!(v.len() < 260, "{}", v.len());
+        assert_eq!(v.last().unwrap().t, now);
+        assert!(v.windows(2).all(|w| w[0].t < w[1].t));
+    }
+
+    #[test]
+    fn a_window_starts_at_its_last_sample_before_the_start_and_measures_pnl_from_there() {
+        let now = 3 * DAY;
+        let samples = [
+            s(0, 1000, 0),
+            s(DAY + HOUR, 1100, 100),
+            s(2 * DAY + HOUR, 1050, 50),
+        ];
+        let v = windows(&samples, s(now, 1200, 200), &BTreeMap::new(), Decimal::ZERO);
+        let day = &v[0][1];
+        assert_eq!(v[0][0], "day");
+        assert_eq!(
+            day["pnlHistory"],
+            json!([
+                [DAY + HOUR, "0.0"],
+                [2 * DAY + HOUR, "-50.0"],
+                [now, "100.0"]
+            ])
+        );
+        let all = &v[3][1];
+        assert_eq!(v[3][0], "allTime");
+        assert_eq!(all["pnlHistory"][3], json!([now, "200.0"]));
+        assert_eq!(all["accountValueHistory"][0], json!([0, "1000.0"]));
+        assert_eq!(v[4][0], "perpDay");
+        assert_eq!(v[4][1], *day);
+    }
+}

@@ -26,6 +26,7 @@ pub mod format;
 pub mod http;
 pub mod info;
 pub mod market;
+pub mod portfolio;
 pub mod ratelimit;
 pub mod runtime;
 pub mod state;

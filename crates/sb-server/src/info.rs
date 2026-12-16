@@ -740,19 +740,32 @@ async fn account_request(state: &AppState, request: InfoRequest) -> Reply {
             view(state, move |e| format::rate_limit(&e.rate_limit(&user))).await
         }
         InfoRequest::Portfolio { .. } => {
-            let account = state
+            let answer = state
                 .rt
-                .view(move |e| {
-                    e.account(&user).map(|a| {
-                        (
-                            e.clearinghouse_state(&user).margin_summary.account_value,
-                            a.cum_vlm,
-                        )
-                    })
+                .view_capital_portfolio(move |e, capital, history| {
+                    let a = e.account(&user)?;
+                    let value = e.clearinghouse_state(&user).margin_summary.account_value;
+                    let now = crate::portfolio::Sample {
+                        t: e.now().max(1),
+                        value,
+                        pnl: capital.get(&user).pnl(value),
+                    };
+                    let day_vlm = a
+                        .daily_vlm
+                        .iter()
+                        .map(|(day, (taker, maker))| (*day, *taker + *maker))
+                        .collect();
+                    Some(crate::portfolio::windows(
+                        history.samples(&user),
+                        now,
+                        &day_vlm,
+                        a.cum_vlm,
+                    ))
                 })
                 .await;
-            match account {
-                Ok(account) => Reply::json(&portfolio(account, wall)),
+            match answer {
+                Ok(Some(v)) => Reply::json(&v),
+                Ok(None) => Reply::json(&portfolio(None, wall)),
                 Err(_) => Reply::null_500(),
             }
         }

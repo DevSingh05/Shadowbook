@@ -46,6 +46,8 @@ use sb_core::MarketEvent;
 use sb_engine::{Command, CommandOutcome, Effect, Engine, Submission};
 use sb_feed::replay::SteppedReplay;
 use sb_recorder::{Annotation, AnnotationRequest, Input, Recorder, SessionCapital, SessionMeta};
+
+use crate::portfolio::PortfolioHistory;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 /// Effects of one engine step, with the exchange time they happened at.
@@ -90,7 +92,7 @@ pub enum RuntimeError {
     Recorder(String),
 }
 
-type ViewFn = Box<dyn FnOnce(&Engine, &SessionCapital) + Send>;
+type ViewFn = Box<dyn FnOnce(&Engine, &SessionCapital, &PortfolioHistory) + Send>;
 
 /// The session being recorded.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -169,6 +171,7 @@ impl Runtime {
             strategy,
             tape,
             capital: SessionCapital::new(&engine),
+            portfolio: PortfolioHistory::default(),
             recorder,
             feed_ended: feed_ended.clone(),
             synthetic_since: None,
@@ -276,13 +279,30 @@ impl Runtime {
         self.view_capital(move |e, _| f(e)).await
     }
 
+    /// Runs `f` on the engine, the session capital ledger and the `portfolio` samples.
+    pub(crate) async fn view_capital_portfolio<T, F>(&self, f: F) -> Result<T, RuntimeError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Engine, &SessionCapital, &PortfolioHistory) -> T + Send + 'static,
+    {
+        let (reply, rx) = oneshot::channel();
+        let boxed: ViewFn = Box::new(move |e, c, p| {
+            let _ = reply.send(f(e, c, p));
+        });
+        self.tx
+            .send(Msg::View(boxed))
+            .await
+            .map_err(|_| RuntimeError::Closed)?;
+        rx.await.map_err(|_| RuntimeError::Closed)
+    }
+
     pub(crate) async fn view_capital<T, F>(&self, f: F) -> Result<T, RuntimeError>
     where
         T: Send + 'static,
         F: FnOnce(&Engine, &SessionCapital) -> T + Send + 'static,
     {
         let (reply, rx) = oneshot::channel();
-        let boxed: ViewFn = Box::new(move |e, capital| {
+        let boxed: ViewFn = Box::new(move |e, capital, _| {
             let _ = reply.send(f(e, capital));
         });
         self.tx
@@ -331,6 +351,7 @@ struct Task {
     /// `fundingHistory`). `None` live.
     tape: Option<Arc<Tape>>,
     capital: SessionCapital,
+    portfolio: PortfolioHistory,
     recorder: Option<Recorder>,
     feed_ended: Arc<AtomicBool>,
     /// Set when the feed's stream has ended: the instant exchange time was last advanced to.
@@ -488,7 +509,7 @@ impl Task {
             Msg::Advance { to_ms, reply } => {
                 let _ = reply.send(self.advance(to_ms));
             }
-            Msg::View(f) => f(&self.engine, &self.capital),
+            Msg::View(f) => f(&self.engine, &self.capital, &self.portfolio),
             Msg::Apply { input, reply } => {
                 let (changed, fx) = input.apply(&mut self.engine);
                 self.record(&input, &fx);
@@ -559,6 +580,7 @@ impl Task {
 
     fn publish(&mut self, fx: Vec<Effect>) {
         self.capital.results(&fx, &self.engine);
+        self.portfolio.observe(&self.engine, &self.capital);
         if fx.is_empty() {
             return;
         }
