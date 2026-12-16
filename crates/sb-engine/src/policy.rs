@@ -672,3 +672,13 @@ pub const WAITING_CHILD_SHOWS_PARENT_OID: bool = true;
 
 /// Decimals kept when isolated margin is split or moved.
 pub const ISOLATED_DP: u32 = 12;
+
+/// `trailingStop` on a spot pair. Assumed text: the docs say only "Trailing stops are available
+/// for perp markets".
+pub const ERR_TRAILING_PERP_ONLY: &str = "Trailing stops are only available for perp markets.";
+/// `trailingStop` with a retracement of zero or below, a percent of 100 or more, a distance at
+/// or beyond the mark, or a non-positive activation price. Assumed text; limits are undocumented.
+pub const ERR_TRAILING_RETRACEMENT: &str = "Invalid trailing stop retracement.";
+/// `trailingStop` before the coin has a mark price.
+pub const ERR_TRAILING_NO_MARK: &str =
+    "Shadowbook: no mark price yet for this coin; the trailing stop was not placed.";

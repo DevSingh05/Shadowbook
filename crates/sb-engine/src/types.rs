@@ -255,6 +255,16 @@ pub enum Command {
         /// Amount to add, not negative.
         amount: Usd,
     },
+    /// Place a trailing stop (`trailingStop`): `order` is a stop-market trigger whose trigger
+    /// price the engine sets and then moves with the mark.
+    TrailingStop {
+        /// The order: coin, side, size, reduce-only.
+        order: OrderRequest,
+        /// Distance behind the best mark.
+        retracement: Retracement,
+        /// Mark price that starts the trailing; `None` starts it at once.
+        activation_px: Option<Px>,
+    },
     /// `userSetAbstraction`: the account's mode.
     SetAbstraction {
         /// The new mode.
@@ -507,6 +517,51 @@ pub struct TriggerState {
     pub tpsl: Tpsl,
     /// Set once the mark price crossed `trigger_px`.
     pub triggered: bool,
+    /// A trailing stop's state: `trigger_px` follows the mark (`trailingStop` action).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trailing: Option<Trailing>,
+}
+
+/// How far a trailing stop's trigger sits behind the best mark price.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Retracement {
+    /// A fraction of the best mark (`"1%"` on the wire is `0.01`).
+    Pct(Decimal),
+    /// A fixed price distance.
+    Px(Px),
+}
+
+/// A trailing stop: a stop-market order whose trigger follows the highest mark since activation
+/// (a sell) or the lowest (a buy), and never moves back (order-types docs).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trailing {
+    /// Distance behind the best mark.
+    pub retracement: Retracement,
+    /// Mark price that starts the trailing; `None` starts it at placement.
+    pub activation_px: Option<Px>,
+    /// Set once trailing started; until then the order cannot fire.
+    pub active: bool,
+    /// Best mark since activation: highest for a sell, lowest for a buy.
+    pub extreme: Px,
+}
+
+impl Trailing {
+    /// The trigger price for the best mark `extreme`, rounded away from the mark to a valid
+    /// perp price so it never fires early. `None` when the distance reaches zero or below.
+    pub fn level(&self, side: Side, extreme: Px, sz_decimals: u32) -> Option<Px> {
+        use rust_decimal::RoundingStrategy::{AwayFromZero, ToZero};
+        let sell = !side.is_buy();
+        let raw = match (self.retracement, sell) {
+            (Retracement::Pct(p), true) => extreme * (Decimal::ONE - p),
+            (Retracement::Pct(p), false) => extreme * (Decimal::ONE + p),
+            (Retracement::Px(d), true) => extreme - d,
+            (Retracement::Px(d), false) => extreme + d,
+        };
+        let strategy = if sell { ToZero } else { AwayFromZero };
+        let sig = raw.round_sf_with_strategy(5, strategy).unwrap_or(raw);
+        let px = sig.round_dp_with_strategy(6u32.saturating_sub(sz_decimals), strategy);
+        (px > Decimal::ZERO).then_some(px)
+    }
 }
 
 impl TriggerState {
@@ -516,8 +571,42 @@ impl TriggerState {
         (self.tpsl == Tpsl::Sl) == side.is_buy()
     }
 
+    /// Moves a trailing stop's trigger with the mark `mark`: starts trailing once the mark
+    /// reaches the activation price (at or above it for a sell, at or below for a buy), then
+    /// tracks the best mark. The trigger only ever moves toward the mark.
+    pub fn trail(&mut self, side: Side, mark: Px, sz_decimals: u32) {
+        let Some(t) = self.trailing.as_mut() else {
+            return;
+        };
+        let sell = !side.is_buy();
+        if !t.active {
+            if t.activation_px
+                .is_some_and(|a| if sell { mark < a } else { mark > a })
+            {
+                return;
+            }
+            t.active = true;
+            t.extreme = mark;
+            if let Some(px) = t.level(side, mark, sz_decimals) {
+                self.trigger_px = px;
+            }
+            return;
+        }
+        if (sell && mark > t.extreme) || (!sell && mark < t.extreme) {
+            t.extreme = mark;
+        }
+        if let Some(px) = t.level(side, t.extreme, sz_decimals)
+            && ((sell && px > self.trigger_px) || (!sell && px < self.trigger_px))
+        {
+            self.trigger_px = px;
+        }
+    }
+
     /// True when the mark price `mark` satisfies the trigger condition.
     pub fn is_due(&self, side: Side, mark: Px) -> bool {
+        if self.trailing.as_ref().is_some_and(|t| !t.active) {
+            return false;
+        }
         if self.fires_above(side) {
             mark >= self.trigger_px
         } else {

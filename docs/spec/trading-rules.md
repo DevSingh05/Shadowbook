@@ -140,6 +140,24 @@ Trailing stop and TWAP are separate actions (`trailingStop`, `twapOrder`), not o
 30 s minimum interval, 5 min – 7 d duration, $100 minimum total, suborders capped at 3× normal size
 when catching up [DOCS]. Out of scope for v1.
 
+Trailing stop [DOCS, order-types]: "a market order that is activated when the mark price retraces
+from its best level by the selected distance or percentage". A sell follows the highest mark since
+activation, a buy the lowest; "the trigger price never moves in the opposite direction"; perps only.
+Shadowbook implements it as a stop-market trigger order whose `triggerPx` the engine moves on every
+mark update. Assumptions, since the docs are silent on them [ASSUMED]:
+
+- `activationPx` starts trailing when the mark reaches it (at or above for a sell, at or below for a
+  buy); `null` starts it at placement. Before activation the order cannot fire, and its `triggerPx`
+  shows one retracement from the mark at placement.
+- The level is `best × (1 ∓ pct)` or `best ∓ px`, rounded away from the mark to a valid perp price
+  (5 significant figures, `6 − szDecimals` decimals), so it never fires early.
+- `pct` must carry a `%` sign and lie strictly between 0% and 100%; `px` must be positive and below
+  the mark for a sell. Anything else is `{"status":"err","response":"Invalid trailing stop retracement."}`.
+- In the order views it is a `"Stop Market"` order (no trailing-specific `orderType` is documented),
+  and it is canceled with `cancel` / `cancelByCloid` like any trigger order.
+- A spot asset is `"Trailing stops are only available for perp markets."`; a per-order rejection
+  (size, notional, reduce-only) is an `err` response with the order's message.
+
 ### 2.4 `reduceOnly`
 
 - An order with `r: true` may only decrease `|szi|`. If at placement it would increase the position
@@ -990,7 +1008,8 @@ mirrored mainnet book. Ordered by "an agent will notice within its first session
     if a `builder` is sent, since SDK examples do; otherwise accept and ignore).
 18. Open-order cap of 1000/5000 (5).
 19. Spot, HIP-3 dexes (fee scale, alternate premium formula, `noCross`), TWAP, trailing stops,
-    unified / portfolio-margin account modes, ADL, hyperps.
+    unified / portfolio-margin account modes, ADL, hyperps. (Since built: spot, HIP-3 dexes,
+    trailing stops, unified accounts.)
 
 Three decisions the engine design should make early, because they change data structures:
 

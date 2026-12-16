@@ -11,8 +11,8 @@ use rust_decimal::Decimal;
 use sb_engine as eng;
 use sb_signing::{Signature, SigningError, Source};
 use sb_types::exchange::{
-    ActionStatus, ExchangeResponse, Grouping, L1Action, ModifyOid, OrderTypeWire, OrderWire, Tif,
-    Tpsl, UserSignedAction,
+    ActionStatus, ExchangeResponse, Grouping, L1Action, ModifyOid, OrderTypeWire, OrderWire,
+    Retracement, Tif, Tpsl, UserSignedAction,
 };
 use sb_types::{Action, Num};
 use serde_json::Value;
@@ -787,6 +787,37 @@ fn respond(outcome: Result<eng::CommandOutcome, RuntimeError>) -> Reply {
     Reply::json(&response)
 }
 
+/// `retracement` of a `trailingStop`: `{"pct": "1.5%"}` (the `%` sign is required) or
+/// `{"px": "250"}`. `None` when it does not parse.
+fn trailing_retracement(r: &Retracement) -> Option<eng::Retracement> {
+    match r {
+        Retracement::Pct(p) => {
+            let n: Decimal = p.trim().strip_suffix('%')?.trim().parse().ok()?;
+            Some(eng::Retracement::Pct(n / Decimal::from(100)))
+        }
+        Retracement::Px(px) => Some(eng::Retracement::Px(px.value())),
+    }
+}
+
+/// The response of `trailingStop`: `{"type":"trailingStop","data":{"oid":N}}` when it rests
+/// (exchange-endpoint docs). A rejection, which the docs do not show, is an `err` response
+/// with the order's message.
+fn respond_trailing(outcome: Result<eng::CommandOutcome, RuntimeError>) -> Reply {
+    match outcome {
+        Ok(eng::CommandOutcome::Order(v)) => match v.into_iter().next() {
+            Some(eng::PlaceStatus::Resting { oid, .. } | eng::PlaceStatus::Filled { oid, .. }) => {
+                Reply::json(&serde_json::json!({
+                    "status": "ok",
+                    "response": {"type": "trailingStop", "data": {"oid": oid}},
+                }))
+            }
+            Some(eng::PlaceStatus::Error { message, .. }) => err(message),
+            None => err(eng::policy::ERR_EMPTY_BATCH),
+        },
+        other => respond(other),
+    }
+}
+
 /// The coin name of each asset id, `None` for ids the engine has no metadata for.
 /// `f: true` on `cancel` / `cancelByCloid` is refused for trigger orders (`exchange.md` 11.2,
 /// 11.3), per cancel: `true` marks a cancel naming an open trigger order of the account.
@@ -1111,7 +1142,48 @@ async fn l1_action(
             respond(state.rt.submit(account, command, tx_hash, timeout).await)
         }
         L1Action::TwapOrder { .. } | L1Action::TwapCancel { .. } => unsupported("TWAP"),
-        L1Action::TrailingStop { .. } => unsupported("Trailing stop"),
+        L1Action::TrailingStop {
+            asset,
+            is_buy,
+            sz,
+            reduce_only,
+            retracement,
+            activation_px,
+        } => {
+            let coin = match coins_of(state, vec![asset]).await {
+                Ok(n) => n.into_iter().next().flatten(),
+                Err(e) => return err(format!("Shadowbook: {e}")),
+            };
+            let Some(coin) = coin else {
+                return err(eng::policy::ERR_UNKNOWN_ASSET);
+            };
+            if let Err(m) = ensure_tradable(state, &BTreeSet::from([coin.clone()])).await {
+                return err(m);
+            }
+            let Some(retracement) = trailing_retracement(&retracement) else {
+                return err(eng::policy::ERR_TRAILING_RETRACEMENT);
+            };
+            let side = if is_buy {
+                sb_core::Side::Bid
+            } else {
+                sb_core::Side::Ask
+            };
+            let command = eng::Command::TrailingStop {
+                order: eng::OrderRequest {
+                    coin,
+                    side,
+                    // The engine sets both prices.
+                    limit_px: Decimal::ZERO,
+                    sz: sz.value(),
+                    reduce_only,
+                    kind: eng::OrderKind::Limit { tif: eng::Tif::Gtc },
+                    cloid: None,
+                },
+                retracement,
+                activation_px: activation_px.map(|p| p.value()),
+            };
+            respond_trailing(state.rt.submit(account, command, tx_hash, timeout).await)
+        }
         L1Action::ReserveRequestWeight { .. } => unsupported("reserveRequestWeight"),
         L1Action::ClaimRewards => unsupported("claimRewards"),
         L1Action::EvmUserModify { .. } => unsupported("evmUserModify"),

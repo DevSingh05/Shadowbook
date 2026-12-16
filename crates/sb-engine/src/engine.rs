@@ -914,6 +914,11 @@ impl Engine {
                 }
                 self.place_batch(account, orders, grouping, builder, hash, fx)
             }
+            Command::TrailingStop {
+                order,
+                retracement,
+                activation_px,
+            } => self.place_trailing_stop(account, order, retracement, activation_px, hash, fx),
             Command::Cancel { cancels } => {
                 if cancels.is_empty() {
                     return CommandOutcome::Error(policy::ERR_EMPTY_BATCH.into());
@@ -1353,6 +1358,7 @@ impl Engine {
                 trigger_px,
                 tpsl,
                 triggered: false,
+                trailing: None,
             };
             if t.is_due(req.side, mark) {
                 return Err(RejectReason::BadTriggerPx);
@@ -1457,6 +1463,7 @@ impl Engine {
                 trigger_px,
                 tpsl,
                 triggered: false,
+                trailing: None,
             }),
             OrderKind::Limit { .. } => None,
         };
@@ -2058,7 +2065,84 @@ impl Engine {
         }
     }
 
+    /// `trailingStop`: a stop-market order whose trigger the engine places one retracement
+    /// from the mark (or from the activation price once reached) and then moves with the mark.
+    fn place_trailing_stop(
+        &mut self,
+        account: &Address,
+        mut req: OrderRequest,
+        retracement: Retracement,
+        activation_px: Option<Px>,
+        hash: &str,
+        fx: &mut Vec<Effect>,
+    ) -> CommandOutcome {
+        let Some((spot, sz_decimals)) = self
+            .assets
+            .get(&req.coin)
+            .filter(|m| !m.is_delisted)
+            .map(|m| (m.is_spot(), m.sz_decimals))
+        else {
+            // The usual per-order rejection for an unknown asset.
+            let status = self.place(account, req, None, hash, Link::default(), fx);
+            return CommandOutcome::Order(vec![status]);
+        };
+        if spot {
+            return CommandOutcome::Error(policy::ERR_TRAILING_PERP_ONLY.into());
+        }
+        let valid = match retracement {
+            Retracement::Pct(p) => p > Decimal::ZERO && p < Decimal::ONE,
+            Retracement::Px(d) => d > Decimal::ZERO && d <= policy::MAX_MAGNITUDE,
+        };
+        if !valid || activation_px.is_some_and(|a| a <= Decimal::ZERO) {
+            return CommandOutcome::Error(policy::ERR_TRAILING_RETRACEMENT.into());
+        }
+        let Some(mark) = self.reference_px(&req.coin) else {
+            return CommandOutcome::Error(policy::ERR_TRAILING_NO_MARK.into());
+        };
+        let trailing = Trailing {
+            retracement,
+            activation_px,
+            active: false,
+            extreme: mark,
+        };
+        // Until activation the order cannot fire; its trigger shows one retracement from the
+        // current mark, so it passes the usual placement checks.
+        let Some(trigger_px) = trailing.level(req.side, mark, sz_decimals) else {
+            return CommandOutcome::Error(policy::ERR_TRAILING_RETRACEMENT.into());
+        };
+        req.limit_px = policy::trigger_market_px(req.side, trigger_px, sz_decimals);
+        req.kind = OrderKind::Trigger {
+            is_market: true,
+            trigger_px,
+            tpsl: Tpsl::Sl,
+        };
+        let status = self.place(account, req.clone(), None, hash, Link::default(), fx);
+        if let PlaceStatus::Resting { oid, .. } = &status
+            && let Some(t) = self.orders.get_mut(oid).and_then(|o| o.trigger.as_mut())
+        {
+            t.trailing = Some(trailing);
+            t.trail(req.side, mark, sz_decimals);
+        }
+        CommandOutcome::Order(vec![status])
+    }
+
     fn run_triggers(&mut self, coin: &str, mark: Px, fx: &mut Vec<Effect>) {
+        let sz_decimals = self.assets.get(coin).map_or(0, |m| m.sz_decimals);
+        let trailing: Vec<Oid> = self
+            .triggers
+            .get(coin)
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect();
+        for oid in trailing {
+            if let Some(o) = self.orders.get_mut(&oid) {
+                let side = o.side;
+                if let Some(t) = o.trigger.as_mut().filter(|t| !t.triggered) {
+                    t.trail(side, mark, sz_decimals);
+                }
+            }
+        }
         let due: Vec<Oid> = self
             .triggers
             .get(coin)
