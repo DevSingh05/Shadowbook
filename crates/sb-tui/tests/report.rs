@@ -34,9 +34,13 @@ fn report_matches_the_demo_session() {
     let trips_net = a.avg_win.unwrap() + a.avg_loss.unwrap();
     assert!((trips_net - a.net_closed_pnl).abs() < 1e-5);
     assert_eq!(a.avg_hold_ms, Some(76_953.5), "(111.132 s + 42.775 s) / 2");
-    assert_eq!(a.sharpe_interval_ms, model.sample_interval_ms());
-    assert!(a.sharpe.is_some_and(|s| s < 0.0), "a losing session");
+    assert_eq!(
+        (a.sharpe, a.sortino),
+        (None, None),
+        "3 minutes: no hourly return"
+    );
     let text = r.to_text();
+    assert!(text.contains("sharpe    n/a (needs 2+ hours)"), "{text}");
     assert!(
         text.contains("round trips  2   won 1 lost 1 (50%)"),
         "{text}"
@@ -51,6 +55,7 @@ fn report_matches_the_demo_session() {
     assert_eq!(json["accounts"][0]["trips"], 2);
     assert_eq!(json["accounts"][0]["tripWinRatePct"], 50.0);
     assert!(json["accounts"][0]["profitFactor"].is_number());
-    assert!(json["accounts"][0]["sharpe"].is_number());
+    assert!(json["accounts"][0]["sharpe"].is_null());
+    assert!(json["accounts"][0]["sortino"].is_null());
     assert!(json["accounts"][1]["avgWin"].is_null(), "no winning trip");
 }

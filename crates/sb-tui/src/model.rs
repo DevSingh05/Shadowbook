@@ -305,12 +305,6 @@ impl Model {
         self.end_ms.saturating_sub(self.start_ms).max(1)
     }
 
-    /// Time between regular equity samples, in ms: the session span over the sample budget (at
-    /// least 1). Fills and other notable steps add samples in between.
-    pub fn sample_interval_ms(&self) -> u64 {
-        self.interval
-    }
-
     /// The equity samples of `account`.
     pub fn equity_of(&self, account: &str) -> &[(u64, f64)] {
         self.equity.get(account).map_or(&[], Vec::as_slice)

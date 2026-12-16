@@ -56,8 +56,8 @@ enum Cmd {
     ///
     /// Prints the results without opening the terminal UI, for scripts, CI and comparing runs:
     /// also realized PnL net of fees, round trips (win rate, average and largest win and loss,
-    /// profit factor, holding time) and annualized Sharpe and Sortino ratios of the equity
-    /// curve. With --json, prints them as JSON instead.
+    /// profit factor, holding time) and annualized Sharpe and Sortino ratios of hourly equity
+    /// returns. With --json, prints them as JSON instead.
     #[command(after_long_help = REPORT_EXAMPLES)]
     Report {
         /// Session: a directory, a session name under --dir, or `latest` (the default).

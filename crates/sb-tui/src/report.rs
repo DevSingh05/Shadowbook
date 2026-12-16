@@ -72,18 +72,16 @@ pub struct AccountReport {
     pub profit_factor: Option<f64>,
     /// Mean time from a trip's first fill to its last, in ms. `None` without trips.
     pub avg_hold_ms: Option<f64>,
-    /// Annualized Sharpe ratio of equity returns since the last reset, risk-free rate 0:
-    /// `mean(r) / stdev(r) * sqrt(year / interval)`. `r` is the return over each regular
-    /// sampling interval (`sharpe_interval_ms`): the change in account value less the change in
-    /// net deposits, over the value at the interval's start. `stdev` is the sample standard
-    /// deviation (n - 1) and a year is 365 days. `None` with fewer than two returns or no
-    /// variance. Over a short session the annualized figure is large and noisy.
+    /// Annualized Sharpe ratio of hourly equity returns since the last reset, risk-free rate 0:
+    /// `mean(r) / stdev(r) * sqrt(24 * 365)`. The equity curve is read at every whole hour
+    /// after the last reset (or the session start): `r` is the change in account value over
+    /// the hour less the change in net deposits, over the value at the hour's start. A partial
+    /// last hour is left out. `stdev` is the sample standard deviation (n - 1). `None` with
+    /// fewer than two complete hourly returns or no variance.
     pub sharpe: Option<f64>,
     /// Like `sharpe`, over the downside deviation `sqrt(sum(min(r, 0)^2) / n)` instead of the
-    /// standard deviation. `None` with fewer than two returns or no negative return.
+    /// standard deviation. `None` with fewer than two hourly returns or no negative one.
     pub sortino: Option<f64>,
-    /// The interval the returns behind `sharpe` and `sortino` are taken over, in ms.
-    pub sharpe_interval_ms: u64,
     /// Share of volume by liquidity source, in percent.
     pub taker_pct: f64,
     /// Share of volume from modelled large taker walks.
@@ -166,14 +164,7 @@ impl Report {
                 money(a.max_drawdown),
                 a.max_drawdown_pct
             );
-            let ratio = |r: Option<f64>| r.map_or_else(|| "—".to_string(), |r| format!("{r:.2}"));
-            let _ = writeln!(
-                s,
-                "  sharpe    {}   sortino {}   (annualized from {} returns)",
-                ratio(a.sharpe),
-                ratio(a.sortino),
-                interval(a.sharpe_interval_ms)
-            );
+            let _ = writeln!(s, "{}", ratios_text(a.sharpe, a.sortino));
             if a.fills == 0 {
                 let _ = writeln!(s, "  no fills");
                 continue;
@@ -261,12 +252,14 @@ fn trips_text(s: &mut String, a: &AccountReport) {
     );
 }
 
-/// A sampling interval for the text report: `95 ms`, `1.2 s`, `3.0 min`.
-fn interval(ms: u64) -> String {
-    match ms {
-        0..1_000 => format!("{ms} ms"),
-        1_000..60_000 => format!("{:.1} s", ms as f64 / 1e3),
-        _ => format!("{:.1} min", ms as f64 / 6e4),
+/// The Sharpe and Sortino line of the text report.
+fn ratios_text(sharpe: Option<f64>, sortino: Option<f64>) -> String {
+    match (sharpe, sortino) {
+        (None, _) => "  sharpe    n/a (needs 2+ hours)".to_string(),
+        (Some(sharpe), sortino) => format!(
+            "  sharpe    {sharpe:.2}   sortino {}   (hourly returns, annualized)",
+            sortino.map_or_else(|| "—".to_string(), |s| format!("{s:.2}"))
+        ),
     }
 }
 
@@ -390,11 +383,13 @@ fn round_trips<'a>(rows: impl IntoIterator<Item = &'a FillRow>) -> Trips {
     out
 }
 
+/// One hour, the period of the returns behind the Sharpe and Sortino ratios.
+const HOUR_MS: u64 = 3_600_000;
+
 /// Annualized Sharpe and Sortino ratios (risk-free rate 0) of `points`: account value and net
-/// deposits at a regular `interval_ms`. See [`AccountReport::sharpe`]; an interval that starts
+/// deposits at consecutive hour boundaries. See [`AccountReport::sharpe`]; an hour that starts
 /// at a value of zero or less has no return and is skipped.
-fn ratios(points: &[(f64, f64)], interval_ms: u64) -> (Option<f64>, Option<f64>) {
-    const YEAR_MS: f64 = 365.0 * 86_400_000.0;
+fn ratios(points: &[(f64, f64)]) -> (Option<f64>, Option<f64>) {
     let returns: Vec<f64> = points
         .windows(2)
         .filter(|w| w[0].0 > 0.0)
@@ -407,7 +402,7 @@ fn ratios(points: &[(f64, f64)], interval_ms: u64) -> (Option<f64>, Option<f64>)
     let mean = returns.iter().sum::<f64>() / n;
     let sd = (returns.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / (n - 1.0)).sqrt();
     let down = (returns.iter().map(|r| r.min(0.0).powi(2)).sum::<f64>() / n).sqrt();
-    let scale = (YEAR_MS / interval_ms.max(1) as f64).sqrt();
+    let scale = (24.0_f64 * 365.0).sqrt();
     // Below this the returns are flat up to float noise, and so would the ratio be.
     const FLAT: f64 = 1e-12;
     (
@@ -416,22 +411,11 @@ fn ratios(points: &[(f64, f64)], interval_ms: u64) -> (Option<f64>, Option<f64>)
     )
 }
 
-/// Account value and net deposits of `a` at every sampling interval from `since` (its last
-/// reset) or the session start, whichever is later, to `end`.
-fn equity_grid(model: &Model, a: &str, since: u64, end: u64) -> Vec<(f64, f64)> {
-    let step = model.sample_interval_ms().max(1);
-    let mut out = Vec::new();
-    let mut t = since.max(model.start_ms);
-    while t <= end {
-        if let Some(v) = model.equity_at(a, t) {
-            out.push((v, model.net_deposits(a, t)));
-        }
-        let Some(next) = t.checked_add(step) else {
-            break;
-        };
-        t = next;
-    }
-    out
+/// `at(t)` (account value and net deposits) at `from` and every whole hour after it up to
+/// `end`; a partial last hour is left out. A boundary `at` knows nothing about yet is skipped.
+fn hourly(from: u64, end: u64, at: impl Fn(u64) -> Option<(f64, f64)>) -> Vec<(f64, f64)> {
+    let hours = end.saturating_sub(from) / HOUR_MS;
+    (0..=hours).filter_map(|h| at(from + h * HOUR_MS)).collect()
 }
 
 fn account(model: &Model, a: &str, end: u64) -> Option<AccountReport> {
@@ -486,8 +470,10 @@ fn account(model: &Model, a: &str, end: u64) -> Option<AccountReport> {
     };
     let pnl = model.pnl(a, end, end_equity)?;
     let t = round_trips(model.fills_of(a)).stats();
-    let interval_ms = model.sample_interval_ms().max(1);
-    let (sharpe, sortino) = ratios(&equity_grid(model, a, since, end), interval_ms);
+    let points = hourly(since.max(model.start_ms), end, |t| {
+        Some((model.equity_at(a, t)?, model.net_deposits(a, t)))
+    });
+    let (sharpe, sortino) = ratios(&points);
     Some(AccountReport {
         account: a.to_string(),
         start_equity: round(start_equity, 6),
@@ -523,7 +509,6 @@ fn account(model: &Model, a: &str, end: u64) -> Option<AccountReport> {
         avg_hold_ms: t.avg_hold_ms,
         sharpe: sharpe.map(|v| round(v, 4)),
         sortino: sortino.map(|v| round(v, 4)),
-        sharpe_interval_ms: interval_ms,
         taker_pct: round(share(by[0]), 4),
         impact_pct: round(share(by[4]), 4),
         queue_pct: round(share(by[1]), 4),
@@ -687,27 +672,56 @@ mod tests {
     }
 
     #[test]
-    fn sharpe_and_sortino_annualize_interval_returns() {
-        // A quarter of a year per interval, so the annualizing factor is sqrt(4) = 2.
-        let quarter = 365 * 86_400_000 / 4;
-        // Returns +10%, -10%, +10%: mean 1/30, sample sd sqrt(0.04 / 3), downside deviation
-        // sqrt(0.01 / 3).
-        let points = [(100.0, 0.0), (110.0, 0.0), (99.0, 0.0), (108.9, 0.0)];
-        let (sharpe, sortino) = ratios(&points, quarter);
+    fn sharpe_and_sortino_annualize_hourly_returns() {
+        const H: u64 = HOUR_MS;
+        // Equity samples (time, value, net deposits), read like the model does: the last
+        // sample at or before a time.
+        let curve = |samples: &'static [(u64, f64, f64)]| {
+            move |t: u64| {
+                samples
+                    .iter()
+                    .take_while(|s| s.0 <= t)
+                    .last()
+                    .map(|s| (s.1, s.2))
+            }
+        };
+        // Moves inside an hour and in the partial last hour (3 h to 3.7 h) are not read.
+        let samples: &'static [(u64, f64, f64)] = &[
+            (0, 100.0, 0.0),
+            (H / 2, 130.0, 0.0),
+            (H, 110.0, 0.0),
+            (3 * H / 2, 50.0, 0.0),
+            (2 * H, 99.0, 0.0),
+            (3 * H, 108.9, 0.0),
+            (7 * H / 2, 500.0, 0.0),
+        ];
+        let points = hourly(0, 37 * H / 10, curve(samples));
+        assert_eq!(points.len(), 4, "0 h, 1 h, 2 h, 3 h");
+        // Returns +10%, -10%, +10%: mean 1/30, sample sd 0.2/sqrt(3), downside deviation
+        // 0.1/sqrt(3). Sharpe = sqrt(3)/6 * sqrt(8760) = sqrt(730); Sortino = sqrt(3)/3 *
+        // sqrt(8760) = sqrt(2920).
+        let (sharpe, sortino) = ratios(&points);
         let close = |got: Option<f64>, want: f64| {
             let got = got.expect("a ratio");
             assert!((got - want).abs() < 1e-9, "{got} vs {want}");
         };
-        close(sharpe, 1.0 / 3f64.sqrt());
-        close(sortino, 2.0 / 3f64.sqrt());
+        close(sharpe, 730f64.sqrt());
+        close(sortino, 2920f64.sqrt());
 
-        // A deposit is no return: these intervals are flat, so there is no ratio.
-        let funded = [(100.0, 0.0), (150.0, 50.0), (150.0, 50.0)];
-        assert_eq!(ratios(&funded, quarter), (None, None));
-        // One return is not enough for a standard deviation.
-        assert_eq!(ratios(&[(100.0, 0.0), (110.0, 0.0)], quarter), (None, None));
+        // A deposit is no return: these hours are flat, so there is no ratio.
+        let funded: &'static [(u64, f64, f64)] =
+            &[(0, 100.0, 0.0), (H, 150.0, 50.0), (2 * H, 150.0, 50.0)];
+        assert_eq!(ratios(&hourly(0, 2 * H, curve(funded))), (None, None));
+        // Under two complete hours there is one return, not enough for a deviation.
+        assert_eq!(ratios(&hourly(0, 2 * H - 1, curve(samples))), (None, None));
         // Only gains: a Sharpe ratio but no downside to divide by.
         let up = [(100.0, 0.0), (110.0, 0.0), (132.0, 0.0)];
-        assert!(matches!(ratios(&up, quarter), (Some(_), None)));
+        assert!(matches!(ratios(&up), (Some(_), None)));
+
+        assert_eq!(
+            ratios_text(Some(27.0185), None),
+            "  sharpe    27.02   sortino —   (hourly returns, annualized)"
+        );
+        assert_eq!(ratios_text(None, None), "  sharpe    n/a (needs 2+ hours)");
     }
 }
