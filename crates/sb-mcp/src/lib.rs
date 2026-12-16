@@ -351,6 +351,7 @@ impl Session {
             "modify_order" => self.modify_order(args).await,
             "close_position" => self.close_position(args).await,
             "set_position_tpsl" => self.set_position_tpsl(args).await,
+            "place_trailing_stop" => self.trailing_stop(args).await,
             "get_candles" => self.candles(args).await,
             "get_funding_history" => {
                 let coin = string_arg(args, "coin")?;
@@ -998,6 +999,79 @@ impl Session {
             Decimal::ONE - slippage
         };
         Ok(market_price(mid * factor, asset.sz_decimals))
+    }
+
+    /// `place_trailing_stop`: by default protects the whole current position (reduce-only, the
+    /// closing side); with `side` and `size` it can also open.
+    async fn trailing_stop(&self, args: &Value) -> Result<Value, String> {
+        let coin = string_arg(args, "coin")?;
+        let asset = self.asset(&coin).await?;
+        let retracement = match (args.get("percent"), args.get("distance")) {
+            (Some(_), None) => json!({"pct": format!("{}%", decimal_arg(args, "percent")?)}),
+            (None, Some(_)) => json!({"px": decimal_arg(args, "distance")?}),
+            _ => {
+                return Err(
+                    "give exactly one of \"percent\" (1.5 means 1.5%) or \"distance\" \
+                            (a price distance)"
+                        .into(),
+                );
+            }
+        };
+        let szi = self.position(&coin).await.unwrap_or_default();
+        let (is_buy, size) = match args.get("side").and_then(Value::as_str) {
+            None if szi.is_zero() => {
+                return Err(format!(
+                    "no {coin} position to protect; give side and size to open with a trailing stop"
+                ));
+            }
+            None => (szi < Decimal::ZERO, szi.abs()),
+            Some(side) => {
+                let is_buy = match side {
+                    "buy" => true,
+                    "sell" => false,
+                    _ => return Err("\"side\" must be \"buy\" or \"sell\"".into()),
+                };
+                let size: Decimal = decimal_arg(args, "size")?.parse().unwrap_or_default();
+                (is_buy, size)
+            }
+        };
+        let size = size.round_dp_with_strategy(asset.sz_decimals, RoundingStrategy::ToZero);
+        let reduce_only = !szi.is_zero() && (szi > Decimal::ZERO) != is_buy && size <= szi.abs();
+        let px = self.mid(&coin).await?;
+        self.guard(&Built {
+            coin: coin.clone(),
+            is_buy,
+            size,
+            px,
+            reduce_only,
+            taker: false,
+            // A trigger order: the price band does not apply.
+            order: json!({"t": {"trigger": {}}}),
+            legs: Vec::new(),
+        })
+        .await?;
+        let activation = match args.get("activation_price") {
+            None | Some(Value::Null) => Value::Null,
+            Some(_) => json!(decimal_arg(args, "activation_price")?),
+        };
+        let action = json!({
+            "type": "trailingStop", "asset": asset.index, "isBuy": is_buy,
+            "sz": size.normalize().to_string(), "reduceOnly": reduce_only,
+            "retracement": retracement, "activationPx": activation,
+        });
+        let r = self.exchange(action).await?;
+        Ok(json!({
+            "oid": r["response"]["data"]["oid"],
+            "coin": coin,
+            "side": if is_buy { "buy" } else { "sell" },
+            "size": size.normalize().to_string(),
+            "reduce_only": reduce_only,
+            "retracement": retracement,
+            "activation_price": activation,
+            "note": "Follows the best mark price since activation and fires as a market order when \
+                     the mark retraces by the retracement. Its current trigger is in \
+                     get_open_orders; cancel it with cancel_order.",
+        }))
     }
 
     /// The operator's limits, checked before anything is sent. Reduce-only orders only face
@@ -1679,6 +1753,19 @@ pub fn tool_list() -> Vec<Value> {
             "description": "Status of one order by oid: open, filled, canceled, triggered or rejected, with its details.",
             "inputSchema": obj(json!({"oid": {"type": "integer"}}), &["oid"]),
             "annotations": read_only,
+        }),
+        json!({
+            "name": "place_trailing_stop",
+            "description": "Trailing stop on a perp: a stop that follows the best mark price and fires as a market order when the price retraces by percent or distance. Without side and size it protects your whole current position. activation_price delays trailing until the mark reaches it.",
+            "inputSchema": obj(json!({
+                "coin": coin,
+                "percent": dec("Retracement in percent of the best mark: 1.5 means 1.5%"),
+                "distance": dec("Retracement as a price distance (instead of percent)"),
+                "activation_price": dec("Start trailing only once the mark reaches this price"),
+                "side": {"type": "string", "enum": ["buy", "sell"], "description": "Only to open or size it yourself; default closes your position"},
+                "size": dec("Coin units, with side"),
+            }), &["coin"]),
+            "annotations": writes,
         }),
         json!({
             "name": "schedule_cancel",

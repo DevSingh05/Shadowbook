@@ -33,7 +33,7 @@ has one.
 | Market | `get_market` (mark, mid, oracle, funding, OI, size decimals, max leverage, top of book), `list_markets` (sorted by volume, funding or OI), `get_recent_trades`, `get_candles`, `get_funding_history` |
 | Before trading | `estimate_fill` (average and worst price, slippage in bps from walking the live book), `preview_order` (the exact wire order, fee, taker or maker, size resting ahead, which limit would block it; sends nothing) |
 | Orders | `place_order` (limit, market, `size_usd`, `cloid`, `take_profit`/`stop_loss` bracket, or a stop/take-profit trigger with `trigger_px`), `modify_order` (cancel-and-replace: new oid, back of the queue, legs move with it), `cancel_order` (by oid or cloid), `cancel_all`, `schedule_cancel` (dead man's switch) |
-| Positions | `close_position` (all or a fraction), `set_position_tpsl`, `set_leverage`, `update_isolated_margin`, `close_all` (needs `confirm: true`) |
+| Positions | `close_position` (all or a fraction), `set_position_tpsl`, `place_trailing_stop` (follows the best mark; protects the whole position by default), `set_leverage`, `update_isolated_margin`, `close_all` (needs `confirm: true`) |
 | Account | `get_account`, `get_open_orders`, `get_order_status`, `get_user_fills`, `get_my_funding`, `get_performance` (PnL, fees, volume, maker share, win rate) |
 | Waiting | `wait_for` (an order leaving the book, or the mid reaching a price, up to 120 s) |
 | Paper only | `paper_fund_account`, `paper_reset_account` (needs `confirm: true`), `paper_queue_position` (size ahead of each resting order; exact with `--order-level-url`) |

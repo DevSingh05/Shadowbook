@@ -254,7 +254,7 @@ async fn speaks_mcp_over_a_byte_stream() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 30, "{names:?}");
+    assert_eq!(names.len(), 31, "{names:?}");
     assert!(names.contains(&"place_order") && names.contains(&"paper_queue_position"));
 
     // End of input ends the server.
@@ -701,4 +701,51 @@ async fn every_operator_limit_and_the_kill_switch() {
     let limits = ok(&s, "get_risk_limits", json!({})).await;
     assert_eq!(limits["limits"]["halted"], true);
     server.shutdown().await.expect("server stops");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_trailing_stop_protects_the_whole_position() {
+    let server = server().await;
+    let s = session(&server, 0x47);
+    let (v, err) = call(
+        &s,
+        "place_trailing_stop",
+        json!({"coin": "BTC", "percent": 1}),
+    )
+    .await;
+    assert!(err, "no position yet: {v}");
+    let (v, err) = call(
+        &s,
+        "place_trailing_stop",
+        json!({"coin": "BTC", "percent": 1, "distance": 100}),
+    )
+    .await;
+    assert!(err && v.as_str().unwrap().contains("exactly one"), "{v}");
+
+    ok(
+        &s,
+        "place_order",
+        json!({"coin": "BTC", "side": "buy", "size": "0.002"}),
+    )
+    .await;
+    let placed = ok(
+        &s,
+        "place_trailing_stop",
+        json!({"coin": "BTC", "percent": "1.5"}),
+    )
+    .await;
+    assert_eq!(placed["side"], "sell", "{placed}");
+    assert_eq!(placed["size"], "0.002");
+    assert_eq!(placed["reduce_only"], true);
+    assert_eq!(placed["retracement"], json!({"pct": "1.5%"}));
+    let oid = placed["oid"].as_u64().expect("oid");
+    let open = ok(&s, "get_open_orders", json!({})).await;
+    let order = open["orders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["oid"].as_u64() == Some(oid))
+        .unwrap_or_else(|| panic!("listed: {open}"));
+    assert_eq!(order["orderType"], "Stop Market", "{order}");
+    ok(&s, "cancel_order", json!({"coin": "BTC", "oid": oid})).await;
 }
