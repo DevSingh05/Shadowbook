@@ -14,13 +14,14 @@ use sb_core::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::challenge::Challenge;
 use crate::market::{Market, better};
 use crate::policy::{self, OversizedReduceOnly};
 use crate::queue::{QueueParams, QueueState};
 use crate::rules;
 use crate::types::*;
 
-const MS_PER_DAY: u64 = 86_400_000;
+pub(crate) const MS_PER_DAY: u64 = 86_400_000;
 const MS_PER_HOUR: u64 = 3_600_000;
 /// The cancel error of `exchange.md` 13.1.
 const ERR_MISSING_ORDER: &str = "Order was never placed, already canceled, or filled.";
@@ -313,6 +314,9 @@ pub struct Account {
     /// Account mode; recordings made before it existed read as `Default`.
     #[serde(default, skip_serializing_if = "Abstraction::is_default_mode")]
     pub abstraction: Abstraction,
+    /// Prop-firm challenge rules and their state, set by the admin API ([`crate::challenge`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub challenge: Option<Challenge>,
 }
 
 /// One spot token balance (`spotClearinghouseState.balances[]` without `hold`, which is
@@ -631,6 +635,7 @@ impl Engine {
         for a in unified {
             self.unified_sweep(&a);
         }
+        self.check_challenges(&mut fx);
         self.enforce_retention();
         fx
     }
@@ -993,6 +998,7 @@ impl Engine {
             time_ms: self.now,
             outcome,
         });
+        self.check_challenges(fx);
     }
 
     fn dispatch(
@@ -1028,6 +1034,7 @@ impl Engine {
                     return CommandOutcome::Error(policy::ERR_INVALID_AMOUNT.into());
                 }
                 acct.cash += amount;
+                self.challenge_deposit(account, amount);
                 return CommandOutcome::Default;
             }
             Command::SetOpenInterestCapped { coins } => {
@@ -1062,7 +1069,11 @@ impl Engine {
         }
         if let Some(a) = self.accounts.get_mut(account) {
             a.n_requests += weight.max(1) as u64;
-            if self.config.address_rate_limit && !matches!(command, Command::SetFeeDiscounts { .. })
+            if self.config.address_rate_limit
+                && !matches!(
+                    command,
+                    Command::SetFeeDiscounts { .. } | Command::SetChallengeRules { .. }
+                )
             {
                 let cancels = matches!(
                     command,
@@ -1072,6 +1083,9 @@ impl Engine {
                     return CommandOutcome::Error(e);
                 }
             }
+        }
+        if let Some(e) = self.challenge_lock(account, &command) {
+            return CommandOutcome::Error(e);
         }
         match command {
             Command::Order {
@@ -1217,10 +1231,19 @@ impl Engine {
                 to,
                 token,
                 amount,
-            } => match self.transfer(account, &from, &to, &token, amount) {
-                Ok(()) => CommandOutcome::Default,
-                Err(e) => CommandOutcome::Error(e.into()),
-            },
+            } => {
+                let before = self.challenge_equity(account);
+                match self.transfer(account, &from, &to, &token, amount) {
+                    Ok(()) => {
+                        if let (Some(b), Some(a)) = (before, self.challenge_equity(account)) {
+                            self.challenge_deposit(account, a - b);
+                        }
+                        CommandOutcome::Default
+                    }
+                    Err(e) => CommandOutcome::Error(e.into()),
+                }
+            }
+            Command::SetChallengeRules { rules } => self.set_challenge(account, rules),
             Command::SetFeeDiscounts {
                 hype_staked,
                 referred,
@@ -1737,6 +1760,17 @@ impl Engine {
             Some(meta) if reason.has_asset_suffix() => format!("{text} asset={}", meta.asset_id),
             _ => text,
         }
+    }
+
+    /// An order of the engine's own for `account`, without builder fee or grouping.
+    pub(crate) fn place_internal(
+        &mut self,
+        account: &Address,
+        req: OrderRequest,
+        hash: &str,
+        fx: &mut Vec<Effect>,
+    ) -> PlaceStatus {
+        self.place(account, req, None, hash, Link::default(), fx)
     }
 
     fn place(
@@ -3484,6 +3518,7 @@ impl Engine {
         let mut fx = Vec::new();
         self.markets.entry(coin.to_string()).or_default().mark_px = Some(mark_px);
         self.on_mark(coin, &mut fx);
+        self.check_challenges(&mut fx);
         self.enforce_retention();
         fx
     }

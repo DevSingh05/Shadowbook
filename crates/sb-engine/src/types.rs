@@ -310,6 +310,13 @@ pub enum Command {
         /// The agent wallet.
         agent: Address,
     },
+    /// Admin: the account's prop-firm challenge rules ([`crate::challenge`]). Rules start a new
+    /// challenge at the current equity (and unlock a locked account); `None` or empty rules
+    /// remove it.
+    SetChallengeRules {
+        /// The rules.
+        rules: Option<crate::challenge::ChallengeRules>,
+    },
 }
 
 /// A command with the envelope the engine needs to schedule and answer it.
@@ -1078,6 +1085,18 @@ pub enum Warning {
         coin: Option<Coin>,
         /// The feed's reason.
         reason: String,
+    },
+    /// The account broke a challenge loss rule: its orders were canceled, its positions sent
+    /// to the book and it is locked ([`crate::challenge`]).
+    ChallengeBreached {
+        /// The rule broken.
+        rule: crate::challenge::ChallengeRule,
+        /// Its limit.
+        limit: Usd,
+        /// The loss measured against it.
+        loss: Usd,
+        /// Challenge equity at detection.
+        equity: Usd,
     },
 }
 

@@ -44,6 +44,7 @@
 
 #![warn(missing_docs)]
 
+pub mod challenge;
 pub mod engine;
 pub mod limits;
 pub mod liquidation;
@@ -53,6 +54,7 @@ pub mod queue;
 pub mod rules;
 pub mod types;
 
+pub use challenge::{Breach, Challenge, ChallengeRule, ChallengeRules};
 pub use engine::{
     Account, Engine, EngineConfig, Position, Retention, SpotBalance, calibrated_queue_params,
     coin_dex,
