@@ -1495,6 +1495,11 @@ impl Engine {
             if px <= zero || px > policy::MAX_MAGNITUDE {
                 return Err(RejectReason::InvalidPrice);
             }
+            // A HIP-4 outcome share pays at most 1 USDC: prices lie strictly inside (0, 1).
+            // Mainnet books rest orders from 0.0002 to 0.9998 (2026-12-16).
+            if meta.coin.starts_with('#') && px >= Decimal::ONE {
+                return Err(RejectReason::InvalidPrice);
+            }
             let max_decimals = if meta.is_spot() {
                 rules::MAX_DECIMALS_SPOT
             } else {
@@ -2847,7 +2852,12 @@ impl Engine {
         let mut closed_pnl = zero;
         let (fee, fee_token, builder_fee) = match side {
             Side::Bid => {
-                let fee = policy::round_spot_fee(sz * rate, pair.base.wei_decimals);
+                // HIP-4 outcome shares are free to open; only closing pays.
+                let fee = if coin.starts_with('#') {
+                    zero
+                } else {
+                    policy::round_spot_fee(sz * rate, pair.base.wei_decimals)
+                };
                 let quote = acct.spot.entry(pair.quote.name.clone()).or_default();
                 quote.token = pair.quote.index;
                 quote.total -= ntl;

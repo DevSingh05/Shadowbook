@@ -534,13 +534,20 @@ fn a_settled_outcome_pays_each_side_and_stops_trading() {
         let (st, _) = h.place(A, limit(coin, Side::Bid, px, sz, Tif::Ioc));
         assert!(matches!(st, PlaceStatus::Filled { .. }), "{st:?}");
     }
+    // A share pays at most 1 USDC: a price of 1 or more is refused (within 80% of 0.745, so
+    // only the outcome bound stops it; it would otherwise cross the 0.75 ask).
+    for px in [dec!(1), dec!(1.2)] {
+        let msg = h.err(A, limit("#538921", Side::Bid, px, dec!(1), Tif::Gtc));
+        assert_eq!(msg, "Order has invalid price.", "{px}");
+    }
     // A resting bid that settlement must cancel.
     let (st, _) = h.place(
         A,
         limit("#538920", Side::Bid, dec!(0.2), dec!(100), Tif::Gtc),
     );
     assert!(matches!(st, PlaceStatus::Resting { .. }), "{st:?}");
-    // 100 × 0.26 + 40 × 0.75 = 56 spent; buy fees are in the shares and truncate to 0 here.
+    // 100 × 0.26 + 40 × 0.75 = 56 spent. Opening is free: all 100 shares arrive (the spot rate
+    // would take 0.045 of a share, which truncates to 0 anyway; see the large buy below).
     assert_eq!(balance(&h, "USDC").0, dec!(944));
     assert_eq!(balance(&h, "+538920").0, dec!(100));
 
@@ -564,4 +571,37 @@ fn a_settled_outcome_pays_each_side_and_stops_trading() {
         limit("#538920", Side::Bid, dec!(0.2), dec!(100), Tif::Gtc),
     );
     assert!(!msg.is_empty());
+}
+
+#[test]
+fn opening_an_outcome_position_pays_no_fee() {
+    let mut h = harness();
+    let mut side = spot("#538920", 0, token("+538920", 100_538_920, 0, 0));
+    side.asset_id = 100_538_920;
+    let mut all = assets();
+    all.push(side);
+    h.ev(MarketEvent::Meta {
+        time_ms: 1001,
+        assets: all,
+    });
+    h.ev(book(
+        "#538920",
+        1001,
+        &[(dec!(0.25), dec!(100000))],
+        &[(dec!(0.26), dec!(100000))],
+    ));
+    transfer(&mut h, perp(""), Pool::Spot, dec!(9000));
+    // 10000 shares: at the spot taker rate the fee would be several whole shares.
+    let (_, fx) = h.place(
+        A,
+        limit("#538920", Side::Bid, dec!(0.26), dec!(10000), Tif::Ioc),
+    );
+    assert_eq!(one_fill(&fx).fee, dec!(0));
+    assert_eq!(balance(&h, "+538920").0, dec!(10000));
+    // Closing pays the spot taker rate, in USDC.
+    let (_, fx) = h.place(
+        A,
+        limit("#538920", Side::Ask, dec!(0.25), dec!(10000), Tif::Ioc),
+    );
+    assert!(one_fill(&fx).fee > dec!(0));
 }

@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
-use sb_core::{AssetMeta, Level, MarginTier, MarketEvent, Side};
+use sb_core::{AssetMeta, Level, MarginTier, MarketEvent, Side, SpotPairMeta, SpotToken};
 use sb_engine::{
-    Command, Effect, Engine, EngineConfig, Grouping, OrderKind, OrderRequest, Submission, Tif,
+    Command, Effect, Engine, EngineConfig, Grouping, OrderKind, OrderRequest, Pool, Submission,
+    Tif, TokenRef,
 };
 use sb_recorder::{
     AnnotationKind, AnnotationRequest, Entry, Input, Recorder, RecorderConfig, Session,
@@ -47,6 +48,28 @@ fn btc() -> AssetMeta {
         spot: None,
         deployer_fee_scale: None,
         growth_mode: false,
+    }
+}
+
+/// The Yes side of HIP-4 outcome 52: coin `#520`, token `+520`, USDC-quoted whole shares.
+fn yes_520() -> AssetMeta {
+    let token = |name: &str, index: u32, sz: u32, wei: u32| SpotToken {
+        index,
+        name: name.into(),
+        sz_decimals: sz,
+        wei_decimals: wei,
+    };
+    AssetMeta {
+        coin: "#520".into(),
+        asset_id: 100_000_520,
+        sz_decimals: 0,
+        max_leverage: 1,
+        margin_tiers: vec![],
+        spot: Some(SpotPairMeta {
+            base: token("+520", 100_000_520, 0, 0),
+            quote: token("USDC", 0, 8, 8),
+        }),
+        ..btc()
     }
 }
 
@@ -260,6 +283,52 @@ fn record_with(
                 },
             );
         }
+        // An outcome is listed, A buys 50 Yes shares, and it settles Yes (fraction 1).
+        if i == 100 {
+            s.ev(MarketEvent::Meta {
+                time_ms: t,
+                assets: vec![btc(), yes_520()],
+            });
+            s.ev(MarketEvent::Book {
+                coin: "#520".into(),
+                time_ms: t,
+                bids: levels(&[(dec!(0.55), dec!(500))]),
+                asks: levels(&[(dec!(0.56), dec!(500))]),
+            });
+            s.execute(
+                A,
+                Command::Transfer {
+                    from: Pool::Perp(String::new()),
+                    to: Pool::Spot,
+                    token: TokenRef {
+                        name: "USDC".into(),
+                        index: 0,
+                    },
+                    amount: dec!(100),
+                },
+            );
+            let Command::Order { mut orders, .. } =
+                order(Side::Bid, dec!(0.57), dec!(50), Tif::Ioc, None)
+            else {
+                unreachable!()
+            };
+            orders[0].coin = "#520".into();
+            s.execute(
+                A,
+                Command::Order {
+                    orders,
+                    grouping: Grouping::Na,
+                    builder: None,
+                },
+            );
+        }
+        if i == 160 {
+            s.ev(MarketEvent::OutcomeSettled {
+                time_ms: t,
+                outcome: 52,
+                settle_fraction: dec!(1),
+            });
+        }
         if i == 60 {
             s.input(Input::SetMark {
                 coin: "BTC".into(),
@@ -351,6 +420,19 @@ fn a_recorded_session_replays_to_the_identical_state() {
         "the TWAP start is recorded: {twap:?}"
     );
     assert!(twap.contains(&(false, true)), "a slice filled: {twap:?}");
+    // The outcome settlement is a recorded event, and the payout is in the replayed state.
+    assert!(session.steps_iter().map(|s| s.unwrap()).any(|s| matches!(
+        s.input,
+        Input::Event(MarketEvent::OutcomeSettled { outcome: 52, .. })
+    )));
+    let spot = |token: &str| last.spot_balances(A).into_iter().find(|b| b.0 == token);
+    assert!(
+        spot("+520").is_none_or(|b| b.1.total.is_zero()),
+        "{:?}",
+        spot("+520")
+    );
+    // 100 USDC in, 50 shares bought at 0.56 (28 USDC) and paid 1 each at settlement: 122.
+    assert_eq!(spot("USDC").map(|b| b.1.total), Some(dec!(122)));
     assert_eq!(twap.last(), Some(&(true, false)), "the cancel: {twap:?}");
 }
 

@@ -30,12 +30,20 @@ confirm.
   `settledOutcome`; its `settleFraction` becomes a `MarketEvent::OutcomeSettled`, recorded and
   replayed like any event. Side 0 pays the fraction per share, side 1 pays the rest, open orders
   are canceled and both coins stop trading.
-- **Approximations.**
-  - **Fees:** the spot fee path is used. On whole-share buys the fee truncates to 0, which matches
-    HIP-4's free opening.
-  - **Price bounds:** prices are not checked against the 0.001 to 0.999 range.
-  - **Recordings and questions:** settlement depends on the live feed, and question (multi-outcome)
-    grouping is not shown.
+- **Price bound.** Outcome prices must be strictly between 0 and 1 ("Order has invalid price."
+  otherwise). Some guides give 0.001 to 0.999, but on 2026-12-16 mainnet books held resting orders
+  at 0.0002 and 0.9998, so only the open interval is enforced.
+- **Fees.** Opening (a buy) is free. A sell pays the spot taker or maker rate in USDC.
+  Hyperliquid's HIP-4 page says outcome fees are zero for initial testing, and secondary sources
+  say only closing and settling pay. The closing rate is not published, so the spot rate stands in.
+- **Recordings.** `MarketEvent::OutcomeSettled` is recorded and replays to the same payout
+  (`crates/sb-recorder/tests/session.rs`).
+- **Not built.**
+  - Question actions: split, merge, negate and early No redemption.
+  - The `outcomeMetaUpdates` channel.
+  - A settlement fee.
+  - The merged Yes/No book: each side matches against its own mirrored book.
+  `outcomeMeta` itself (questions included) is answered from mainnet.
 
 ## Mechanics [DOCS]
 
