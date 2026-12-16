@@ -83,6 +83,24 @@ enum Cmd {
         /// Bearer token for the admin API, if the server has one.
         #[arg(long, value_name = "TOKEN", env = "SHADOWBOOK_ADMIN_TOKEN")]
         admin_token: Option<String>,
+        /// Refuse any order whose size x price is over this many USDC.
+        #[arg(long, value_name = "USDC")]
+        max_order_notional: Option<Decimal>,
+        /// Only these coins may be traded (comma-separated, e.g. BTC,ETH).
+        #[arg(long, value_name = "COINS", value_delimiter = ',')]
+        coins: Option<Vec<String>>,
+        /// Refuse orders that would grow a position past this many USDC.
+        #[arg(long, value_name = "USDC")]
+        max_position_notional: Option<Decimal>,
+        /// Refuse set_leverage above this.
+        #[arg(long, value_name = "X")]
+        max_leverage: Option<u64>,
+        /// Refuse orders that would leave more than this many resting.
+        #[arg(long, value_name = "N")]
+        max_open_orders: Option<usize>,
+        /// Refuse prices more than this many basis points through the mid.
+        #[arg(long, value_name = "BPS")]
+        price_band_bps: Option<u64>,
     },
 
     /// List the recorded sessions in a directory.
@@ -686,7 +704,23 @@ async fn main() -> anyhow::Result<()> {
             url,
             key_file,
             admin_token,
-        } => mcp(url, &key_file, admin_token).await,
+            max_order_notional,
+            coins,
+            max_position_notional,
+            max_leverage,
+            max_open_orders,
+            price_band_bps,
+        } => {
+            let limits = sb_mcp::RiskLimits {
+                max_order_notional,
+                coins,
+                max_position_notional,
+                max_leverage,
+                max_open_orders,
+                price_band_bps,
+            };
+            mcp(url, &key_file, admin_token, limits).await
+        }
     }
 }
 
@@ -696,7 +730,12 @@ Examples:
   claude mcp add shadowbook -- shadowbook mcp
   shadowbook mcp --key-file ./agent-a.key  # a second agent, a second paper account";
 
-async fn mcp(url: String, key_file: &str, admin_token: Option<String>) -> anyhow::Result<()> {
+async fn mcp(
+    url: String,
+    key_file: &str,
+    admin_token: Option<String>,
+    limits: sb_mcp::RiskLimits,
+) -> anyhow::Result<()> {
     let path = match key_file.strip_prefix("~/") {
         Some(rest) => PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(rest),
         None => PathBuf::from(key_file),
@@ -706,6 +745,7 @@ async fn mcp(url: String, key_file: &str, admin_token: Option<String>) -> anyhow
         url,
         key,
         admin_token,
+        limits,
     };
     sb_mcp::serve_stdio(cfg).await.map_err(anyhow::Error::msg)
 }

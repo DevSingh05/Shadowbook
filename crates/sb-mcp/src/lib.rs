@@ -11,7 +11,7 @@
 //! never be mistaken for real trading.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rust_decimal::prelude::*;
@@ -36,6 +36,25 @@ pub struct McpConfig {
     pub key: [u8; 32],
     /// Bearer token for the admin API, when the server was started with one.
     pub admin_token: Option<String>,
+    /// Limits the operator puts on the agent's orders.
+    pub limits: RiskLimits,
+}
+
+/// Limits on what the agent may send, checked before an order leaves the MCP server.
+#[derive(Debug, Clone, Default)]
+pub struct RiskLimits {
+    /// Largest size x price of one order, in USDC.
+    pub max_order_notional: Option<Decimal>,
+    /// The only coins the agent may trade.
+    pub coins: Option<Vec<String>>,
+    /// Largest position, size x price in USDC, an order may grow to.
+    pub max_position_notional: Option<Decimal>,
+    /// Highest leverage `set_leverage` may set.
+    pub max_leverage: Option<u64>,
+    /// Most resting orders at once (bracket legs count).
+    pub max_open_orders: Option<usize>,
+    /// Refuse a price more than this many basis points through the mid.
+    pub price_band_bps: Option<u64>,
 }
 
 /// Reads a hex private key from `path`, or creates a random one there (mode 0600 on Unix).
@@ -130,6 +149,7 @@ pub struct Session {
     http: reqwest::Client,
     address: String,
     last_nonce: AtomicU64,
+    halted: AtomicBool,
 }
 
 impl Session {
@@ -146,6 +166,7 @@ impl Session {
             http: reqwest::Client::new(),
             address,
             last_nonce: AtomicU64::new(0),
+            halted: AtomicBool::new(false),
         })
     }
 
@@ -245,15 +266,164 @@ impl Session {
             "place_order" => self.place_order(args).await,
             "cancel_order" => {
                 let coin = string_arg(args, "coin")?;
+                let asset = self.asset(&coin).await?.index;
+                let action = match (
+                    args.get("oid").and_then(Value::as_u64),
+                    args.get("cloid").and_then(Value::as_str),
+                ) {
+                    (Some(oid), _) => {
+                        json!({"type": "cancel", "cancels": [{"a": asset, "o": oid}]})
+                    }
+                    (None, Some(cloid)) => json!({"type": "cancelByCloid",
+                        "cancels": [{"asset": asset, "cloid": cloid_arg(cloid)?}]}),
+                    (None, None) => return Err("give \"oid\" or \"cloid\"".into()),
+                };
+                Ok(json!({"response": self.exchange(action).await?}))
+            }
+            "cancel_all" => self.cancel_all(args).await,
+            "preview_order" => self.preview_order(args).await,
+            "estimate_fill" => {
+                let coin = string_arg(args, "coin")?;
+                let is_buy = side_arg(args)?;
+                let asset = self.asset(&coin).await?;
+                let size = match (args.get("size"), args.get("size_usd")) {
+                    (Some(v), _) if !v.is_null() => {
+                        decimal_arg(args, "size")?.parse().unwrap_or_default()
+                    }
+                    (_, Some(v)) if !v.is_null() => {
+                        let usd: Decimal =
+                            decimal_arg(args, "size_usd")?.parse().unwrap_or_default();
+                        (usd / self.mid(&coin).await?)
+                            .round_dp_with_strategy(asset.sz_decimals, RoundingStrategy::ToZero)
+                    }
+                    _ => return Err("give \"size\" or \"size_usd\"".into()),
+                };
+                self.walk(&coin, is_buy, size).await
+            }
+            "close_all" => {
+                if args.get("confirm").and_then(Value::as_bool) != Some(true) {
+                    return Err("close_all cancels every order and closes every position; call it again with confirm: true".into());
+                }
+                let cancelled = self.cancel_all(&json!({})).await?;
+                let state = self
+                    .info(json!({"type": "clearinghouseState", "user": self.address}))
+                    .await?;
+                let coins: Vec<String> = state["assetPositions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|p| p["position"]["coin"].as_str().map(str::to_string))
+                    .collect();
+                let mut closed = Vec::new();
+                for coin in coins {
+                    let r = self.close_position(&json!({"coin": coin})).await;
+                    closed.push(
+                        json!({"coin": coin, "result": r.unwrap_or_else(|e| json!({"error": e}))}),
+                    );
+                }
+                Ok(json!({"cancelled": cancelled["cancelled"], "closed": closed}))
+            }
+            "halt_trading" => {
+                self.halted.store(true, Ordering::Relaxed);
+                let cancelled = self.cancel_all(&json!({})).await?;
+                Ok(json!({"halted": true, "cancelled": cancelled["cancelled"],
+                          "note": "only reduce-only orders, cancels and closes are allowed until the operator restarts the MCP server"}))
+            }
+            "get_recent_trades" => {
+                let coin = string_arg(args, "coin")?;
+                let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
+                let trades = self
+                    .info(json!({"type": "recentTrades", "coin": coin}))
+                    .await?;
+                // Newest first whatever order upstream or the replay cache uses.
+                let mut rows: Vec<Value> = trades.as_array().cloned().unwrap_or_default();
+                rows.sort_by_key(|t| std::cmp::Reverse((t["time"].as_u64(), t["tid"].as_u64())));
+                let rows: Vec<Value> = rows
+                    .iter()
+                    .take(limit)
+                    .map(|t| json!({"time": t["time"], "px": t["px"], "sz": t["sz"], "side": t["side"]}))
+                    .collect();
+                Ok(json!({"coin": coin, "trades": rows}))
+            }
+            "list_markets" => self.list_markets(args).await,
+            "get_performance" => self.performance().await,
+            "wait_for" => self.wait_for(args).await,
+            "modify_order" => self.modify_order(args).await,
+            "close_position" => self.close_position(args).await,
+            "set_position_tpsl" => self.set_position_tpsl(args).await,
+            "get_candles" => self.candles(args).await,
+            "get_funding_history" => {
+                let coin = string_arg(args, "coin")?;
+                let hours = args
+                    .get("hours")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(24)
+                    .clamp(1, 500);
+                let start = now_ms().saturating_sub(hours * 3_600_000);
+                let rows = self
+                    .info(json!({"type": "fundingHistory", "coin": coin, "startTime": start}))
+                    .await?;
+                Ok(json!({"coin": coin, "funding": rows}))
+            }
+            "get_my_funding" => {
+                let hours = args
+                    .get("hours")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(24)
+                    .clamp(1, 2000);
+                let start = now_ms().saturating_sub(hours * 3_600_000);
+                let rows = self
+                    .info(json!({"type": "userFunding", "user": self.address, "startTime": start}))
+                    .await?;
+                Ok(json!({"payments": rows}))
+            }
+            "get_order_status" => {
                 let oid = args
                     .get("oid")
                     .and_then(Value::as_u64)
                     .ok_or("\"oid\" must be an order id")?;
-                let asset = self.asset(&coin).await?.index;
-                let action = json!({"type": "cancel", "cancels": [{"a": asset, "o": oid}]});
+                let status = self
+                    .info(json!({"type": "orderStatus", "user": self.address, "oid": oid}))
+                    .await?;
+                Ok(json!({"status": status}))
+            }
+            "schedule_cancel" => {
+                let action = match args.get("seconds").and_then(Value::as_u64) {
+                    Some(secs) => json!({"type": "scheduleCancel", "time": now_ms() + secs * 1000}),
+                    None => json!({"type": "scheduleCancel"}),
+                };
                 Ok(json!({"response": self.exchange(action).await?}))
             }
-            "cancel_all" => self.cancel_all(args).await,
+            "update_isolated_margin" => {
+                let coin = string_arg(args, "coin")?;
+                let amount: Decimal = match args.get("amount") {
+                    Some(Value::String(s)) => {
+                        s.parse().map_err(|_| "\"amount\" must be a decimal")?
+                    }
+                    Some(Value::Number(n)) => n
+                        .to_string()
+                        .parse()
+                        .map_err(|_| "\"amount\" must be a decimal")?,
+                    _ => return Err("\"amount\" must be a decimal; negative removes margin".into()),
+                };
+                let ntli = (amount * Decimal::from(1_000_000))
+                    .round()
+                    .to_i64()
+                    .ok_or("\"amount\" is out of range")?;
+                let asset = self.asset(&coin).await?.index;
+                let action = json!({"type": "updateIsolatedMargin", "asset": asset, "isBuy": true, "ntli": ntli});
+                Ok(json!({"response": self.exchange(action).await?}))
+            }
+            "get_risk_limits" => Ok(json!({"limits": {
+                "max_order_notional": self.cfg.limits.max_order_notional.map(|d| d.to_string()),
+                "coins": self.cfg.limits.coins,
+                "max_position_notional": self.cfg.limits.max_position_notional.map(|d| d.to_string()),
+                "max_leverage": self.cfg.limits.max_leverage,
+                "max_open_orders": self.cfg.limits.max_open_orders,
+                "price_band_bps": self.cfg.limits.price_band_bps,
+                "halted": self.halted.load(Ordering::Relaxed),
+                "set_by": "the operator, with shadowbook mcp flags; tools cannot change them",
+            }})),
             "set_leverage" => {
                 let coin = string_arg(args, "coin")?;
                 let leverage = args
@@ -261,6 +431,13 @@ impl Session {
                     .and_then(Value::as_u64)
                     .ok_or("\"leverage\" must be a whole number")?;
                 let cross = args.get("cross").and_then(Value::as_bool).unwrap_or(true);
+                if let Some(max) = self.cfg.limits.max_leverage
+                    && leverage > max
+                {
+                    return Err(format!(
+                        "blocked by risk limits: leverage {leverage} is over max_leverage {max}"
+                    ));
+                }
                 let asset = self.asset(&coin).await?.index;
                 let action = json!({
                     "type": "updateLeverage", "asset": asset, "isCross": cross, "leverage": leverage,
@@ -274,6 +451,9 @@ impl Session {
                 Ok(json!({"account": row}))
             }
             "paper_reset_account" => {
+                if args.get("confirm").and_then(Value::as_bool) != Some(true) {
+                    return Err("paper_reset_account wipes positions, orders and fills; call it again with confirm: true".into());
+                }
                 let body = match args.get("balance") {
                     None | Some(Value::Null) => json!({}),
                     Some(_) => json!({"balance": decimal_arg(args, "balance")?}),
@@ -362,60 +542,139 @@ impl Session {
         }))
     }
 
-    async fn place_order(&self, args: &Value) -> Result<Value, String> {
+    /// Turns `place_order` arguments into the wire order(s), without sending anything. Shared
+    /// by `place_order` and `preview_order`.
+    async fn build_order(&self, args: &Value) -> Result<Built, String> {
         let coin = string_arg(args, "coin")?;
-        let is_buy = match string_arg(args, "side")?.to_ascii_lowercase().as_str() {
-            "buy" | "b" | "long" => true,
-            "sell" | "s" | "a" | "short" => false,
-            other => return Err(format!("\"side\" must be buy or sell, not {other}")),
-        };
-        let size = decimal_arg(args, "size")?;
+        let is_buy = side_arg(args)?;
         let reduce_only = args
             .get("reduce_only")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let has_price = args.get("price").is_some_and(|p| !p.is_null());
+        let given = |k: &str| args.get(k).is_some_and(|v| !v.is_null());
+        let asset = self.asset(&coin).await?;
+        let trigger_px = if given("trigger_px") {
+            Some(decimal_arg(args, "trigger_px")?)
+        } else {
+            None
+        };
         let order_type = args
             .get("order_type")
             .and_then(Value::as_str)
-            .unwrap_or(if has_price { "limit" } else { "market" });
-        let asset = self.asset(&coin).await?;
-        let (price, tif) = match order_type {
-            "limit" => {
+            .unwrap_or(if given("price") { "limit" } else { "market" });
+        let (price, t, taker) = match (order_type, &trigger_px) {
+            (_, Some(tp)) => {
+                let tpsl = args.get("tpsl").and_then(Value::as_str).unwrap_or("sl");
+                if !["tp", "sl"].contains(&tpsl) {
+                    return Err("\"tpsl\" must be tp or sl".into());
+                }
+                let is_market = !given("price");
+                let px = if is_market {
+                    tp.clone()
+                } else {
+                    decimal_arg(args, "price")?
+                };
+                let t = json!({"trigger": {"isMarket": is_market, "triggerPx": tp, "tpsl": tpsl}});
+                (px, t, false)
+            }
+            ("limit", None) => {
                 let tif = args.get("tif").and_then(Value::as_str).unwrap_or("Gtc");
                 if !["Gtc", "Alo", "Ioc"].contains(&tif) {
                     return Err("\"tif\" must be Gtc, Alo or Ioc".into());
                 }
-                (decimal_arg(args, "price")?, tif)
+                let px = decimal_arg(args, "price")?;
+                (px, json!({"limit": {"tif": tif}}), tif == "Ioc")
             }
-            "market" => {
-                let slippage = match args.get("slippage") {
-                    None | Some(Value::Null) => Decimal::new(5, 2),
-                    Some(_) => decimal_arg(args, "slippage")?.parse().unwrap_or_default(),
-                };
-                let mids = self.info(json!({"type": "allMids"})).await?;
-                let mid: Decimal = mids[&coin]
-                    .as_str()
-                    .and_then(|m| m.parse().ok())
-                    .ok_or_else(|| format!("no mid price for {coin}"))?;
-                let factor = if is_buy {
-                    Decimal::ONE + slippage
-                } else {
-                    Decimal::ONE - slippage
-                };
-                (market_price(mid * factor, asset.sz_decimals), "Ioc")
+            ("market", None) => {
+                let px = self.market_px(&coin, is_buy, args, &asset).await?;
+                (px, json!({"limit": {"tif": "Ioc"}}), true)
             }
-            other => {
+            (other, None) => {
                 return Err(format!(
                     "\"order_type\" must be limit or market, not {other}"
                 ));
             }
         };
-        let order = json!({
-            "a": asset.index, "b": is_buy, "p": price, "s": size, "r": reduce_only,
-            "t": {"limit": {"tif": tif}},
+        let px: Decimal = price.parse().map_err(|_| format!("bad price {price}"))?;
+        let size = match (given("size"), given("size_usd")) {
+            (true, false) => decimal_arg(args, "size")?,
+            (false, true) => {
+                let usd: Decimal = decimal_arg(args, "size_usd")?.parse().unwrap_or_default();
+                // Priced at the mid for a market order, at the limit otherwise; rounded down.
+                let at = if order_type == "market" && trigger_px.is_none() {
+                    self.mid(&coin).await?
+                } else {
+                    px
+                };
+                let sz = (usd / at)
+                    .round_dp_with_strategy(asset.sz_decimals, RoundingStrategy::ToZero)
+                    .normalize();
+                if sz.is_zero() {
+                    return Err(format!(
+                        "{usd} USDC is less than one size step ({} decimals) of {coin}",
+                        asset.sz_decimals
+                    ));
+                }
+                sz.to_string()
+            }
+            _ => return Err("give exactly one of \"size\" (coin units) or \"size_usd\"".into()),
+        };
+        let mut order = json!({
+            "a": asset.index, "b": is_buy, "p": price, "s": size, "r": reduce_only, "t": t,
         });
-        let action = json!({"type": "order", "orders": [order], "grouping": "na"});
+        if let Some(cloid) = args.get("cloid").and_then(Value::as_str) {
+            order["c"] = json!(cloid_arg(cloid)?);
+        }
+        // Take-profit and stop-loss legs make a `normalTpsl` bracket: they wait for the parent
+        // to fill, then protect what it opened.
+        let mut legs = Vec::new();
+        for (key, tpsl) in [("take_profit", "tp"), ("stop_loss", "sl")] {
+            if given(key) {
+                let leg_px = decimal_arg(args, key)?;
+                let lp: Decimal = leg_px.parse().unwrap_or_default();
+                // On the right side of the entry, or the leg fires at once.
+                let wrong = match (tpsl, is_buy) {
+                    ("tp", true) | ("sl", false) => lp <= px,
+                    _ => lp >= px,
+                };
+                if wrong && trigger_px.is_none() {
+                    let want = if (tpsl == "tp") == is_buy {
+                        "above"
+                    } else {
+                        "below"
+                    };
+                    return Err(format!(
+                        "{key} {leg_px} must be {want} the entry price {price} for a {} order",
+                        if is_buy { "buy" } else { "sell" }
+                    ));
+                }
+                legs.push(trigger_order(asset.index, !is_buy, &leg_px, &size, tpsl));
+            }
+        }
+        Ok(Built {
+            coin,
+            is_buy,
+            size: size.parse().unwrap_or_default(),
+            px,
+            reduce_only,
+            taker,
+            order,
+            legs,
+        })
+    }
+
+    async fn place_order(&self, args: &Value) -> Result<Value, String> {
+        let built = self.build_order(args).await?;
+        self.guard(&built).await?;
+        let price = built.order["p"].clone();
+        let mut orders = vec![built.order];
+        let grouping = if built.legs.is_empty() {
+            "na"
+        } else {
+            "normalTpsl"
+        };
+        orders.extend(built.legs);
+        let action = json!({"type": "order", "orders": orders, "grouping": grouping});
         let response = self.exchange(action).await?;
         let mut answer = json!({"response": response, "sentPx": price});
         // A resting order: say where it sits in the queue, which no real venue can tell you.
@@ -427,6 +686,589 @@ impl Session {
             answer["queue"] = row["queue"].clone();
         }
         Ok(answer)
+    }
+
+    /// What taking `size` from the book now would cost: average and worst price, slippage
+    /// from the mid in basis points, and what the visible book cannot fill.
+    async fn walk(&self, coin: &str, is_buy: bool, size: Decimal) -> Result<Value, String> {
+        if size <= Decimal::ZERO {
+            return Err("size must be above 0".into());
+        }
+        let book = self.info(json!({"type": "l2Book", "coin": coin})).await?;
+        let side = if is_buy { 1 } else { 0 };
+        let level = |l: &Value, k: &str| l[k].as_str().and_then(|v| v.parse::<Decimal>().ok());
+        let best = |i: usize| book["levels"][i].get(0).and_then(|l| level(l, "px"));
+        let mid = match (best(0), best(1)) {
+            (Some(b), Some(a)) => (b + a) / Decimal::TWO,
+            _ => return Err(format!("no two-sided book for {coin}")),
+        };
+        let (mut left, mut cost, mut worst, mut levels) = (size, Decimal::ZERO, None, 0);
+        for l in book["levels"][side].as_array().into_iter().flatten() {
+            if left.is_zero() {
+                break;
+            }
+            let (Some(px), Some(sz)) = (level(l, "px"), level(l, "sz")) else {
+                continue;
+            };
+            let take = left.min(sz);
+            cost += take * px;
+            left -= take;
+            worst = Some(px);
+            levels += 1;
+        }
+        let filled = size - left;
+        let avg = if filled.is_zero() {
+            None
+        } else {
+            Some(cost / filled)
+        };
+        let bps = avg.map(|a| ((a - mid) / mid * Decimal::from(10_000)).abs().round_dp(2));
+        Ok(json!({
+            "coin": coin, "side": if is_buy { "buy" } else { "sell" },
+            "size": size.normalize().to_string(),
+            "mid": mid.normalize().to_string(),
+            "avgPx": avg.map(|a| a.round_dp(8).normalize().to_string()),
+            "worstPx": worst.map(|w| w.normalize().to_string()),
+            "slippageBps": bps.map(|b| b.normalize().to_string()),
+            "levelsUsed": levels,
+            "notional": cost.round_dp(2).normalize().to_string(),
+            "unfilled": left.normalize().to_string(),
+            "note": "visible book only (20 levels a side); paper fills walk the same book",
+        }))
+    }
+
+    async fn preview_order(&self, args: &Value) -> Result<Value, String> {
+        let o = self.build_order(args).await?;
+        let blocked = self.guard(&o).await.err();
+        let notional = o.size * o.px;
+        let fees = self
+            .info(json!({"type": "userFees", "user": self.address}))
+            .await?;
+        let rate = |k: &str| fees[k].as_str().and_then(|r| r.parse::<Decimal>().ok());
+        let mut answer = json!({
+            "order": o.order, "legs": o.legs,
+            "notionalAtLimitPx": notional.round_dp(2).normalize().to_string(),
+            "wouldBeBlocked": blocked,
+            "sent": false,
+        });
+        if o.order["t"].get("trigger").is_some() {
+            answer["kind"] = json!("trigger: rests until the mark crosses triggerPx");
+        } else if o.taker {
+            let walk = self.walk(&o.coin, o.is_buy, o.size).await?;
+            let fee = rate("userCrossRate").map(|r| {
+                (walk["notional"]
+                    .as_str()
+                    .and_then(|n| n.parse::<Decimal>().ok())
+                    .unwrap_or(notional)
+                    * r)
+                    .round_dp(4)
+                    .normalize()
+                    .to_string()
+            });
+            answer["kind"] = json!("taker: fills now against the book, up to the limit price");
+            answer["fill"] = walk;
+            answer["estFee"] = json!(fee);
+        } else {
+            // Would it cross? Otherwise, how much already rests at that price ahead of it.
+            let book = self.info(json!({"type": "l2Book", "coin": o.coin})).await?;
+            let px_of = |l: &Value| l["px"].as_str().and_then(|v| v.parse::<Decimal>().ok());
+            let opposite_best = book["levels"][if o.is_buy { 1 } else { 0 }]
+                .get(0)
+                .and_then(px_of);
+            let crosses =
+                opposite_best.is_some_and(|b| if o.is_buy { o.px >= b } else { o.px <= b });
+            let same = book["levels"][if o.is_buy { 0 } else { 1 }]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let ahead = same
+                .iter()
+                .find(|l| px_of(l) == Some(o.px))
+                .map_or("0".to_string(), |l| {
+                    l["sz"].as_str().unwrap_or("0").to_string()
+                });
+            answer["kind"] = json!(if crosses {
+                "crosses the spread: fills as taker (Alo would be rejected)"
+            } else {
+                "maker: rests in the book"
+            });
+            answer["sizeAheadAtPrice"] = json!(ahead);
+            answer["estFee"] = json!(
+                rate("userAddRate").map(|r| (notional * r).round_dp(4).normalize().to_string())
+            );
+        }
+        Ok(answer)
+    }
+
+    async fn list_markets(&self, args: &Value) -> Result<Value, String> {
+        let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
+        let sort = args
+            .get("sort_by")
+            .and_then(Value::as_str)
+            .unwrap_or("volume");
+        let both = self.info(json!({"type": "metaAndAssetCtxs"})).await?;
+        let universe = both[0]["universe"].as_array().cloned().unwrap_or_default();
+        let ctxs = both[1].as_array().cloned().unwrap_or_default();
+        let num = |v: &Value| {
+            v.as_str()
+                .and_then(|s| s.parse::<f64>().ok())
+                .unwrap_or(0.0)
+        };
+        let mut rows: Vec<Value> = universe
+            .iter()
+            .zip(ctxs.iter())
+            .filter(|(u, _)| u["isDelisted"] != true)
+            .map(|(u, c)| {
+                let (m, p) = (num(&c["markPx"]), num(&c["prevDayPx"]));
+                let change = (p > 0.0).then(|| format!("{:.2}%", (m / p - 1.0) * 100.0));
+                json!({
+                    "coin": u["name"], "maxLeverage": u["maxLeverage"], "szDecimals": u["szDecimals"],
+                    "markPx": c["markPx"], "midPx": c["midPx"], "funding": c["funding"],
+                    "openInterest": c["openInterest"], "dayNtlVlm": c["dayNtlVlm"],
+                    "change24h": change,
+                })
+            })
+            .collect();
+        let key = |r: &Value| -> f64 {
+            match sort {
+                "funding" => num(&r["funding"]).abs(),
+                "open_interest" => num(&r["openInterest"]) * num(&r["markPx"]),
+                _ => num(&r["dayNtlVlm"]),
+            }
+        };
+        if !["volume", "funding", "open_interest"].contains(&sort) {
+            return Err("\"sort_by\" must be volume, funding or open_interest".into());
+        }
+        rows.sort_by(|a, b| key(b).total_cmp(&key(a)));
+        rows.truncate(limit);
+        Ok(json!({"sortedBy": sort, "markets": rows}))
+    }
+
+    /// Session numbers from the account's fills: realized PnL, fees, volume, maker share, win
+    /// rate of closing fills, and the current account value.
+    async fn performance(&self) -> Result<Value, String> {
+        let fills = self
+            .info(json!({"type": "userFills", "user": self.address}))
+            .await?;
+        let state = self
+            .info(json!({"type": "clearinghouseState", "user": self.address}))
+            .await?;
+        let d = |v: &Value| {
+            v.as_str()
+                .and_then(|s| s.parse::<Decimal>().ok())
+                .unwrap_or_default()
+        };
+        let (mut pnl, mut fees, mut volume, mut maker_volume) =
+            (Decimal::ZERO, Decimal::ZERO, Decimal::ZERO, Decimal::ZERO);
+        let (mut wins, mut closes, mut n) = (0u64, 0u64, 0u64);
+        for f in fills.as_array().into_iter().flatten() {
+            n += 1;
+            let closed = d(&f["closedPnl"]);
+            pnl += closed;
+            fees += d(&f["fee"]);
+            let notional = d(&f["px"]) * d(&f["sz"]);
+            volume += notional;
+            if f["crossed"] == false {
+                maker_volume += notional;
+            }
+            if f["dir"].as_str().is_some_and(|s| s.starts_with("Close")) {
+                closes += 1;
+                if closed > Decimal::ZERO {
+                    wins += 1;
+                }
+            }
+        }
+        let unrealized: Decimal = state["assetPositions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|p| d(&p["position"]["unrealizedPnl"]))
+            .sum();
+        let share = |a: Decimal, b: Decimal| {
+            if b.is_zero() {
+                None
+            } else {
+                Some(format!(
+                    "{:.1}%",
+                    (a / b * Decimal::ONE_HUNDRED).round_dp(1)
+                ))
+            }
+        };
+        Ok(json!({
+            "fills": n,
+            "realizedPnl": pnl.round_dp(4).normalize().to_string(),
+            "fees": fees.round_dp(4).normalize().to_string(),
+            "netRealized": (pnl - fees).round_dp(4).normalize().to_string(),
+            "unrealizedPnl": unrealized.round_dp(4).normalize().to_string(),
+            "volume": volume.round_dp(2).normalize().to_string(),
+            "makerShare": share(maker_volume, volume),
+            "winRate": share(Decimal::from(wins), Decimal::from(closes)),
+            "closingFills": closes,
+            "accountValue": state["marginSummary"]["accountValue"],
+            "note": "fills the server keeps (latest 2000); for drawdown and queue-model share run `shadowbook report`",
+        }))
+    }
+
+    /// Waits up to `timeout_secs` for an order to leave the book (filled or canceled) or for
+    /// the mid to cross a price, polling twice a second.
+    async fn wait_for(&self, args: &Value) -> Result<Value, String> {
+        let timeout = args
+            .get("timeout_secs")
+            .and_then(Value::as_u64)
+            .unwrap_or(30)
+            .clamp(1, 120);
+        let oid = args.get("oid").and_then(Value::as_u64);
+        let cross = match (args.get("coin").and_then(Value::as_str), args.get("price")) {
+            (Some(c), Some(p)) if !p.is_null() => Some((
+                c.to_string(),
+                decimal_arg(args, "price")?
+                    .parse::<Decimal>()
+                    .unwrap_or_default(),
+            )),
+            _ => None,
+        };
+        if oid.is_none() && cross.is_none() {
+            return Err("give \"oid\" to wait for an order, or \"coin\" and \"price\" to wait for the mid to reach a price".into());
+        }
+        let start_mid = match &cross {
+            Some((c, _)) => Some(self.mid(c).await?),
+            None => None,
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout);
+        loop {
+            if let Some(oid) = oid {
+                let st = self
+                    .info(json!({"type": "orderStatus", "user": self.address, "oid": oid}))
+                    .await?;
+                let status = st["order"]["status"].as_str().unwrap_or("unknown");
+                if status != "open" && status != "unknown" {
+                    return Ok(
+                        json!({"event": "order", "oid": oid, "status": status, "order": st["order"]["order"]}),
+                    );
+                }
+            }
+            if let (Some((coin, px)), Some(m0)) = (&cross, start_mid) {
+                let m = self.mid(coin).await?;
+                if (m0 <= *px && m >= *px) || (m0 >= *px && m <= *px) {
+                    return Ok(
+                        json!({"event": "price", "coin": coin, "mid": m.normalize().to_string(), "target": px.normalize().to_string()}),
+                    );
+                }
+            }
+            if std::time::Instant::now() >= deadline {
+                return Ok(json!({"event": "timeout", "waitedSecs": timeout}));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+    }
+
+    async fn mid(&self, coin: &str) -> Result<Decimal, String> {
+        let mids = self.info(json!({"type": "allMids"})).await?;
+        mids[coin]
+            .as_str()
+            .and_then(|m| m.parse().ok())
+            .ok_or_else(|| format!("no mid price for {coin}"))
+    }
+
+    /// The IOC price of a market order: the mid moved by `slippage` (default 5%) against us.
+    async fn market_px(
+        &self,
+        coin: &str,
+        is_buy: bool,
+        args: &Value,
+        asset: &Asset,
+    ) -> Result<String, String> {
+        let slippage: Decimal = match args.get("slippage") {
+            None | Some(Value::Null) => Decimal::new(5, 2),
+            Some(_) => decimal_arg(args, "slippage")?
+                .parse()
+                .map_err(|_| "\"slippage\" must be a fraction such as 0.01")?,
+        };
+        if slippage >= Decimal::ONE {
+            return Err("\"slippage\" is a fraction of the price, below 1 (0.01 is 1%)".into());
+        }
+        let mids = self.info(json!({"type": "allMids"})).await?;
+        let mid: Decimal = mids[coin]
+            .as_str()
+            .and_then(|m| m.parse().ok())
+            .ok_or_else(|| format!("no mid price for {coin}"))?;
+        let factor = if is_buy {
+            Decimal::ONE + slippage
+        } else {
+            Decimal::ONE - slippage
+        };
+        Ok(market_price(mid * factor, asset.sz_decimals))
+    }
+
+    /// The operator's limits, checked before anything is sent. Reduce-only orders only face
+    /// the price band: getting smaller is always allowed, even after a halt.
+    async fn guard(&self, o: &Built) -> Result<(), String> {
+        let limits = &self.cfg.limits;
+        let blocked = |why: String| Err(format!("blocked by risk limits: {why}"));
+        if let Some(bps) = limits.price_band_bps
+            && o.legs.is_empty()
+            && o.order["t"].get("trigger").is_none()
+        {
+            let mid = self.mid(&o.coin).await?;
+            let off = ((o.px - mid) / mid).abs() * Decimal::from(10_000);
+            // Only a price that is worse than the band for us is refused: far-off passive
+            // limits are harmless, crossing far through the book is not.
+            let aggressive = if o.is_buy { o.px > mid } else { o.px < mid };
+            if aggressive && off > Decimal::from(bps) {
+                return blocked(format!(
+                    "{} is {} bps through the mid {mid}; price_band_bps is {bps}",
+                    o.px,
+                    off.round()
+                ));
+            }
+        }
+        if o.reduce_only {
+            return Ok(());
+        }
+        if self.halted.load(Ordering::Relaxed) {
+            return blocked(
+                "trading was halted with halt_trading; only reduce-only orders, cancels and \
+                 closes are allowed until the operator restarts the MCP server"
+                    .into(),
+            );
+        }
+        if let Some(allowed) = &limits.coins
+            && !allowed.iter().any(|c| c == &o.coin)
+        {
+            return blocked(format!(
+                "{} is not in the allowed coins {allowed:?}",
+                o.coin
+            ));
+        }
+        let notional = o.size * o.px;
+        if let Some(max) = limits.max_order_notional
+            && notional > max
+        {
+            return blocked(format!(
+                "order notional {} USDC is over max_order_notional {max}",
+                notional.round_dp(2)
+            ));
+        }
+        if let Some(max) = limits.max_position_notional {
+            let szi = self.position(&o.coin).await.unwrap_or_default();
+            let after = if o.is_buy { szi + o.size } else { szi - o.size };
+            let value = after.abs() * o.px;
+            if after.abs() > szi.abs() && value > max {
+                return blocked(format!(
+                    "the {} position would be {} USDC, over max_position_notional {max}",
+                    o.coin,
+                    value.round_dp(2)
+                ));
+            }
+        }
+        if let Some(max) = limits.max_open_orders {
+            let open = self
+                .info(json!({"type": "openOrders", "user": self.address}))
+                .await?;
+            let n = open.as_array().map_or(0, Vec::len) + 1 + o.legs.len();
+            if n > max {
+                return blocked(format!(
+                    "{n} open orders would exceed max_open_orders {max}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    async fn open_order(&self, oid: u64) -> Result<Value, String> {
+        let orders = self
+            .info(json!({"type": "frontendOpenOrders", "user": self.address}))
+            .await?;
+        orders
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|o| o["oid"].as_u64() == Some(oid))
+            .cloned()
+            .ok_or_else(|| format!("no open order with oid {oid}"))
+    }
+
+    async fn modify_order(&self, args: &Value) -> Result<Value, String> {
+        let oid = args
+            .get("oid")
+            .and_then(Value::as_u64)
+            .ok_or("\"oid\" must be an order id")?;
+        let old = self.open_order(oid).await?;
+        if old["isTrigger"] == true {
+            return Err(
+                "modify_order changes limit orders; cancel a trigger order and place it again"
+                    .into(),
+            );
+        }
+        let coin = old["coin"].as_str().unwrap_or_default().to_string();
+        let asset = self.asset(&coin).await?;
+        let price = match args.get("price") {
+            None | Some(Value::Null) => decimal_text(&old["limitPx"])?,
+            Some(_) => decimal_arg(args, "price")?,
+        };
+        let size = match args.get("size") {
+            None | Some(Value::Null) => decimal_text(&old["sz"])?,
+            Some(_) => decimal_arg(args, "size")?,
+        };
+        let probe = Built {
+            coin: coin.clone(),
+            is_buy: old["side"] == "B",
+            size: size.parse().unwrap_or_default(),
+            px: price.parse().unwrap_or_default(),
+            reduce_only: old["reduceOnly"].as_bool().unwrap_or(false),
+            taker: false,
+            order: json!({"t": {"limit": {}}}),
+            legs: Vec::new(),
+        };
+        self.guard(&probe).await?;
+        let tif = old["tif"].as_str().unwrap_or("Gtc");
+        let side = old["side"].clone();
+        let mut order = json!({
+            "a": asset.index, "b": side == "B", "p": price, "s": size,
+            "r": old["reduceOnly"].as_bool().unwrap_or(false),
+            "t": {"limit": {"tif": tif}},
+        });
+        if let Some(cloid) = old["cloid"].as_str() {
+            order["c"] = json!(cloid);
+        }
+        let response = self
+            .exchange(json!({"type": "modify", "oid": oid, "order": order}))
+            .await?;
+        // The answer carries no oid: the replacement is the newest open order at the new price.
+        let want: Decimal = price.parse().unwrap_or_default();
+        let orders = self
+            .info(json!({"type": "frontendOpenOrders", "user": self.address}))
+            .await?;
+        let new_oid = orders
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|o| o["coin"] == coin.as_str() && o["side"] == side)
+            .filter(|o| {
+                o["limitPx"]
+                    .as_str()
+                    .and_then(|p| p.parse::<Decimal>().ok())
+                    == Some(want)
+            })
+            .filter_map(|o| o["oid"].as_u64())
+            .max();
+        let mut answer = json!({"response": response, "oid": new_oid, "replaced": oid,
+                                "coin": coin, "price": price, "size": size});
+        if let Some(new_oid) = new_oid
+            && let Ok(rows) = self.queue().await
+            && let Some(row) = rows
+                .into_iter()
+                .find(|r| r["oid"].as_u64() == Some(new_oid))
+        {
+            answer["queue"] = row["queue"].clone();
+        }
+        Ok(answer)
+    }
+
+    async fn position(&self, coin: &str) -> Result<Decimal, String> {
+        let state = self
+            .info(json!({"type": "clearinghouseState", "user": self.address}))
+            .await?;
+        state["assetPositions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|p| &p["position"])
+            .find(|p| p["coin"] == coin)
+            .and_then(|p| p["szi"].as_str())
+            .and_then(|s| s.parse::<Decimal>().ok())
+            .filter(|s| !s.is_zero())
+            .ok_or_else(|| format!("no open {coin} position"))
+    }
+
+    async fn close_position(&self, args: &Value) -> Result<Value, String> {
+        let coin = string_arg(args, "coin")?;
+        let szi = self.position(&coin).await?;
+        let asset = self.asset(&coin).await?;
+        let fraction: Decimal = match args.get("fraction") {
+            None | Some(Value::Null) => Decimal::ONE,
+            Some(_) => decimal_arg(args, "fraction")?
+                .parse()
+                .unwrap_or(Decimal::ONE),
+        };
+        if fraction.is_zero() || fraction > Decimal::ONE {
+            return Err("\"fraction\" must be above 0 and at most 1".into());
+        }
+        let size = (szi.abs() * fraction)
+            .round_dp_with_strategy(asset.sz_decimals, RoundingStrategy::ToZero)
+            .normalize();
+        if size.is_zero() {
+            return Err(format!(
+                "that fraction of the position rounds to 0 at {} decimals",
+                asset.sz_decimals
+            ));
+        }
+        let is_buy = szi.is_sign_negative();
+        let price = self.market_px(&coin, is_buy, args, &asset).await?;
+        let order = json!({
+            "a": asset.index, "b": is_buy, "p": price, "s": size.to_string(), "r": true,
+            "t": {"limit": {"tif": "Ioc"}},
+        });
+        let response = self
+            .exchange(json!({"type": "order", "orders": [order], "grouping": "na"}))
+            .await?;
+        Ok(json!({"response": response, "closed": size.to_string(), "of": szi.abs().to_string()}))
+    }
+
+    async fn set_position_tpsl(&self, args: &Value) -> Result<Value, String> {
+        let coin = string_arg(args, "coin")?;
+        let szi = self.position(&coin).await?;
+        let asset = self.asset(&coin).await?;
+        let size = szi.abs().normalize().to_string();
+        let mut orders = Vec::new();
+        for (key, tpsl) in [("take_profit", "tp"), ("stop_loss", "sl")] {
+            if args.get(key).is_some_and(|v| !v.is_null()) {
+                let px = decimal_arg(args, key)?;
+                orders.push(trigger_order(
+                    asset.index,
+                    szi.is_sign_negative(),
+                    &px,
+                    &size,
+                    tpsl,
+                ));
+            }
+        }
+        if orders.is_empty() {
+            return Err("give take_profit, stop_loss or both".into());
+        }
+        let response = self
+            .exchange(json!({"type": "order", "orders": orders, "grouping": "positionTpsl"}))
+            .await?;
+        Ok(json!({"response": response}))
+    }
+
+    async fn candles(&self, args: &Value) -> Result<Value, String> {
+        let coin = string_arg(args, "coin")?;
+        let interval = args.get("interval").and_then(Value::as_str).unwrap_or("1h");
+        let ms = interval_ms(interval)
+            .ok_or("\"interval\" must be one of 1m 3m 5m 15m 30m 1h 2h 4h 8h 12h 1d 3d 1w 1M")?;
+        let count = args
+            .get("count")
+            .and_then(Value::as_u64)
+            .unwrap_or(50)
+            .clamp(1, 500);
+        let end = now_ms();
+        let start = end.saturating_sub(ms * count);
+        let candles = self
+            .info(json!({"type": "candleSnapshot", "req": {
+                "coin": coin, "interval": interval, "startTime": start, "endTime": end,
+            }}))
+            .await?;
+        // Compact rows: time, open, high, low, close, volume, trades. The last one is the
+        // candle still forming.
+        let all: Vec<Value> = candles.as_array().cloned().unwrap_or_default();
+        let skip = all.len().saturating_sub(count as usize);
+        let rows: Vec<Value> = all[skip..]
+            .iter()
+            .map(|c| json!([c["t"], c["o"], c["h"], c["l"], c["c"], c["v"], c["n"]]))
+            .collect();
+        Ok(json!({"coin": coin, "interval": interval,
+                  "columns": ["t", "o", "h", "l", "c", "v", "n"], "candles": rows}))
     }
 
     async fn cancel_all(&self, args: &Value) -> Result<Value, String> {
@@ -550,10 +1392,7 @@ impl Session {
 
     /// Milliseconds since the epoch, strictly increasing within the session.
     fn nonce(&self) -> u64 {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
+        let now = now_ms();
         let mut last = self.last_nonce.load(Ordering::Relaxed);
         loop {
             let next = now.max(last + 1);
@@ -566,6 +1405,78 @@ impl Session {
             }
         }
     }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn side_arg(args: &Value) -> Result<bool, String> {
+    match string_arg(args, "side")?.to_ascii_lowercase().as_str() {
+        "buy" | "b" | "long" => Ok(true),
+        "sell" | "s" | "a" | "short" => Ok(false),
+        other => Err(format!("\"side\" must be buy or sell, not {other}")),
+    }
+}
+
+/// A client order id: 16 bytes as 0x plus 32 hex digits.
+fn cloid_arg(text: &str) -> Result<String, String> {
+    let digits = text.strip_prefix("0x").unwrap_or(text);
+    if digits.len() == 32 && digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        Ok(format!("0x{}", digits.to_ascii_lowercase()))
+    } else {
+        Err("\"cloid\" is 0x followed by 32 hex digits".into())
+    }
+}
+
+/// A reduce-only market trigger order (a take-profit or stop-loss leg).
+fn trigger_order(asset: usize, is_buy: bool, px: &str, size: &str, tpsl: &str) -> Value {
+    json!({"a": asset, "b": is_buy, "p": px, "s": size, "r": true,
+           "t": {"trigger": {"isMarket": true, "triggerPx": px, "tpsl": tpsl}}})
+}
+
+fn decimal_text(v: &Value) -> Result<String, String> {
+    v.as_str()
+        .and_then(|s| s.parse::<Decimal>().ok())
+        .map(|d| d.normalize().to_string())
+        .ok_or_else(|| format!("unexpected number {v}"))
+}
+
+fn interval_ms(interval: &str) -> Option<u64> {
+    const M: u64 = 60_000;
+    Some(match interval {
+        "1m" => M,
+        "3m" => 3 * M,
+        "5m" => 5 * M,
+        "15m" => 15 * M,
+        "30m" => 30 * M,
+        "1h" => 60 * M,
+        "2h" => 120 * M,
+        "4h" => 240 * M,
+        "8h" => 480 * M,
+        "12h" => 720 * M,
+        "1d" => 1440 * M,
+        "3d" => 3 * 1440 * M,
+        "1w" => 7 * 1440 * M,
+        "1M" => 30 * 1440 * M,
+        _ => return None,
+    })
+}
+
+/// An order ready to send, with what the guard and the preview need to know about it.
+struct Built {
+    coin: String,
+    is_buy: bool,
+    size: Decimal,
+    px: Decimal,
+    reduce_only: bool,
+    /// Takes liquidity at once (market or IOC limit).
+    taker: bool,
+    order: Value,
+    legs: Vec<Value>,
 }
 
 struct Asset {
@@ -672,23 +1583,29 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "place_order",
-            "description": "Place a paper order. With a price it is a limit order (tif Gtc rests, Alo is post-only, Ioc takes what it can now); without one it is a market order sent as Ioc at the mid plus slippage. Resting orders come back with their estimated place in the queue.",
+            "description": "Place a paper order. Optional take_profit/stop_loss add a bracket; trigger_px makes a stop or take-profit order. With a price it is a limit order (tif Gtc rests, Alo is post-only, Ioc takes what it can now); without one it is a market order sent as Ioc at the mid plus slippage. Resting orders come back with their estimated place in the queue.",
             "inputSchema": obj(json!({
                 "coin": coin,
                 "side": {"type": "string", "enum": ["buy", "sell"]},
-                "size": dec("Size in coin units, within the coin's szDecimals"),
+                "size": dec("Size in coin units, within the coin's szDecimals (or give size_usd)"),
+                "size_usd": dec("Size in USDC instead of coin units; rounded down to szDecimals"),
+                "trigger_px": dec("Makes a trigger order (stop or take-profit) that fires when the mark crosses this price; market unless a price is also given"),
+                "tpsl": {"type": "string", "enum": ["tp", "sl"], "description": "Trigger orders: take-profit or stop-loss (default sl)"},
                 "price": dec("Limit price; omit for a market order"),
                 "order_type": {"type": "string", "enum": ["limit", "market"]},
                 "tif": {"type": "string", "enum": ["Gtc", "Alo", "Ioc"]},
                 "reduce_only": {"type": "boolean"},
                 "slippage": dec("Market orders only: worst price as a fraction from mid (default 0.05)"),
-            }), &["coin", "side", "size"]),
+                "take_profit": dec("Trigger price of a take-profit leg that waits for this order to fill"),
+                "stop_loss": dec("Trigger price of a stop-loss leg that waits for this order to fill"),
+                "cloid": {"type": "string", "description": "Your own order id: 0x and 32 hex digits"},
+            }), &["coin", "side"]),
             "annotations": writes,
         }),
         json!({
             "name": "cancel_order",
-            "description": "Cancel one resting paper order by its oid.",
-            "inputSchema": obj(json!({"coin": coin, "oid": {"type": "integer"}}), &["coin", "oid"]),
+            "description": "Cancel one resting paper order by its oid or by your cloid.",
+            "inputSchema": obj(json!({"coin": coin, "oid": {"type": "integer"}, "cloid": {"type": "string"}}), &["coin"]),
             "annotations": writes,
         }),
         json!({
@@ -712,7 +1629,7 @@ pub fn tool_list() -> Vec<Value> {
         json!({
             "name": "paper_reset_account",
             "description": "Start the paper account over: positions, orders and fills cleared, balance set to the given amount or the server's starting balance.",
-            "inputSchema": obj(json!({"balance": dec("Starting USDC (optional)")}), &[]),
+            "inputSchema": obj(json!({"balance": dec("Starting USDC (optional)"), "confirm": {"type": "boolean", "description": "Must be true"}}), &["confirm"]),
             "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false},
         }),
         json!({
@@ -720,6 +1637,121 @@ pub fn tool_list() -> Vec<Value> {
             "description": "Where each resting order sits in the queue at its price: size ahead of it (a range when estimated, exact with an order-level feed).",
             "inputSchema": obj(json!({"oid": {"type": "integer", "description": "One order (default all)"}}), &[]),
             "annotations": read_only,
+        }),
+        json!({
+            "name": "modify_order",
+            "description": "Change the price and/or size of a resting limit order. As on Hyperliquid it is cancel-and-replace: the order gets a new oid (returned) and goes to the back of the queue; attached take-profit and stop-loss legs move with it.",
+            "inputSchema": obj(json!({"oid": {"type": "integer"}, "price": dec("New limit price"), "size": dec("New size")}), &["oid"]),
+            "annotations": writes,
+        }),
+        json!({
+            "name": "close_position",
+            "description": "Close a position, or a fraction of it, with a reduce-only market order.",
+            "inputSchema": obj(json!({"coin": coin, "fraction": dec("Share to close, 0 to 1 (default 1)"), "slippage": dec("Worst price as a fraction from mid (default 0.05)")}), &["coin"]),
+            "annotations": writes,
+        }),
+        json!({
+            "name": "set_position_tpsl",
+            "description": "Attach a take-profit and/or stop-loss to the whole open position (market triggers on the mark price, sized to the position).",
+            "inputSchema": obj(json!({"coin": coin, "take_profit": dec("Trigger price"), "stop_loss": dec("Trigger price")}), &["coin"]),
+            "annotations": writes,
+        }),
+        json!({
+            "name": "get_candles",
+            "description": "Recent OHLCV candles from mainnet, oldest first, as compact rows [t, o, h, l, c, v, n]; the last is still forming. Live mode only.",
+            "inputSchema": obj(json!({"coin": coin, "interval": {"type": "string", "enum": ["1m","3m","5m","15m","30m","1h","2h","4h","8h","12h","1d","3d","1w","1M"]}, "count": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Default 50"}}), &["coin"]),
+            "annotations": read_only,
+        }),
+        json!({
+            "name": "get_funding_history",
+            "description": "Hourly funding rates and premiums of one perpetual over the last hours. Live mode only.",
+            "inputSchema": obj(json!({"coin": coin, "hours": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Default 24"}}), &["coin"]),
+            "annotations": read_only,
+        }),
+        json!({
+            "name": "get_my_funding",
+            "description": "Funding the paper account paid or received over the last hours.",
+            "inputSchema": obj(json!({"hours": {"type": "integer", "minimum": 1, "description": "Default 24"}}), &[]),
+            "annotations": read_only,
+        }),
+        json!({
+            "name": "get_order_status",
+            "description": "Status of one order by oid: open, filled, canceled, triggered or rejected, with its details.",
+            "inputSchema": obj(json!({"oid": {"type": "integer"}}), &["oid"]),
+            "annotations": read_only,
+        }),
+        json!({
+            "name": "schedule_cancel",
+            "description": "Dead man's switch: cancel all open orders in this many seconds unless called again. Without seconds it removes the schedule.",
+            "inputSchema": obj(json!({"seconds": {"type": "integer", "minimum": 5}}), &[]),
+            "annotations": writes,
+        }),
+        json!({
+            "name": "update_isolated_margin",
+            "description": "Add (positive) or remove (negative) USDC margin on an isolated position.",
+            "inputSchema": obj(json!({"coin": coin, "amount": dec("USDC; negative removes")}), &["coin", "amount"]),
+            "annotations": writes,
+        }),
+        json!({
+            "name": "get_risk_limits",
+            "description": "The limits the operator set on your orders (max notional per order, allowed coins). Orders over them are refused before they are sent.",
+            "inputSchema": obj(json!({}), &[]),
+            "annotations": read_only,
+        }),
+        json!({
+            "name": "preview_order",
+            "description": "Dry run of place_order with the same arguments: the exact wire order, notional, estimated fee, whether it takes or rests, the expected fill from walking the book, size already resting at its price, and whether a risk limit would block it. Sends nothing.",
+            "inputSchema": obj(json!({
+                "coin": coin, "side": {"type": "string", "enum": ["buy", "sell"]},
+                "size": dec("Coin units"), "size_usd": dec("USDC"), "price": dec("Limit price; omit for market"),
+                "order_type": {"type": "string", "enum": ["limit", "market"]}, "tif": {"type": "string", "enum": ["Gtc", "Alo", "Ioc"]},
+                "reduce_only": {"type": "boolean"}, "slippage": dec("Market orders: fraction from mid"),
+                "take_profit": dec("Bracket leg"), "stop_loss": dec("Bracket leg"),
+                "trigger_px": dec("Trigger order"), "tpsl": {"type": "string", "enum": ["tp", "sl"]},
+            }), &["coin", "side"]),
+            "annotations": read_only,
+        }),
+        json!({
+            "name": "estimate_fill",
+            "description": "What a market order of this size would get from the live book now: average and worst price, slippage from mid in bps, levels used, and any size the visible book cannot fill.",
+            "inputSchema": obj(json!({"coin": coin, "side": {"type": "string", "enum": ["buy", "sell"]}, "size": dec("Coin units"), "size_usd": dec("USDC")}), &["coin", "side"]),
+            "annotations": read_only,
+        }),
+        json!({
+            "name": "get_recent_trades",
+            "description": "The latest public trades in one coin, newest first.",
+            "inputSchema": obj(json!({"coin": coin, "limit": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Default 20"}}), &["coin"]),
+            "annotations": read_only,
+        }),
+        json!({
+            "name": "list_markets",
+            "description": "Every listed perpetual with mark, mid, funding, open interest, 24h volume and change, and max leverage, sorted.",
+            "inputSchema": obj(json!({"sort_by": {"type": "string", "enum": ["volume", "funding", "open_interest"]}, "limit": {"type": "integer", "minimum": 1, "maximum": 300, "description": "Default 20"}}), &[]),
+            "annotations": read_only,
+        }),
+        json!({
+            "name": "get_performance",
+            "description": "How the paper account is doing: realized and unrealized PnL, fees, volume, maker share, win rate of closing fills, account value.",
+            "inputSchema": obj(json!({}), &[]),
+            "annotations": read_only,
+        }),
+        json!({
+            "name": "wait_for",
+            "description": "Block until an order leaves the book (filled, canceled, triggered) or the mid reaches a price, or the timeout passes. Use instead of polling.",
+            "inputSchema": obj(json!({"oid": {"type": "integer"}, "coin": coin, "price": dec("Wait for the mid to reach this"), "timeout_secs": {"type": "integer", "minimum": 1, "maximum": 120, "description": "Default 30"}}), &[]),
+            "annotations": read_only,
+        }),
+        json!({
+            "name": "close_all",
+            "description": "Cancel every order and close every position at market.",
+            "inputSchema": obj(json!({"confirm": {"type": "boolean", "description": "Must be true"}}), &["confirm"]),
+            "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false},
+        }),
+        json!({
+            "name": "halt_trading",
+            "description": "Kill switch: cancel all orders and refuse every new order that is not reduce-only until the operator restarts the MCP server. You cannot undo it.",
+            "inputSchema": obj(json!({}), &[]),
+            "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false},
         }),
         json!({
             "name": "session_annotate",

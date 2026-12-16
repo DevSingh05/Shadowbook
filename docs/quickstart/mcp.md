@@ -28,24 +28,40 @@ has one.
 
 ## Tools
 
-| Tool | What it does |
+| Group | Tools |
 |---|---|
-| `get_market` | Mark, mid, oracle, funding, open interest, size decimals, max leverage, top of book |
-| `get_account` | Address, account value, margin, withdrawable, positions |
-| `get_open_orders` | Resting orders |
-| `get_user_fills` | Recent fills with fees and closed PnL |
-| `place_order` | Limit (`Gtc`, `Alo`, `Ioc`) with a price; market (IOC at mid plus `slippage`, default 5%) without one. A resting order comes back with its place in the queue |
-| `cancel_order`, `cancel_all` | Cancel one order, or all (optionally in one coin) |
-| `set_leverage` | Leverage and cross or isolated margin |
-| `paper_fund_account`, `paper_reset_account` | Add paper USDC; start the account over |
-| `paper_queue_position` | Size ahead of each resting order (a range when estimated, exact with `--order-level-url`) |
-| `session_annotate` | A note in the recorded session, shown by `shadowbook scope` and `report` |
+| Market | `get_market` (mark, mid, oracle, funding, OI, size decimals, max leverage, top of book), `list_markets` (sorted by volume, funding or OI), `get_recent_trades`, `get_candles`, `get_funding_history` |
+| Before trading | `estimate_fill` (average and worst price, slippage in bps from walking the live book), `preview_order` (the exact wire order, fee, taker or maker, size resting ahead, which limit would block it; sends nothing) |
+| Orders | `place_order` (limit, market, `size_usd`, `cloid`, `take_profit`/`stop_loss` bracket, or a stop/take-profit trigger with `trigger_px`), `modify_order` (cancel-and-replace: new oid, back of the queue, legs move with it), `cancel_order` (by oid or cloid), `cancel_all`, `schedule_cancel` (dead man's switch) |
+| Positions | `close_position` (all or a fraction), `set_position_tpsl`, `set_leverage`, `update_isolated_margin`, `close_all` (needs `confirm: true`) |
+| Account | `get_account`, `get_open_orders`, `get_order_status`, `get_user_fills`, `get_my_funding`, `get_performance` (PnL, fees, volume, maker share, win rate) |
+| Waiting | `wait_for` (an order leaving the book, or the mid reaching a price, up to 120 s) |
+| Paper only | `paper_fund_account`, `paper_reset_account` (needs `confirm: true`), `paper_queue_position` (size ahead of each resting order; exact with `--order-level-url`) |
+| Safety | `get_risk_limits`, `halt_trading` (kill switch: cancels everything and refuses new risk until the MCP server restarts) |
+| Notes | `session_annotate`, shown by `shadowbook scope` and `report` |
 
 Every answer carries `"paper": true`. A rejected order is a tool error with Hyperliquid's own
 message, e.g. `rejected: "Order price cannot be more than 80% away from the reference price"`.
 
-Perpetuals on the main dex only for now. Spot, HIP-3 and trigger orders work over the normal API
-but not yet through these tools.
+## Limits the agent cannot change
+
+Set them on the command line; the agent can read them with `get_risk_limits` but no tool changes
+them. Reduce-only orders and closes are always allowed (they only face the price band).
+
+| Flag | Refuses |
+|---|---|
+| `--max-order-notional USDC` | an order whose size x price is over this |
+| `--max-position-notional USDC` | an order that would grow a position past this |
+| `--max-leverage X` | `set_leverage` above this |
+| `--max-open-orders N` | an order that would leave more than N resting (bracket legs count) |
+| `--price-band-bps BPS` | a price more than this far through the mid (passive prices far away are fine) |
+| `--coins BTC,ETH` | any other coin |
+
+Bracket legs on the wrong side of the entry (a buy's stop above it, say) are refused too.
+
+Perpetuals on the main dex only for now. Spot and HIP-3 work over the normal API but not yet
+through these tools. `get_candles` and `get_funding_history` read mainnet, so they answer in live
+mode, not in `--replay`.
 
 ## Afterwards
 
