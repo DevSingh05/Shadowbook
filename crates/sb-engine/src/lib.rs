@@ -49,6 +49,7 @@ pub mod engine;
 pub mod limits;
 pub mod liquidation;
 pub mod market;
+pub mod outcome;
 pub mod policy;
 pub mod queue;
 pub mod rules;
@@ -60,6 +61,7 @@ pub use engine::{
     coin_dex,
 };
 pub use market::Market;
+pub use outcome::OutcomeOp;
 pub use policy::OversizedReduceOnly;
 pub use queue::{QueueParams, QueueSource, QueueState};
 pub use types::*;

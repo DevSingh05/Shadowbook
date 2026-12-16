@@ -38,8 +38,19 @@ confirm.
   say only closing and settling pay. The closing rate is not published, so the spot rate stands in.
 - **Recordings.** `MarketEvent::OutcomeSettled` is recorded and replays to the same payout
   (`crates/sb-recorder/tests/session.rs`).
+- **Conversions (`userOutcome`).** One of four fields, as signed by
+  `chainstacklabs/hyperliquid-hip-4` (`hl4/outcome_actions.py`):
+  - `splitOutcome {outcome, amount}`: `amount` USDC becomes `amount` Yes and `amount` No. Splitting
+    a question's fallback is refused with `Cannot split fallback outcome`.
+  - `mergeOutcome {outcome, amount|null}`: Yes and No pairs back into USDC (`null`: all of them).
+  - `negateOutcome {question, outcome, amount}`: No of a named outcome becomes Yes of every other
+    leg (the other unsettled named outcomes and the fallback).
+  - `mergeQuestion {question, amount|null}`: one Yes of every leg becomes 1 USDC.
+  Amounts are whole shares; shares held by resting sells cannot be converted. Questions come from
+  mainnet's `outcomeMeta` when the action arrives and the legs go into the recorded command, so a
+  replay converts identically. Live test: `split_negate_and_merge_on_a_live_question` in
+  `crates/sb-server/tests/outcomes_live.rs`.
 - **Not built.**
-  - Question actions: split, merge, negate and early No redemption.
   - A settlement fee.
   - The merged Yes/No book: each side matches against its own mirrored book.
   `outcomeMeta` itself (questions included) is answered from mainnet.

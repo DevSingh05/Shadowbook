@@ -605,3 +605,129 @@ fn opening_an_outcome_position_pays_no_fee() {
     );
     assert!(one_fill(&fx).fee > dec!(0));
 }
+
+/// A question with fallback outcome 10 and named outcomes 11 and 12, all USDC-quoted.
+fn question_harness() -> H {
+    let mut h = harness();
+    let mut all = assets();
+    for enc in [100u32, 101, 110, 111, 120, 121] {
+        let mut a = spot(
+            &format!("#{enc}"),
+            0,
+            token(&format!("+{enc}"), 100_000_000 + enc, 0, 0),
+        );
+        a.asset_id = 100_000_000 + enc;
+        all.push(a);
+    }
+    h.ev(MarketEvent::Meta {
+        time_ms: 1001,
+        assets: all,
+    });
+    h.ev(book(
+        "#110",
+        1001,
+        &[(dec!(0.4), dec!(1000))],
+        &[(dec!(0.5), dec!(1000))],
+    ));
+    assert_eq!(
+        transfer(&mut h, perp(""), Pool::Spot, dec!(100)),
+        CommandOutcome::Default
+    );
+    h
+}
+
+fn convert(h: &mut H, op: OutcomeOp) -> CommandOutcome {
+    h.cmd(A, Command::UserOutcome { op }).0
+}
+
+fn shares(h: &H, token: &str) -> Decimal {
+    balance(h, token).0
+}
+
+#[test]
+fn split_merge_negate_and_merge_question_keep_the_value_held() {
+    let mut h = question_harness();
+    let err = |m: &str| CommandOutcome::Error(m.into());
+    // Split 10 of outcome 11: 10 USDC becomes 10 Yes and 10 No.
+    let split = |amount| OutcomeOp::Split {
+        outcome: 11,
+        amount,
+    };
+    assert_eq!(convert(&mut h, split(dec!(10))), CommandOutcome::Default);
+    assert_eq!(shares(&h, "USDC"), dec!(90));
+    assert_eq!(
+        (shares(&h, "+110"), shares(&h, "+111")),
+        (dec!(10), dec!(10))
+    );
+    assert_eq!(
+        convert(&mut h, split(dec!(2.5))),
+        err(outcome::ERR_OUTCOME_AMOUNT)
+    );
+    assert_eq!(
+        convert(&mut h, split(dec!(91))),
+        err(outcome::ERR_OUTCOME_BALANCE)
+    );
+    assert_eq!(
+        convert(
+            &mut h,
+            OutcomeOp::Split {
+                outcome: 99,
+                amount: dec!(1)
+            }
+        ),
+        err(outcome::ERR_OUTCOME_UNKNOWN)
+    );
+
+    // Merge every pair back.
+    let merge = |amount| OutcomeOp::Merge {
+        outcome: 11,
+        amount,
+    };
+    assert_eq!(convert(&mut h, merge(None)), CommandOutcome::Default);
+    assert_eq!(shares(&h, "USDC"), dec!(100));
+    assert_eq!((shares(&h, "+110"), shares(&h, "+111")), (dec!(0), dec!(0)));
+    assert_eq!(
+        convert(&mut h, merge(Some(dec!(1)))),
+        err(outcome::ERR_OUTCOME_BALANCE)
+    );
+
+    // Negate 4 No of outcome 11: 4 Yes of outcome 12 and of the fallback 10.
+    assert_eq!(convert(&mut h, split(dec!(10))), CommandOutcome::Default);
+    let negate = OutcomeOp::Negate {
+        outcome: 11,
+        others: vec![12, 10],
+        amount: dec!(4),
+    };
+    assert_eq!(convert(&mut h, negate), CommandOutcome::Default);
+    assert_eq!(shares(&h, "+111"), dec!(6));
+    assert_eq!((shares(&h, "+120"), shares(&h, "+100")), (dec!(4), dec!(4)));
+
+    // Merge the question: 4 complete Yes sets (10, 11, 12) become 4 USDC.
+    let mq = OutcomeOp::MergeQuestion {
+        legs: vec![10, 11, 12],
+        amount: None,
+    };
+    assert_eq!(convert(&mut h, mq), CommandOutcome::Default);
+    assert_eq!(shares(&h, "USDC"), dec!(94));
+    assert_eq!(
+        (shares(&h, "+100"), shares(&h, "+110"), shares(&h, "+120")),
+        (dec!(0), dec!(6), dec!(0))
+    );
+    // 94 USDC, 6 Yes and 6 No of outcome 11: exactly 100 at settlement, whichever way it goes.
+
+    // Shares held by a resting sell cannot be converted: with 36 Yes, 20 resting at 0.6
+    // (12 USDC) leave 16 to merge.
+    assert_eq!(convert(&mut h, split(dec!(30))), CommandOutcome::Default);
+    let (st, _) = h.place(A, limit("#110", Side::Ask, dec!(0.6), dec!(20), Tif::Gtc));
+    assert!(matches!(st, PlaceStatus::Resting { .. }), "{st:?}");
+    assert_eq!(
+        convert(&mut h, merge(Some(dec!(17)))),
+        err(outcome::ERR_OUTCOME_BALANCE)
+    );
+    assert_eq!(convert(&mut h, merge(None)), CommandOutcome::Default);
+    assert_eq!(
+        (shares(&h, "+110"), shares(&h, "+111")),
+        (dec!(20), dec!(20))
+    );
+    assert_eq!(shares(&h, "USDC"), dec!(80));
+}

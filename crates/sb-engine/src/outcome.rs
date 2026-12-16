@@ -1,0 +1,231 @@
+//! HIP-4 `userOutcome` conversions: shares made and unmade without a counterparty.
+//!
+//! Each outcome `o` has two sides, `+10o` (side 0, Yes) and `+10o+1` (side 1, No), quoted in USDC
+//! (only USDC-quoted outcomes are loaded, see `sb_feed::meta::assets_from_outcome_meta`):
+//!
+//! - **split** `amount` of `o`: `amount` USDC becomes `amount` Yes plus `amount` No;
+//! - **merge** `amount` (or the most possible) of `o`: as many Yes and No become USDC;
+//! - **negate** `amount` No of a question's named outcome `o`: becomes `amount` Yes of every
+//!   other leg of the question (the other named outcomes and the fallback);
+//! - **merge question** `amount` (or the most possible): one Yes of every leg becomes 1 USDC.
+//!
+//! Exactly one leg of a question settles Yes, so each conversion keeps the value of what is held.
+//! Amounts are whole shares. Shares held by open sell orders cannot be converted.
+//!
+//! Entry notional (`entryNtl`) follows the shares: a split charges each side half the USDC, a
+//! merge or negate moves the burnt shares' average cost.
+
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+
+use crate::engine::{Account, Engine};
+use crate::types::*;
+
+/// One `userOutcome` conversion. The server resolves a question into its legs, so the command
+/// carries everything the engine needs and replays without `outcomeMeta`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OutcomeOp {
+    /// USDC into a Yes and a No share of `outcome`.
+    Split {
+        /// Outcome id.
+        outcome: u64,
+        /// Shares of each side to make.
+        amount: Decimal,
+    },
+    /// A Yes and a No share of `outcome` back into USDC; `None` merges all pairs held.
+    Merge {
+        /// Outcome id.
+        outcome: u64,
+        /// Pairs to merge.
+        amount: Option<Decimal>,
+    },
+    /// No shares of `outcome` into Yes shares of each of `others`.
+    Negate {
+        /// The named outcome whose No is burnt.
+        outcome: u64,
+        /// Every other leg of the question: the other named outcomes and the fallback.
+        others: Vec<u64>,
+        /// Shares.
+        amount: Decimal,
+    },
+    /// One Yes of every leg into 1 USDC; `None` merges every complete set held.
+    MergeQuestion {
+        /// Every leg of the question: its named outcomes and the fallback.
+        legs: Vec<u64>,
+        /// Sets to merge.
+        amount: Option<Decimal>,
+    },
+}
+
+/// Not enough free shares (or USDC) for the conversion. Wording is Shadowbook's own.
+pub const ERR_OUTCOME_BALANCE: &str = "Insufficient balance for outcome conversion.";
+/// An amount that is not a positive whole number of shares. Wording is Shadowbook's own.
+pub const ERR_OUTCOME_AMOUNT: &str = "Invalid outcome amount.";
+/// An outcome that is not listed (or not quoted in USDC). Wording is Shadowbook's own.
+pub const ERR_OUTCOME_UNKNOWN: &str = "Unknown outcome.";
+
+const USDC: &str = "USDC";
+
+/// Shares of each token: `(token, amount)`.
+type Shares = Vec<(String, Decimal)>;
+
+fn side_token(outcome: u64, side: u64) -> String {
+    format!("+{}", outcome * 10 + side)
+}
+
+fn side_coin(outcome: u64, side: u64) -> String {
+    format!("#{}", outcome * 10 + side)
+}
+
+impl Engine {
+    /// Apply a `userOutcome` conversion for `account`.
+    pub(crate) fn outcome_op(&mut self, account: &str, op: &OutcomeOp) -> CommandOutcome {
+        match self.try_outcome_op(account, op) {
+            Ok(()) => CommandOutcome::Default,
+            Err(m) => CommandOutcome::Error(m.into()),
+        }
+    }
+
+    fn try_outcome_op(&mut self, account: &str, op: &OutcomeOp) -> Result<(), &'static str> {
+        let whole = |a: Decimal| a > Decimal::ZERO && a.fract().is_zero();
+        // Every side touched must be listed and tradable.
+        let outcomes: Vec<u64> = match op {
+            OutcomeOp::Split { outcome, .. } | OutcomeOp::Merge { outcome, .. } => vec![*outcome],
+            OutcomeOp::Negate {
+                outcome, others, ..
+            } => std::iter::once(*outcome)
+                .chain(others.iter().copied())
+                .collect(),
+            OutcomeOp::MergeQuestion { legs, .. } => legs.clone(),
+        };
+        if outcomes.is_empty() {
+            return Err(ERR_OUTCOME_UNKNOWN);
+        }
+        for o in &outcomes {
+            for side in 0..2 {
+                let listed = self
+                    .assets
+                    .get(&side_coin(*o, side))
+                    .is_some_and(|m| m.spot.is_some() && !m.is_delisted);
+                if !listed {
+                    return Err(ERR_OUTCOME_UNKNOWN);
+                }
+            }
+        }
+        let acct = self.accounts.get(account).ok_or(ERR_OUTCOME_BALANCE)?;
+        let free = |token: &str| acct.spot_total(token) - self.spot_hold(acct, token, None);
+        // (token, shares) burnt and minted, and the USDC paid (negative) or received.
+        let (burn, mint, usdc): (Shares, Shares, Decimal) = match op {
+            OutcomeOp::Split { outcome, amount } => {
+                if !whole(*amount) {
+                    return Err(ERR_OUTCOME_AMOUNT);
+                }
+                if free(USDC) < *amount {
+                    return Err(ERR_OUTCOME_BALANCE);
+                }
+                let mint = (0..2).map(|s| (side_token(*outcome, s), *amount)).collect();
+                (Vec::new(), mint, -*amount)
+            }
+            OutcomeOp::Merge { outcome, amount } => {
+                let most = free(&side_token(*outcome, 0))
+                    .min(free(&side_token(*outcome, 1)))
+                    .floor();
+                let n = amount.unwrap_or(most);
+                if !whole(n) {
+                    return Err(ERR_OUTCOME_AMOUNT);
+                }
+                if n > most {
+                    return Err(ERR_OUTCOME_BALANCE);
+                }
+                let burn = (0..2).map(|s| (side_token(*outcome, s), n)).collect();
+                (burn, Vec::new(), n)
+            }
+            OutcomeOp::Negate {
+                outcome,
+                others,
+                amount,
+            } => {
+                if !whole(*amount) {
+                    return Err(ERR_OUTCOME_AMOUNT);
+                }
+                if others.contains(outcome) {
+                    return Err(ERR_OUTCOME_UNKNOWN);
+                }
+                let no = side_token(*outcome, 1);
+                if free(&no) < *amount {
+                    return Err(ERR_OUTCOME_BALANCE);
+                }
+                let mint = others
+                    .iter()
+                    .map(|o| (side_token(*o, 0), *amount))
+                    .collect();
+                (vec![(no, *amount)], mint, Decimal::ZERO)
+            }
+            OutcomeOp::MergeQuestion { legs, amount } => {
+                let most = legs
+                    .iter()
+                    .map(|o| free(&side_token(*o, 0)))
+                    .min()
+                    .unwrap_or_default()
+                    .floor();
+                let n = amount.unwrap_or(most);
+                if !whole(n) {
+                    return Err(ERR_OUTCOME_AMOUNT);
+                }
+                if n > most {
+                    return Err(ERR_OUTCOME_BALANCE);
+                }
+                let burn = legs.iter().map(|o| (side_token(*o, 0), n)).collect();
+                (burn, Vec::new(), n)
+            }
+        };
+        let indices: Vec<(String, u32)> = mint
+            .iter()
+            .filter_map(|(t, _)| {
+                let coin = format!("#{}", t.trim_start_matches('+'));
+                let pair = self.assets.get(&coin)?.spot.as_ref()?;
+                Some((t.clone(), pair.base.index))
+            })
+            .collect();
+        let acct = self.accounts.get_mut(account).ok_or(ERR_OUTCOME_BALANCE)?;
+        let cost = burn_shares(acct, &burn);
+        let usdc_bal = acct.spot.entry(USDC.to_string()).or_default();
+        usdc_bal.total += usdc;
+        // A split's cost is the USDC paid, a negate's the No shares' cost; merges mint nothing.
+        let basis = if usdc < Decimal::ZERO { -usdc } else { cost };
+        let per = if mint.is_empty() {
+            Decimal::ZERO
+        } else {
+            basis / Decimal::from(mint.len())
+        };
+        for (token, n) in mint {
+            let b = acct.spot.entry(token.clone()).or_default();
+            if let Some((_, i)) = indices.iter().find(|(t, _)| *t == token) {
+                b.token = *i;
+            }
+            b.total += n;
+            b.entry_ntl += per;
+        }
+        Ok(())
+    }
+}
+
+/// Remove `burn` from the balances; returns the entry notional the burnt shares carried.
+fn burn_shares(acct: &mut Account, burn: &[(String, Decimal)]) -> Decimal {
+    let mut cost = Decimal::ZERO;
+    for (token, n) in burn {
+        if let Some(b) = acct.spot.get_mut(token) {
+            if b.total > Decimal::ZERO {
+                let part = b.entry_ntl * (*n).min(b.total) / b.total;
+                b.entry_ntl -= part;
+                cost += part;
+            }
+            b.total -= *n;
+            if b.total.is_zero() {
+                b.entry_ntl = Decimal::ZERO;
+            }
+        }
+    }
+    cost
+}

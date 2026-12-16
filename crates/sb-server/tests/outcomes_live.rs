@@ -124,3 +124,122 @@ async fn buy_and_sell_an_outcome_side_against_the_live_book() {
 fn limit_order(asset: u32, buy: bool, px: &str, sz: &str) -> Value {
     limit(asset, buy, px, sz, "Ioc")
 }
+
+/// `userOutcome` conversions on a live question: split, negate, merge the question, merge the
+/// pairs left. Every share made is unmade, so USDC ends where it started.
+#[tokio::test]
+#[ignore = "live mainnet data; run with --ignored"]
+async fn split_negate_and_merge_on_a_live_question() {
+    let server = Server::start(live()).await.expect("server starts");
+    let t = TestServer {
+        base: format!("http://{}", server.local_addr()),
+        server,
+        http: reqwest::Client::new(),
+    };
+    let meta = t.info(json!({"type": "outcomeMeta"})).await;
+    let usdc: Vec<u64> = meta["outcomes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| o["quoteToken"] == "USDC")
+        .filter_map(|o| o["outcome"].as_u64())
+        .collect();
+    let ids = |v: &Value| -> Vec<u64> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_u64)
+            .collect()
+    };
+    // A question with no settled leg, every leg USDC-quoted.
+    let q = meta["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| {
+            ids(&q["settledNamedOutcomes"]).is_empty()
+                && ids(&q["namedOutcomes"])
+                    .iter()
+                    .chain([&q["fallbackOutcome"].as_u64().unwrap()])
+                    .all(|o| usdc.contains(o))
+        })
+        .expect("an open USDC question");
+    let question = q["question"].as_u64().unwrap();
+    let fallback = q["fallbackOutcome"].as_u64().unwrap();
+    let named = ids(&q["namedOutcomes"]);
+    let x = named[0];
+    eprintln!("question {question}: named {named:?}, fallback {fallback}");
+    let w = Wallet::new(121, Source::Testnet);
+    // The account exists (and holds its 10000) once it has acted.
+    let usdc_of = |state: &Value| balance(state, "USDC");
+    let state_of = || t.info(json!({"type": "spotClearinghouseState", "user": w.address}));
+    let send = |inner: Value| {
+        let mut a = json!({"type": "userOutcome"});
+        a.as_object_mut()
+            .unwrap()
+            .extend(inner.as_object().unwrap().clone());
+        w.l1(a)
+    };
+    let ok = |r: &Value| assert_eq!(r["status"], "ok", "{r}");
+
+    let r = t
+        .exchange(&send(
+            json!({"splitOutcome": {"outcome": fallback, "amount": "1"}}),
+        ))
+        .await;
+    assert_eq!(r["response"], "Cannot split fallback outcome", "{r}");
+
+    ok(&t
+        .exchange(&send(
+            json!({"splitOutcome": {"outcome": x, "amount": "3"}}),
+        ))
+        .await);
+    let start = usdc_of(&state_of().await) + Decimal::from(3);
+    let s = state_of().await;
+    assert_eq!(
+        balance(&s, &format!("+{}", x * 10)),
+        Decimal::from(3),
+        "{s}"
+    );
+    assert_eq!(
+        balance(&s, &format!("+{}", x * 10 + 1)),
+        Decimal::from(3),
+        "{s}"
+    );
+
+    ok(&t
+        .exchange(&send(
+            json!({"negateOutcome": {"question": question, "outcome": x, "amount": "1"}}),
+        ))
+        .await);
+    let s = state_of().await;
+    for o in named.iter().skip(1).chain([&fallback]) {
+        assert_eq!(
+            balance(&s, &format!("+{}", o * 10)),
+            Decimal::ONE,
+            "{o}: {s}"
+        );
+    }
+
+    ok(&t
+        .exchange(&send(
+            json!({"mergeQuestion": {"question": question, "amount": null}}),
+        ))
+        .await);
+    ok(&t
+        .exchange(&send(
+            json!({"mergeOutcome": {"outcome": x, "amount": null}}),
+        ))
+        .await);
+    let s = state_of().await;
+    for o in named.iter().chain([&fallback]) {
+        for side in 0..2 {
+            assert_eq!(
+                balance(&s, &format!("+{}", o * 10 + side)),
+                Decimal::ZERO,
+                "{s}"
+            );
+        }
+    }
+    assert_eq!(usdc_of(&s), start, "{s}");
+}

@@ -317,6 +317,11 @@ pub enum Command {
         /// The rules.
         rules: Option<crate::challenge::ChallengeRules>,
     },
+    /// `userOutcome`: a HIP-4 share conversion ([`crate::outcome`]).
+    UserOutcome {
+        /// The conversion.
+        op: crate::outcome::OutcomeOp,
+    },
 }
 
 /// A command with the envelope the engine needs to schedule and answer it.

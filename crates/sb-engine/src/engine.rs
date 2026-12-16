@@ -658,6 +658,9 @@ impl Engine {
         match command {
             Command::Order { orders, .. } => orders.iter().any(spot_bid),
             Command::BatchModify { modifies } => modifies.iter().any(|m| spot_bid(&m.order)),
+            Command::UserOutcome {
+                op: crate::outcome::OutcomeOp::Split { .. },
+            } => true,
             _ => false,
         }
     }
@@ -1292,6 +1295,7 @@ impl Engine {
                 }
             }
             Command::SetChallengeRules { rules } => self.set_challenge(account, rules),
+            Command::UserOutcome { op } => self.outcome_op(account, &op),
             Command::SetFeeDiscounts {
                 hype_staked,
                 referred,

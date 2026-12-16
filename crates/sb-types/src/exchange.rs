@@ -427,6 +427,46 @@ pub struct ClassTransferWire {
     pub to_perp: bool,
 }
 
+/// `userOutcome.splitOutcome`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SplitOutcomeWire {
+    /// Outcome id.
+    pub outcome: u64,
+    /// Shares of each side.
+    pub amount: ActionNum,
+}
+
+/// `userOutcome.mergeOutcome`; `amount: null` merges every pair held.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeOutcomeWire {
+    /// Outcome id.
+    pub outcome: u64,
+    /// Pairs to merge.
+    #[serde(default)]
+    pub amount: Option<ActionNum>,
+}
+
+/// `userOutcome.negateOutcome`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NegateOutcomeWire {
+    /// Question id.
+    pub question: u64,
+    /// The named outcome whose No shares are burnt.
+    pub outcome: u64,
+    /// Shares.
+    pub amount: ActionNum,
+}
+
+/// `userOutcome.mergeQuestion`; `amount: null` merges every complete set held.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeQuestionWire {
+    /// Question id.
+    pub question: u64,
+    /// Sets to merge.
+    #[serde(default)]
+    pub amount: Option<ActionNum>,
+}
+
 /// Actions signed with the msgpack "phantom agent" scheme. Serializes with `type` first, then
 /// the fields in canonical hash order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -505,6 +545,23 @@ pub enum L1Action {
         retracement: Retracement,
         /// Price at which trailing starts; `null` to start immediately.
         activation_px: Option<ActionNum>,
+    },
+    /// HIP-4 share conversion: exactly one of the four fields is set. Field names and order
+    /// follow `chainstacklabs/hyperliquid-hip-4` (`hl4/outcome_actions.py`), which signs them as
+    /// L1 actions.
+    UserOutcome {
+        /// Lock USDC, mint a Yes and a No share.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        split_outcome: Option<SplitOutcomeWire>,
+        /// Burn Yes and No pairs into USDC.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        merge_outcome: Option<MergeOutcomeWire>,
+        /// Burn No of one named leg, mint Yes of every other leg.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        negate_outcome: Option<NegateOutcomeWire>,
+        /// Burn a complete Yes set of a question into USDC.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        merge_question: Option<MergeQuestionWire>,
     },
     /// Buy extra request weight.
     ReserveRequestWeight {
@@ -660,6 +717,7 @@ impl L1Action {
             L1Action::TwapOrder { .. } => "twapOrder",
             L1Action::TwapCancel { .. } => "twapCancel",
             L1Action::TrailingStop { .. } => "trailingStop",
+            L1Action::UserOutcome { .. } => "userOutcome",
             L1Action::ReserveRequestWeight { .. } => "reserveRequestWeight",
             L1Action::SetReferrer { .. } => "setReferrer",
             L1Action::CreateSubAccount { .. } => "createSubAccount",

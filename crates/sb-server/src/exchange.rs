@@ -1186,6 +1186,27 @@ async fn l1_action(
                 state.rt.submit(account, command, tx_hash, timeout).await,
             )
         }
+        L1Action::UserOutcome {
+            split_outcome,
+            merge_outcome,
+            negate_outcome,
+            merge_question,
+        } => {
+            let op = match outcome_op(
+                state,
+                split_outcome,
+                merge_outcome,
+                negate_outcome,
+                merge_question,
+            )
+            .await
+            {
+                Ok(op) => op,
+                Err(m) => return err(m),
+            };
+            let command = eng::Command::UserOutcome { op };
+            respond(state.rt.submit(account, command, tx_hash, timeout).await)
+        }
         L1Action::TwapCancel { a, t } => {
             let coin = match coins_of(state, vec![a]).await {
                 Ok(n) => n.into_iter().next().flatten(),
@@ -1279,4 +1300,121 @@ async fn modify_requests(
             always_place: m.a,
         })
         .collect())
+}
+
+/// A `userOutcome` with none or several of its four fields. Wording is Shadowbook's own.
+const ERR_USER_OUTCOME_SHAPE: &str =
+    "userOutcome needs exactly one of splitOutcome, mergeOutcome, negateOutcome, mergeQuestion.";
+/// Splitting a question's fallback outcome (`chainstacklabs/hyperliquid-hip-4` README).
+const ERR_SPLIT_FALLBACK: &str = "Cannot split fallback outcome";
+/// A question or leg that `outcomeMeta` does not list. Wording is Shadowbook's own.
+const ERR_UNKNOWN_QUESTION: &str = "Unknown question or outcome.";
+
+/// One question of `outcomeMeta`: its fallback and its unsettled named outcomes.
+struct Question {
+    fallback: u64,
+    named: Vec<u64>,
+}
+
+impl Question {
+    /// Every leg still trading: the unsettled named outcomes and the fallback.
+    fn legs(&self) -> Vec<u64> {
+        self.named.iter().copied().chain([self.fallback]).collect()
+    }
+}
+
+/// The questions of mainnet's `outcomeMeta` (cached for a minute).
+async fn questions(state: &AppState) -> Result<Vec<(u64, Question)>, String> {
+    let request = json!({"type": "outcomeMeta"});
+    let up = state
+        .market
+        .upstream(&request, Duration::from_secs(60))
+        .await;
+    let v: Value = serde_json::from_slice(&up.body)
+        .map_err(|e| format!("Shadowbook: outcomeMeta unavailable: {e}"))?;
+    let ids = |x: &Value| -> Vec<u64> {
+        x.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+            .collect()
+    };
+    Ok(v["questions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|q| {
+            let settled = ids(&q["settledNamedOutcomes"]);
+            Some((
+                q["question"].as_u64()?,
+                Question {
+                    fallback: q["fallbackOutcome"].as_u64()?,
+                    named: ids(&q["namedOutcomes"])
+                        .into_iter()
+                        .filter(|o| !settled.contains(o))
+                        .collect(),
+                },
+            ))
+        })
+        .collect())
+}
+
+/// Resolve a `userOutcome` into the engine's conversion, reading questions from `outcomeMeta`.
+async fn outcome_op(
+    state: &AppState,
+    split: Option<sb_types::exchange::SplitOutcomeWire>,
+    merge: Option<sb_types::exchange::MergeOutcomeWire>,
+    negate: Option<sb_types::exchange::NegateOutcomeWire>,
+    merge_question: Option<sb_types::exchange::MergeQuestionWire>,
+) -> Result<eng::OutcomeOp, String> {
+    let set = [
+        split.is_some(),
+        merge.is_some(),
+        negate.is_some(),
+        merge_question.is_some(),
+    ];
+    if set.iter().filter(|s| **s).count() != 1 {
+        return Err(ERR_USER_OUTCOME_SHAPE.into());
+    }
+    if let Some(s) = split {
+        // Only a fallback is refused; without `outcomeMeta` (a replay) the split goes ahead.
+        if let Ok(qs) = questions(state).await
+            && qs.iter().any(|(_, q)| q.fallback == s.outcome)
+        {
+            return Err(ERR_SPLIT_FALLBACK.into());
+        }
+        return Ok(eng::OutcomeOp::Split {
+            outcome: s.outcome,
+            amount: s.amount.value(),
+        });
+    }
+    if let Some(m) = merge {
+        return Ok(eng::OutcomeOp::Merge {
+            outcome: m.outcome,
+            amount: m.amount.map(|a| a.value()),
+        });
+    }
+    let qs = questions(state).await?;
+    let find = |id: u64| {
+        qs.iter()
+            .find(|(q, _)| *q == id)
+            .map(|(_, q)| q)
+            .ok_or_else(|| ERR_UNKNOWN_QUESTION.to_string())
+    };
+    if let Some(n) = negate {
+        let q = find(n.question)?;
+        if !q.named.contains(&n.outcome) {
+            return Err(ERR_UNKNOWN_QUESTION.into());
+        }
+        return Ok(eng::OutcomeOp::Negate {
+            outcome: n.outcome,
+            others: q.legs().into_iter().filter(|o| *o != n.outcome).collect(),
+            amount: n.amount.value(),
+        });
+    }
+    let m = merge_question.ok_or_else(|| ERR_USER_OUTCOME_SHAPE.to_string())?;
+    Ok(eng::OutcomeOp::MergeQuestion {
+        legs: find(m.question)?.legs(),
+        amount: m.amount.map(|a| a.value()),
+    })
 }
