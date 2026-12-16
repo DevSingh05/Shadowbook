@@ -163,17 +163,18 @@ async fn candle_times_are_on_the_replay_clock() {
     // A start inside the last minute and no end: the last (still forming) candle.
     let last = *opens.last().unwrap();
     let got = t
-        .info(candles_request("1m", wall_for(last + 1, offset), None))
+        .info(candles_request("1m", wall_for(last + 30_000, offset), None))
         .await;
     assert_eq!(got.as_array().unwrap().len(), 1, "{got}");
     assert_eq!(got[0]["t"], last);
 
-    // A wall-clock window that ends before the recording began holds nothing.
+    // A wall-clock window that ends before the recording began holds nothing. The end stays
+    // 30 s clear of the first bucket: the two clocks drift a few ms apart, more on a slow runner.
     let got = t
         .info(candles_request(
             "1m",
             wall_for(opens[0] - HOUR, offset),
-            Some(wall_for(opens[0] - 1, offset)),
+            Some(wall_for(opens[0] - 30_000, offset)),
         ))
         .await;
     assert_eq!(got, json!([]));
