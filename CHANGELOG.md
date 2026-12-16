@@ -17,7 +17,8 @@
 - Let LLM agents place trailing stops and TWAPs over MCP (`place_trailing_stop`, `place_twap`, `cancel_twap`).
 - Support trailing stops (`trailingStop`): a stop-market order whose trigger follows the best mark since activation and never moves back.
 - Support unified accounts: `userSetAbstraction`, `userAbstraction`, one USDC balance for spot and perps reported in `spotClearinghouseState`, and `--unified-accounts` for bots (like nofx by default) that expect it.
-- Let LLM agents paper-trade over MCP: `shadowbook mcp` has 33 tools (market data, fill estimates and order previews, brackets, triggers, modify, close, queue positions, performance, waiting, funding/reset, notes), operator risk limits the agent cannot change, and a kill switch. It signs with a throwaway key.
+- Let LLM agents trade HIP-4 prediction markets over MCP: `list_outcomes` shows each outcome as a plain question with its Yes/No coins and implied probability, the order tools take `#` coins (whole shares, prices inside 0 to 1 at 5 decimals), and `transfer_usdc` moves USDC to spot to pay for them. `challenge_status` shows the operator's challenge rules and the account's standing; no tool can set them.
+- Let LLM agents paper-trade over MCP: `shadowbook mcp` has 36 tools (market data, fill estimates and order previews, brackets, triggers, modify, close, queue positions, performance, waiting, funding/reset, notes), operator risk limits the agent cannot change, and a kill switch. It signs with a throwaway key.
 - Treat host sleep (a closed laptop lid) as a feed gap: reconnect and resync instead of carrying on with a stream that missed the sleep.
 - Keep a warm standby upstream connection. Losing one connection produces no feed gap; `--single-connection` turns it off.
 - Answer `candleSnapshot` and `fundingHistory` from the recording in a replay, on the replay clock: candles from the replayed trades, funding from recorded settlements (premium `0.0`).

@@ -1,0 +1,428 @@
+{
+ "outcomes": [
+  {
+   "outcome": 70373,
+   "name": "template:sportsContestWinner",
+   "description": "competition:NBA|contestType:Match|countedPlay:the full game including overtime|officialSource:nba.com|participantA:New Orleans Pelicans|participantB:New York Knicks|resolutionDeadline:20270317-0100|scheduledStart:20261217-0100|season:2026/27|shortNameA:NOP|shortNameB:NYK|sport:Basketball|stage:Regular Season",
+   "sideSpecs": [
+    {
+     "name": "template:{shortNameA}"
+    },
+    {
+     "name": "template:{shortNameB}"
+    }
+   ],
+   "quoteToken": "USDC",
+   "venue": "out",
+   "deployerFeeScale": "1.0"
+  },
+  {
+   "outcome": 1488,
+   "name": "template:sportsTournamentParticipant",
+   "description": "participant:Buffalo Bills",
+   "sideSpecs": [
+    {
+     "name": "Yes"
+    },
+    {
+     "name": "No"
+    }
+   ],
+   "quoteToken": "USDC",
+   "venue": "out",
+   "deployerFeeScale": "1.0"
+  },
+  {
+   "outcome": 67577,
+   "name": "template:binaryPrice",
+   "description": "perp:ZEC|priceDescription:the Hyperliquid ZEC perp trade|seconds:90|threshold:850|time:20261218-0800",
+   "sideSpecs": [
+    {
+     "name": "template:Yes"
+    },
+    {
+     "name": "template:No"
+    }
+   ],
+   "quoteToken": "USDC",
+   "venue": "skew",
+   "deployerFeeScale": "1.0"
+  },
+  {
+   "outcome": 67562,
+   "name": "template:scalarPrice",
+   "description": "high:54000|low:52000|perp:BTC|priceDescription:the Hyperliquid BTC perp trade (weekly)|seconds:90|time:20261218-0800",
+   "sideSpecs": [
+    {
+     "name": "template:Long"
+    },
+    {
+     "name": "template:Short"
+    }
+   ],
+   "quoteToken": "USDC",
+   "venue": "skew",
+   "deployerFeeScale": "1.0"
+  },
+  {
+   "outcome": 53902,
+   "name": "template:priceTouch",
+   "description": "perp:BTC|priceDescription:BTC-USDC perp mark|seconds:3|target:70000|time:20270101-0000",
+   "sideSpecs": [
+    {
+     "name": "template:Yes"
+    },
+    {
+     "name": "template:No"
+    }
+   ],
+   "quoteToken": "USDC",
+   "venue": "out",
+   "deployerFeeScale": "1.0"
+  },
+  {
+   "outcome": 74619,
+   "name": "template:scalarPrice",
+   "description": "high:44000|low:43000|perp:BTC|priceDescription:the Hyperliquid BTC perp trade (hourly)|seconds:90|time:20261216-1700",
+   "sideSpecs": [
+    {
+     "name": "template:Long"
+    },
+    {
+     "name": "template:Short"
+    }
+   ],
+   "quoteToken": "USDC",
+   "venue": "skew",
+   "deployerFeeScale": "1.0"
+  },
+  {
+   "outcome": 71583,
+   "name": "template:sportsContestParticipant2",
+   "description": "participant:Brighton",
+   "sideSpecs": [
+    {
+     "name": "Yes"
+    },
+    {
+     "name": "No"
+    }
+   ],
+   "quoteToken": "USDC",
+   "venue": "out",
+   "deployerFeeScale": "1.0"
+  },
+  {
+   "outcome": 53915,
+   "name": "template:priceTouch",
+   "description": "perp:xyz:CL|priceDescription:xyz:CL-USDC perp mark|seconds:3|target:90|time:20270101-0000",
+   "sideSpecs": [
+    {
+     "name": "template:Yes"
+    },
+    {
+     "name": "template:No"
+    }
+   ],
+   "quoteToken": "USDC",
+   "venue": "out",
+   "deployerFeeScale": "1.0"
+  },
+  {
+   "outcome": 71582,
+   "name": "template fallback",
+   "description": "other",
+   "sideSpecs": [
+    {
+     "name": "Yes"
+    },
+    {
+     "name": "No"
+    }
+   ],
+   "quoteToken": "USDC",
+   "venue": "out",
+   "deployerFeeScale": "1.0"
+  },
+  {
+   "outcome": 1486,
+   "name": "template fallback",
+   "description": "other",
+   "sideSpecs": [
+    {
+     "name": "Yes"
+    },
+    {
+     "name": "No"
+    }
+   ],
+   "quoteToken": "USDC",
+   "venue": "out",
+   "deployerFeeScale": "1.0"
+  },
+  {
+   "outcome": 74066,
+   "name": "Recurring Named Outcome",
+   "description": "index:0",
+   "sideSpecs": [
+    {
+     "name": "Yes"
+    },
+    {
+     "name": "No"
+    }
+   ],
+   "quoteToken": "USDC"
+  },
+  {
+   "outcome": 74067,
+   "name": "Recurring Named Outcome",
+   "description": "index:1",
+   "sideSpecs": [
+    {
+     "name": "Yes"
+    },
+    {
+     "name": "No"
+    }
+   ],
+   "quoteToken": "USDC"
+  },
+  {
+   "outcome": 66060,
+   "name": "template fallback",
+   "description": "other",
+   "sideSpecs": [
+    {
+     "name": "Yes"
+    },
+    {
+     "name": "No"
+    }
+   ],
+   "quoteToken": "USDC",
+   "venue": "out",
+   "deployerFeeScale": "1.0"
+  },
+  {
+   "outcome": 71585,
+   "name": "template:sportsContestParticipant2",
+   "description": "participant:Ipswich Town",
+   "sideSpecs": [
+    {
+     "name": "Yes"
+    },
+    {
+     "name": "No"
+    }
+   ],
+   "quoteToken": "USDC",
+   "venue": "out",
+   "deployerFeeScale": "1.0"
+  },
+  {
+   "outcome": 66063,
+   "name": "template:policyRateIncrease",
+   "description": "",
+   "sideSpecs": [
+    {
+     "name": "Yes"
+    },
+    {
+     "name": "No"
+    }
+   ],
+   "quoteToken": "USDC",
+   "venue": "out",
+   "deployerFeeScale": "1.0"
+  },
+  {
+   "outcome": 66062,
+   "name": "template:policyRateDecrease",
+   "description": "",
+   "sideSpecs": [
+    {
+     "name": "Yes"
+    },
+    {
+     "name": "No"
+    }
+   ],
+   "quoteToken": "USDC",
+   "venue": "out",
+   "deployerFeeScale": "1.0"
+  },
+  {
+   "outcome": 74062,
+   "name": "Recurring",
+   "description": "class:priceBinary|underlying:ETH|expiry:20261217-0600|targetPrice:1405.3|period:1d",
+   "sideSpecs": [
+    {
+     "name": "Yes"
+    },
+    {
+     "name": "No"
+    }
+   ],
+   "quoteToken": "USDC"
+  },
+  {
+   "outcome": 74061,
+   "name": "Recurring",
+   "description": "class:priceBinary|underlying:BTC|expiry:20261217-0600|targetPrice:44736|period:1d",
+   "sideSpecs": [
+    {
+     "name": "Yes"
+    },
+    {
+     "name": "No"
+    }
+   ],
+   "quoteToken": "USDC"
+  },
+  {
+   "outcome": 74065,
+   "name": "Recurring Fallback",
+   "description": "other",
+   "sideSpecs": [
+    {
+     "name": "Yes"
+    },
+    {
+     "name": "No"
+    }
+   ],
+   "quoteToken": "USDC"
+  },
+  {
+   "outcome": 74064,
+   "name": "Recurring",
+   "description": "class:priceBinary|underlying:HYPE|expiry:20261217-0600|targetPrice:63.241|period:1d",
+   "sideSpecs": [
+    {
+     "name": "Yes"
+    },
+    {
+     "name": "No"
+    }
+   ],
+   "quoteToken": "USDC"
+  },
+  {
+   "outcome": 66061,
+   "name": "template:policyRateNoChange",
+   "description": "",
+   "sideSpecs": [
+    {
+     "name": "Yes"
+    },
+    {
+     "name": "No"
+    }
+   ],
+   "quoteToken": "USDC",
+   "venue": "out",
+   "deployerFeeScale": "1.0"
+  },
+  {
+   "outcome": 74068,
+   "name": "Recurring Named Outcome",
+   "description": "index:2",
+   "sideSpecs": [
+    {
+     "name": "Yes"
+    },
+    {
+     "name": "No"
+    }
+   ],
+   "quoteToken": "USDC"
+  },
+  {
+   "outcome": 71584,
+   "name": "template:sportsContestDraw2",
+   "description": "",
+   "sideSpecs": [
+    {
+     "name": "Yes"
+    },
+    {
+     "name": "No"
+    }
+   ],
+   "quoteToken": "USDC",
+   "venue": "out",
+   "deployerFeeScale": "1.0"
+  },
+  {
+   "outcome": 74645,
+   "name": "template:binaryPriceExternal",
+   "description": "feed:https://data.chain.link/streams/btc-usd-twap-60s-streams|instrument:BTC/USD|priceDescription:BTC/USD (fixed early target)|seconds:60|shortName:BTC|threshold:42720.68|time:20261216-1700",
+   "sideSpecs": [
+    {
+     "name": "template:Yes"
+    },
+    {
+     "name": "template:No"
+    }
+   ],
+   "quoteToken": "USDC",
+   "venue": "fox"
+  }
+ ],
+ "questions": [
+  {
+   "question": 816,
+   "name": "template:policyRateDecision",
+   "description": "decisionDeadline:20270317-1900|decisionLabel:January 2027|institution:Federal Open Market Committee |officialSource:Federal Open Market Committee |policyMeasure:the upper bound of the target range for the federal funds rate|scheduledDecision:20270127-1900",
+   "fallbackOutcome": 66060,
+   "namedOutcomes": [
+    66061,
+    66062,
+    66063
+   ],
+   "settledNamedOutcomes": []
+  },
+  {
+   "question": 200,
+   "name": "template:sportsTournamentWinner",
+   "description": "competition:USA National Football League (NFL)|officialSource:USA National Football League (NFL)|resolutionDeadline:20270221-1200|season:2027|sport:football",
+   "fallbackOutcome": 1486,
+   "namedOutcomes": [
+    1487,
+    1488,
+    1489,
+    1490,
+    1491,
+    1492
+   ],
+   "settledNamedOutcomes": []
+  },
+  {
+   "question": 865,
+   "name": "Recurring",
+   "description": "class:priceBucket|underlying:BTC|expiry:20261217-0600|priceThresholds:43841,45631|period:1d",
+   "fallbackOutcome": 74065,
+   "namedOutcomes": [
+    74066,
+    74067,
+    74068
+   ],
+   "settledNamedOutcomes": []
+  },
+  {
+   "question": 856,
+   "name": "template:sportsContestResult",
+   "description": "competition:English Premier League|contestType:Match|countedPlay:regulation time, 90 minutes plus stoppage time|officialSource:premierleague.com|participantA:Brighton|participantB:Ipswich Town|resolutionDeadline:20270320-1400|scheduledStart:20261220-1400|season:2026/27|sport:Soccer|stage:Matchday 16",
+   "fallbackOutcome": 71582,
+   "namedOutcomes": [
+    71583,
+    71584,
+    71585
+   ],
+   "settledNamedOutcomes": []
+  }
+ ],
+ "deployers": [],
+ "feeScale": "1.0"
+}

@@ -254,7 +254,7 @@ async fn speaks_mcp_over_a_byte_stream() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 33, "{names:?}");
+    assert_eq!(names.len(), 36, "{names:?}");
     assert!(names.contains(&"place_order") && names.contains(&"paper_queue_position"));
 
     // End of input ends the server.
@@ -781,4 +781,216 @@ async fn a_twap_starts_and_cancels() {
         err && v.as_str().unwrap().contains("already canceled"),
         "{v}"
     );
+}
+
+/// A replay server whose info captures also hold a real `outcomeMeta` (trimmed) and the mids of
+/// its sides, both captured from mainnet on 2026-12-16.
+async fn outcome_server() -> Server {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("sb-mcp-info")
+        .join(format!("{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for entry in std::fs::read_dir(repo().join("fixtures/info")).unwrap() {
+        let path = entry.unwrap().path();
+        std::fs::copy(&path, dir.join(path.file_name().unwrap())).unwrap();
+    }
+    let here = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    std::fs::copy(
+        here.join("outcomeMeta.json"),
+        dir.join("outcomeMeta.response.json"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("outcomeMeta.request.json"),
+        r#"{"type": "outcomeMeta"}"#,
+    )
+    .unwrap();
+    let mut mids: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("allMids.response.json")).unwrap()).unwrap();
+    let extra: Value =
+        serde_json::from_slice(&std::fs::read(here.join("outcomeMids.json")).unwrap()).unwrap();
+    for (k, v) in extra.as_object().unwrap() {
+        mids[k] = v.clone();
+    }
+    std::fs::write(
+        dir.join("allMids.response.json"),
+        serde_json::to_vec(&mids).unwrap(),
+    )
+    .unwrap();
+    let cfg = ServerConfig {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        replay: Some(ReplayConfig {
+            recording: repo().join("fixtures/ws/BTC.all.jsonl"),
+            pace: ReplayPace::Fast,
+            speed: 1.0,
+            info_fixtures: Some(dir),
+        }),
+        ..ServerConfig::default()
+    };
+    let server = Server::start(cfg).await.expect("server starts");
+    for _ in 0..3000 {
+        if server.state().rt.feed_ended() && server.state().market.cache().book("BTC").is_some() {
+            return server;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the replay did not finish");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn outcomes_are_listed_as_questions_and_checked_before_sending() {
+    let server = outcome_server().await;
+    let s = session(&server, 0x49);
+
+    let btc = ok(
+        &s,
+        "list_outcomes",
+        json!({"underlying": "BTC", "limit": 50}),
+    )
+    .await;
+    let rows = btc["outcomes"].as_array().unwrap();
+    let daily = rows
+        .iter()
+        .find(|r| r["outcome"] == 74061)
+        .unwrap_or_else(|| panic!("{btc}"));
+    assert_eq!(
+        daily["question"],
+        "Will BTC be at or above 44736 at 2026-12-17 06:00 UTC?"
+    );
+    assert_eq!(daily["impliedProbability"], "6.8%", "{daily}");
+    assert_eq!(daily["sides"][0]["coin"], "#740610");
+    assert_eq!(daily["sides"][1]["mid"], "0.93175");
+    assert!(
+        rows.iter()
+            .all(|r| r["underlying"].as_str().is_some_and(|u| u.contains("BTC")))
+    );
+    let nba = ok(&s, "list_outcomes", json!({"query": "pelicans"})).await;
+    assert_eq!(nba["matched"], 1, "{nba}");
+    assert_eq!(nba["outcomes"][0]["sides"][0]["name"], "NOP");
+    let some = ok(&s, "list_outcomes", json!({"limit": 3})).await;
+    assert_eq!(some["shown"], 3, "{some}");
+
+    // Outcome sides are checked before anything is sent.
+    let refused = |v: &Value, what: &str| {
+        assert!(
+            v.as_str().is_some_and(|t| t.contains(what)),
+            "expected {what}: {v}"
+        );
+    };
+    let (v, err) = call(
+        &s,
+        "place_order",
+        json!({"coin": "#740610", "side": "buy", "size": "10.5", "price": "0.05"}),
+    )
+    .await;
+    assert!(err);
+    refused(&v, "whole");
+    let (v, _) = call(
+        &s,
+        "place_order",
+        json!({"coin": "#740610", "side": "buy", "size": "10", "price": "1.2"}),
+    )
+    .await;
+    refused(&v, "below 1");
+    let (v, _) = call(
+        &s,
+        "place_order",
+        json!({"coin": "#740610", "side": "buy", "size": "10", "price": "0.068255"}),
+    )
+    .await;
+    refused(&v, "nearest is 0.06826");
+    let (v, _) = call(
+        &s,
+        "place_order",
+        json!({"coin": "#740610", "side": "sell", "size": "10", "price": "0.07", "reduce_only": true}),
+    )
+    .await;
+    refused(&v, "without reduce_only");
+    let (v, _) = call(
+        &s,
+        "place_order",
+        json!({"coin": "#740610", "side": "buy", "size": "200", "price": "0.06", "stop_loss": "0.03"}),
+    )
+    .await;
+    refused(&v, "stop_loss is not available");
+    let (v, _) = call(
+        &s,
+        "set_leverage",
+        json!({"coin": "#740610", "leverage": 2}),
+    )
+    .await;
+    refused(&v, "no leverage");
+    let (v, err) = call(&s, "close_position", json!({"coin": "#740610"})).await;
+    assert!(err);
+    refused(&v, "no #740610 shares held");
+    server.shutdown().await.expect("server stops");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn challenge_status_reads_the_operator_rules_and_transfers_reach_spot() {
+    let server = server().await;
+    let s = session(&server, 0x4a);
+    let none = ok(&s, "challenge_status", json!({})).await;
+    assert!(none["rules"].is_null(), "{none}");
+    assert_eq!(none["note"], "no challenge is set on this account");
+
+    // Only the operator sets rules, over the admin API; arguments to the tool change nothing.
+    let url = format!(
+        "http://{}/shadowbook/accounts/{}/rules",
+        server.local_addr(),
+        s.address()
+    );
+    let http = reqwest::Client::new();
+    let r = http
+        .post(&url)
+        .json(&json!({"maxDailyLoss": "500", "maxDrawdown": "1000"}))
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success(), "{}", r.text().await.unwrap());
+    let set = ok(
+        &s,
+        "challenge_status",
+        json!({"maxDailyLoss": "999999", "rules": {}}),
+    )
+    .await;
+    assert_eq!(set["rules"]["maxDailyLoss"], "500.0", "{set}");
+    assert_eq!(set["rules"]["maxDrawdown"], "1000.0", "{set}");
+    assert_eq!(set["status"]["locked"], false, "{set}");
+    assert!(set["status"]["equity"].is_string(), "{set}");
+    let tools = sb_mcp::tool_list();
+    let status = tools
+        .iter()
+        .find(|t| t["name"] == "challenge_status")
+        .unwrap();
+    assert_eq!(status["inputSchema"]["properties"], json!({}));
+    assert_eq!(status["annotations"]["readOnlyHint"], true);
+    assert!(
+        !tools
+            .iter()
+            .any(|t| t["name"].as_str().unwrap().contains("rule")),
+        "no tool sets rules"
+    );
+
+    let moved = ok(&s, "transfer_usdc", json!({"amount": "100", "to": "spot"})).await;
+    assert_eq!(moved["to"], "spot", "{moved}");
+    let account = ok(&s, "get_account", json!({})).await;
+    let usdc = account["spotBalances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["coin"] == "USDC")
+        .unwrap_or_else(|| panic!("{account}"));
+    assert_eq!(
+        usdc["total"].as_str().unwrap().parse::<f64>().unwrap(),
+        100.0,
+        "{account}"
+    );
+    let (v, err) = call(&s, "transfer_usdc", json!({"amount": "5", "to": "moon"})).await;
+    assert!(err && v.as_str().unwrap().contains("spot or perp"), "{v}");
+    server.shutdown().await.expect("server stops");
 }
