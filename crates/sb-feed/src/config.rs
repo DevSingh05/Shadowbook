@@ -122,6 +122,10 @@ pub struct FeedConfig {
     /// (issue #48). That server has no asset contexts, so marks fall back to the mid. Probes and
     /// the other public channels keep using `ws_url`.
     pub order_level_url: Option<String>,
+    /// When wall-clock time runs this far ahead of the monotonic clock between two turns of the
+    /// actor's loop, the host was asleep (a laptop lid closed): the connection is dropped and
+    /// every coin resynced, so the missed stretch is a `Gap` rather than silently skipped.
+    pub suspend_gap: Duration,
 }
 
 impl Default for FeedConfig {
@@ -148,6 +152,7 @@ impl Default for FeedConfig {
             funding_attempts: 5,
             probe_unknown_coins: true,
             suspect_window: Duration::from_secs(3),
+            suspend_gap: Duration::from_secs(2),
             probe_timeout: Duration::from_secs(5),
             probe_spacing: Duration::from_secs(2),
             event_buffer: 16_384,

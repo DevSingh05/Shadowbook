@@ -600,6 +600,58 @@ async fn reconnects_resubscribes_resyncs_and_backfills_trades() {
     feed.shutdown().await;
 }
 
+/// A laptop lid closed with the socket kept alive: after wake the stream carries on as if
+/// nothing was missed. The feed must notice the sleep, report a gap and resync.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_sleep_is_a_gap_and_resyncs() {
+    let mock = Mock::start().await;
+    let (feed, mut rx) = Feed::spawn(config(&mock)).expect("spawn");
+    subscribe(&feed, "AAA").await.expect("AAA live");
+    let mut events = collect(&mut rx, Duration::from_millis(300)).await;
+
+    feed.simulate_suspend(60_000);
+    events.extend(until(&mut rx, "the sleep gap", |e| is_gap(e, None)).await);
+    events.extend(until(&mut rx, "AAA book after wake", |e| is_book(e, "AAA")).await);
+    events.extend(collect(&mut rx, Duration::from_millis(200)).await);
+
+    assert_ordered(&events);
+    let gaps = gaps(&events);
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    let MarketEvent::Gap { reason, .. } = gaps[0] else {
+        unreachable!()
+    };
+    assert!(reason.contains("asleep"), "{reason}");
+    let stats = feed.stats();
+    assert_eq!(
+        (stats.suspends, stats.disconnects, mock.connections()),
+        (1, 1, 2)
+    );
+    assert!(
+        mock.received(2)
+            .contains(&("subscribe".into(), "l2".into(), "AAA".into()))
+    );
+    feed.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_sleep_with_a_standby_still_reports_one_gap() {
+    let mock = Mock::start().await;
+    let (feed, mut rx) = redundant_feed(&mock).await;
+    let mut events = collect(&mut rx, Duration::from_millis(300)).await;
+
+    feed.simulate_suspend(60_000);
+    events.extend(until(&mut rx, "the sleep gap", |e| is_gap(e, None)).await);
+    events.extend(until(&mut rx, "AAA book after wake", |e| is_book(e, "AAA")).await);
+    events.extend(collect(&mut rx, Duration::from_millis(300)).await);
+
+    assert_ordered(&events);
+    assert_eq!(gaps(&events).len(), 1, "{:?}", gaps(&events));
+    let stats = feed.stats();
+    let standby = stats.standby.as_deref().expect("standby stats");
+    assert_eq!((stats.suspends, standby.suspends), (1, 1));
+    feed.shutdown().await;
+}
+
 /// A feed with a standby connection, both connections subscribed to AAA and BBB and streaming.
 /// Connection 1 is the primary; connection 2 the standby, which follows the primary's coins.
 async fn redundant_feed(mock: &Mock) -> (FeedHandle, mpsc::Receiver<MarketEvent>) {

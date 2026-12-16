@@ -97,6 +97,8 @@ pub struct FeedStats {
     pub suppressed_gaps: u64,
     /// Events dropped because the other connection had already delivered them.
     pub duplicates_dropped: u64,
+    /// Times the host was found to have been asleep (see [`FeedConfig::suspend_gap`]).
+    pub suspends: u64,
 }
 
 #[derive(Debug, Default)]
@@ -106,9 +108,19 @@ struct Shared {
 }
 
 enum Cmd {
-    Subscribe { coin: String, reply: Option<Reply> },
-    Unsubscribe { coin: String, reply: Reply },
-    Shutdown { reply: oneshot::Sender<()> },
+    Subscribe {
+        coin: String,
+        reply: Option<Reply>,
+    },
+    Unsubscribe {
+        coin: String,
+        reply: Reply,
+    },
+    Shutdown {
+        reply: oneshot::Sender<()>,
+    },
+    /// Test hook: pretend the host slept this long before the next turn.
+    SimulateSuspend(u64),
 }
 
 enum ProbeOutcome {
@@ -270,6 +282,16 @@ impl FeedHandle {
         stats
     }
 
+    /// Test hook: makes every connection behave as if the host had just slept `ms`
+    /// milliseconds (see [`FeedConfig::suspend_gap`]).
+    #[doc(hidden)]
+    pub fn simulate_suspend(&self, ms: u64) {
+        let _ = self.cmds.send(Cmd::SimulateSuspend(ms));
+        if let Some(standby) = &self.standby {
+            let _ = standby.cmds.send(Cmd::SimulateSuspend(ms));
+        }
+    }
+
     /// Stops the feed. Queued events are flushed to the stream first.
     pub async fn shutdown(&self) {
         let mut senders = vec![&self.cmds];
@@ -409,6 +431,8 @@ fn start_actor(
         last_assets: Vec::new(),
         shared,
         stopping: false,
+        last_turn: (now, now_ms()),
+        injected_sleep_ms: 0,
     };
     tokio::spawn(actor.run());
     (cmd_tx, event_rx)
@@ -859,6 +883,10 @@ struct Actor {
     last_assets: Vec<AssetMeta>,
     shared: Arc<Shared>,
     stopping: bool,
+    /// Monotonic and wall-clock time at the end of the last loop turn.
+    last_turn: (Instant, u64),
+    /// Extra sleep injected by [`Internal::SimulateSuspend`].
+    injected_sleep_ms: u64,
 }
 
 async fn next_frame(
@@ -884,13 +912,20 @@ impl Actor {
         let mut done = None;
         while !self.stopping {
             tokio::select! {
-                frame = next_frame(&mut self.conn) => self.on_ws(frame).await,
+                frame = next_frame(&mut self.conn) => {
+                    // A frame read right after the host wakes belongs to a stream that missed
+                    // everything while it slept: drop it with the connection.
+                    if !self.check_suspend().await {
+                        self.on_ws(frame).await;
+                    }
+                }
                 cmd = self.cmds.recv() => match cmd {
                     Some(Cmd::Subscribe { coin, reply }) => self.on_subscribe(coin, reply).await,
                     Some(Cmd::Unsubscribe { coin, reply }) => {
                         self.on_unsubscribe(&coin).await;
                         let _ = reply.send(Ok(()));
                     }
+                    Some(Cmd::SimulateSuspend(ms)) => self.injected_sleep_ms += ms,
                     Some(Cmd::Shutdown { reply }) => {
                         done = Some(reply);
                         self.stopping = true;
@@ -903,7 +938,10 @@ impl Actor {
                         self.core.on_funding(now_ms(), &s.coin, s.time_ms, s.rate, s.oracle_px);
                     }
                 }
-                _ = tick.tick() => self.on_tick().await,
+                _ = tick.tick() => {
+                    self.check_suspend().await;
+                    self.on_tick().await;
+                }
             }
         }
         if let Some(mut ws) = self.conn.take() {
@@ -1077,6 +1115,32 @@ impl Actor {
                 self.stat(|s| s.last_error = Some(text));
             }
         }
+    }
+
+    /// Whether the host slept since the last turn (wall-clock time ran ahead of the monotonic
+    /// clock, which stops during sleep on macOS and Linux). If so the connection is dropped,
+    /// which emits a `Gap` and resyncs every coin on reconnect, and the reconnect is immediate.
+    async fn check_suspend(&mut self) -> bool {
+        let (mono, wall) = (Instant::now(), now_ms());
+        let (last_mono, last_wall) = std::mem::replace(&mut self.last_turn, (mono, wall));
+        let mono_ms = u64::try_from(mono.duration_since(last_mono).as_millis()).unwrap_or(u64::MAX);
+        let slept = wall
+            .saturating_sub(last_wall)
+            .saturating_sub(mono_ms)
+            .saturating_add(std::mem::take(&mut self.injected_sleep_ms));
+        if u128::from(slept) < self.cfg.suspend_gap.as_millis() {
+            return false;
+        }
+        tracing::warn!(slept_ms = slept, "host was asleep");
+        self.stat(|s| s.suspends += 1);
+        if self.conn.is_none() {
+            return false;
+        }
+        self.drop_conn(&format!("host was asleep for {slept} ms"))
+            .await;
+        self.backoff = self.cfg.backoff_min;
+        self.next_connect = Instant::now();
+        true
     }
 
     async fn drop_conn(&mut self, reason: &str) {
