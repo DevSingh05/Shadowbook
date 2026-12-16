@@ -254,7 +254,7 @@ async fn speaks_mcp_over_a_byte_stream() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 36, "{names:?}");
+    assert_eq!(names.len(), 37, "{names:?}");
     assert!(names.contains(&"place_order") && names.contains(&"paper_queue_position"));
 
     // End of input ends the server.
@@ -992,5 +992,45 @@ async fn challenge_status_reads_the_operator_rules_and_transfers_reach_spot() {
     );
     let (v, err) = call(&s, "transfer_usdc", json!({"amount": "5", "to": "moon"})).await;
     assert!(err && v.as_str().unwrap().contains("spot or perp"), "{v}");
+    server.shutdown().await.expect("server stops");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leaderboard_ranks_accounts_and_marks_this_one() {
+    let server = server().await;
+    let a = session(&server, 0x4b);
+    let b = session(&server, 0x4c);
+    // Both accounts exist; the operator funds b, which is not profit.
+    ok(&a, "get_account", json!({})).await;
+    ok(&b, "get_account", json!({})).await;
+    let url = format!(
+        "http://{}/shadowbook/accounts/{}/fund",
+        server.local_addr(),
+        b.address()
+    );
+    let r = reqwest::Client::new()
+        .post(&url)
+        .json(&json!({"amount": "1000"}))
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success());
+
+    let board = ok(
+        &a,
+        "leaderboard",
+        json!({"sort": "accountValue", "limit": 1}),
+    )
+    .await;
+    assert_eq!(board["accounts"], 2, "{board}");
+    assert_eq!(board["top"].as_array().unwrap().len(), 1);
+    assert_eq!(board["top"][0]["rank"], 1);
+    assert_eq!(board["top"][0]["you"], false, "{board}");
+    assert_eq!(board["you"]["rank"], 2, "{board}");
+    assert_eq!(board["you"]["you"], true);
+    assert_eq!(board["you"]["pnl"], "0.0");
+    let mine = ok(&b, "leaderboard", json!({"window": "day"})).await;
+    assert_eq!(mine["you"]["pnl"], "0.0", "{mine}");
+    assert_eq!(mine["window"], "day");
     server.shutdown().await.expect("server stops");
 }

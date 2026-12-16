@@ -353,6 +353,7 @@ impl Session {
             "list_markets" => self.list_markets(args).await,
             "list_outcomes" => self.list_outcomes(args).await,
             "challenge_status" => self.challenge_status().await,
+            "leaderboard" => self.leaderboard(args).await,
             "transfer_usdc" => self.transfer_usdc(args).await,
             "get_performance" => self.performance().await,
             "wait_for" => self.wait_for(args).await,
@@ -1008,6 +1009,64 @@ impl Session {
             );
         }
         Ok(answer)
+    }
+
+    /// `leaderboard`: every paper account on this server ranked over a window, and this
+    /// account's place (`GET /shadowbook/leaderboard`).
+    async fn leaderboard(&self, args: &Value) -> Result<Value, String> {
+        let window = args
+            .get("window")
+            .and_then(Value::as_str)
+            .unwrap_or("allTime");
+        let sort = args.get("sort").and_then(Value::as_str).unwrap_or("pnl");
+        let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(10) as usize;
+        let board = self
+            .admin_get(&format!("/leaderboard?window={window}&sort={sort}"))
+            .await?;
+        let rows = board["leaderboardRows"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let slot = ["day", "week", "month", "allTime"]
+            .iter()
+            .position(|w| *w == window)
+            .unwrap_or(3);
+        let me = self.address.to_lowercase();
+        let row = |rank: usize, r: &Value| {
+            let perf = &r["windowPerformances"][slot][1];
+            json!({
+                "rank": rank,
+                "address": r["ethAddress"],
+                "name": r["displayName"],
+                "you": r["ethAddress"].as_str().is_some_and(|a| a.to_lowercase() == me),
+                "pnl": perf["pnl"],
+                "roi": perf["roi"],
+                "volume": perf["vlm"],
+                "account_value": r["accountValue"],
+            })
+        };
+        let top: Vec<Value> = rows
+            .iter()
+            .enumerate()
+            .take(limit)
+            .map(|(i, r)| row(i + 1, r))
+            .collect();
+        let mine = rows
+            .iter()
+            .position(|r| {
+                r["ethAddress"]
+                    .as_str()
+                    .is_some_and(|a| a.to_lowercase() == me)
+            })
+            .map(|i| row(i + 1, &rows[i]));
+        Ok(json!({
+            "window": window,
+            "sorted_by": sort,
+            "accounts": rows.len(),
+            "top": top,
+            "you": mine,
+            "note": "pnl excludes deposits and transfers; roi is pnl over the capital that earned it",
+        }))
     }
 
     /// `transfer_usdc`: USDC between the perp account and spot (`usdClassTransfer`).
@@ -2209,6 +2268,16 @@ pub fn tool_list() -> Vec<Value> {
             "name": "challenge_status",
             "description": "The challenge rules the operator set on this account (max daily loss, max drawdown, profit target) and where it stands: equity, PnL, today's loss, drawdown from the peak, whether a breach locked it, whether the target was reached. Read-only: only the operator sets rules.",
             "inputSchema": obj(json!({}), &[]),
+            "annotations": read_only,
+        }),
+        json!({
+            "name": "leaderboard",
+            "description": "Every paper account on this Shadowbook server ranked by PnL (or ROI, volume, account value) over a day, week, month or all time, and where this account stands. PnL excludes deposits and transfers.",
+            "inputSchema": obj(json!({
+                "window": {"type": "string", "enum": ["day", "week", "month", "allTime"], "description": "Default allTime"},
+                "sort": {"type": "string", "enum": ["pnl", "roi", "vlm", "accountValue"], "description": "Default pnl"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Rows in top, default 10"},
+            }), &[]),
             "annotations": read_only,
         }),
         json!({

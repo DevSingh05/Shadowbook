@@ -31,6 +31,7 @@ has one.
 | Group | Tools |
 |---|---|
 | Market | `get_market` (mark, mid, oracle, funding, OI, size decimals, max leverage, top of book), `list_markets` (sorted by volume, funding or OI), `get_recent_trades`, `get_candles`, `get_funding_history` |
+| Leaderboard | `leaderboard` (every paper account on the server ranked by PnL, ROI, volume or account value over a day, week, month or all time, and this account's place; deposits are not PnL) |
 | Prediction markets | `list_outcomes` (HIP-4 outcomes as plain questions, e.g. "Will BTC be at or above 44736 at 2026-12-17 06:00 UTC?", with the Yes and No coins, each side's mid and the implied probability; filter by `query` or `underlying`) |
 | Before trading | `estimate_fill` (average and worst price, slippage in bps from walking the live book), `preview_order` (the exact wire order, fee, taker or maker, size resting ahead, which limit would block it; sends nothing) |
 | Orders | `place_order` (limit, market, `size_usd`, `cloid`, `take_profit`/`stop_loss` bracket, or a stop/take-profit trigger with `trigger_px`), `modify_order` (cancel-and-replace: new oid, back of the queue, legs move with it), `cancel_order` (by oid or cloid), `cancel_all`, `schedule_cancel` (dead man's switch) |
