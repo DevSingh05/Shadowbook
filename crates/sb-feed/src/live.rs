@@ -136,8 +136,17 @@ enum Internal {
         outcome: ProbeOutcome,
     },
     /// Every perp dex's `meta`, and `spotMeta` (`None` when only that request failed).
-    Meta(Result<(Vec<Meta>, Option<sb_types::info::SpotMeta>), String>),
+    Meta(Result<MetaRound, String>),
 }
+
+/// One metadata refresh: perp metas, `spotMeta`, `outcomeMeta`, and the outcomes that settled
+/// since the previous refresh with their settle fractions.
+type MetaRound = (
+    Vec<Meta>,
+    Option<sb_types::info::SpotMeta>,
+    Option<serde_json::Value>,
+    Vec<(u64, Decimal)>,
+);
 
 /// The second connection's command channel and counters.
 #[derive(Debug, Clone)]
@@ -634,7 +643,7 @@ impl Merger {
                 true
             }
             MarketEvent::Clock { time_ms } => *time_ms > self.last,
-            MarketEvent::Meta { .. } => true,
+            MarketEvent::Meta { .. } | MarketEvent::OutcomeSettled { .. } => true,
         };
         if !keep {
             self.stats.duplicates_dropped += 1;
@@ -697,6 +706,8 @@ async fn run_merger(
 }
 
 async fn meta_task(rest: RestClient, refresh: Duration, out: mpsc::UnboundedSender<Internal>) {
+    // Outcomes seen in the last `outcomeMeta`: one that disappears has settled.
+    let mut known: BTreeSet<u64> = BTreeSet::new();
     loop {
         let result = match rest.all_perp_metas().await {
             Ok(metas) => {
@@ -708,7 +719,34 @@ async fn meta_task(rest: RestClient, refresh: Duration, out: mpsc::UnboundedSend
                         None
                     }
                 };
-                Ok((metas, spot))
+                // HIP-4 outcomes trade like spot tokens against USDC; optional as well.
+                let outcomes = match rest.outcome_meta().await {
+                    Ok(o) => Some(o),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "outcomeMeta load failed; outcomes are not tradable");
+                        None
+                    }
+                };
+                let mut settled = Vec::new();
+                if let Some(o) = &outcomes {
+                    let now: BTreeSet<u64> = o["outcomes"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|x| x["outcome"].as_u64())
+                        .collect();
+                    for gone in known.difference(&now) {
+                        match rest.settled_outcome(*gone).await {
+                            Ok(Some(f)) => settled.push((*gone, f)),
+                            Ok(None) => {}
+                            Err(e) => {
+                                tracing::warn!(error = %e, outcome = gone, "settledOutcome failed")
+                            }
+                        }
+                    }
+                    known = now;
+                }
+                Ok((metas, spot, outcomes, settled))
             }
             Err(e) => Err(e.to_string()),
         };
@@ -1352,10 +1390,13 @@ impl Actor {
             }
             Internal::Meta(result) => {
                 match result {
-                    Ok((metas, spot)) => {
+                    Ok((metas, spot, outcomes, settled)) => {
                         let mut assets = assets_from_all_metas(&metas);
                         if let Some(spot) = &spot {
                             assets.extend(crate::meta::assets_from_spot_meta(spot));
+                            if let (Some(o), Some(usdc)) = (&outcomes, crate::meta::usdc(spot)) {
+                                assets.extend(crate::meta::assets_from_outcome_meta(o, &usdc));
+                            }
                         }
                         self.core.cache().set_meta(metas, assets.clone());
                         self.meta = MetaState::Loaded;
@@ -1363,6 +1404,18 @@ impl Actor {
                             self.last_assets = assets.clone();
                             let event = self.core.meta_event(now_ms(), assets);
                             self.emit(vec![event]).await;
+                        }
+                        // After the meta that drops them: payouts do not need the asset.
+                        let settlements: Vec<MarketEvent> = settled
+                            .into_iter()
+                            .map(|(outcome, settle_fraction)| MarketEvent::OutcomeSettled {
+                                time_ms: now_ms(),
+                                outcome,
+                                settle_fraction,
+                            })
+                            .collect();
+                        if !settlements.is_empty() {
+                            self.emit(settlements).await;
                         }
                     }
                     Err(e) => {

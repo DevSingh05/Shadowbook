@@ -454,3 +454,114 @@ fn hip3_fee_rate_formula() {
         dec!(-0.000002)
     );
 }
+
+#[test]
+fn an_outcome_side_bought_with_unified_usdc_can_be_sold_back() {
+    let mut h = harness();
+    let mut side = spot("#538920", 0, token("+538920", 100_538_920, 0, 0));
+    side.asset_id = 100_538_920;
+    let mut all = assets();
+    all.push(side);
+    h.ev(MarketEvent::Meta {
+        time_ms: 1001,
+        assets: all,
+    });
+    h.ev(book(
+        "#538920",
+        1001,
+        &[(dec!(0.25), dec!(1000))],
+        &[(dec!(0.256), dec!(1000))],
+    ));
+    let (o, _) = h.cmd(
+        A,
+        Command::SetAbstraction {
+            mode: Abstraction::Unified,
+        },
+    );
+    assert_eq!(o, CommandOutcome::Default);
+    let (st, _) = h.place(
+        A,
+        limit("#538920", Side::Bid, dec!(0.27), dec!(59), Tif::Ioc),
+    );
+    assert!(matches!(st, PlaceStatus::Filled { .. }), "{st:?}");
+    assert_eq!(balance(&h, "+538920").0, dec!(59));
+    let (st, _) = h.place(
+        A,
+        limit("#538920", Side::Ask, dec!(0.24), dec!(59), Tif::Ioc),
+    );
+    assert!(matches!(st, PlaceStatus::Filled { .. }), "{st:?}");
+    assert_eq!(balance(&h, "+538920").0, dec!(0));
+}
+
+#[test]
+fn a_settled_outcome_pays_each_side_and_stops_trading() {
+    let mut h = harness();
+    let mut all = assets();
+    for side in 0..2u32 {
+        let enc = 538_920 + side;
+        let mut a = spot(
+            &format!("#{enc}"),
+            0,
+            token(&format!("+{enc}"), 100_000_000 + enc, 0, 0),
+        );
+        a.asset_id = 100_000_000 + enc;
+        all.push(a);
+    }
+    h.ev(MarketEvent::Meta {
+        time_ms: 1001,
+        assets: all,
+    });
+    h.ev(book(
+        "#538920",
+        1001,
+        &[(dec!(0.25), dec!(1000))],
+        &[(dec!(0.26), dec!(1000))],
+    ));
+    h.ev(book(
+        "#538921",
+        1001,
+        &[(dec!(0.74), dec!(1000))],
+        &[(dec!(0.75), dec!(1000))],
+    ));
+    assert_eq!(
+        transfer(&mut h, perp(""), Pool::Spot, dec!(1000)),
+        CommandOutcome::Default
+    );
+    for (coin, px, sz) in [
+        ("#538920", dec!(0.26), dec!(100)),
+        ("#538921", dec!(0.75), dec!(40)),
+    ] {
+        let (st, _) = h.place(A, limit(coin, Side::Bid, px, sz, Tif::Ioc));
+        assert!(matches!(st, PlaceStatus::Filled { .. }), "{st:?}");
+    }
+    // A resting bid that settlement must cancel.
+    let (st, _) = h.place(
+        A,
+        limit("#538920", Side::Bid, dec!(0.2), dec!(100), Tif::Gtc),
+    );
+    assert!(matches!(st, PlaceStatus::Resting { .. }), "{st:?}");
+    // 100 × 0.26 + 40 × 0.75 = 56 spent; buy fees are in the shares and truncate to 0 here.
+    assert_eq!(balance(&h, "USDC").0, dec!(944));
+    assert_eq!(balance(&h, "+538920").0, dec!(100));
+
+    // Yes settles at 0.3: 100 × 0.3 + 40 × 0.7 = 58 USDC back.
+    let fx = h.ev(MarketEvent::OutcomeSettled {
+        time_ms: 2000,
+        outcome: 53_892,
+        settle_fraction: dec!(0.3),
+    });
+    assert_eq!(balance(&h, "USDC").0, dec!(1002));
+    assert_eq!(balance(&h, "+538920").0, dec!(0));
+    assert_eq!(balance(&h, "+538921").0, dec!(0));
+    assert!(
+        updates_of(&fx)
+            .iter()
+            .any(|o| o.status == OrderStatus::DelistedCanceled),
+        "the resting bid is canceled"
+    );
+    let msg = h.err(
+        A,
+        limit("#538920", Side::Bid, dec!(0.2), dec!(100), Tif::Gtc),
+    );
+    assert!(!msg.is_empty());
+}

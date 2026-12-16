@@ -265,6 +265,7 @@ fn set_time(event: &mut MarketEvent, t: u64) {
         | MarketEvent::Gap { time_ms, .. }
         | MarketEvent::OrderBook { time_ms, .. }
         | MarketEvent::OrderDiffs { time_ms, .. }
+        | MarketEvent::OutcomeSettled { time_ms, .. }
         | MarketEvent::Clock { time_ms } => *time_ms = t,
     }
 }

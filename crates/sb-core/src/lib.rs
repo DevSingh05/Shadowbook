@@ -213,6 +213,14 @@ pub enum MarketEvent {
     /// Time passed with no market data. Lets the engine run timers (latency, cooldowns, expiries).
     Clock { time_ms: TimeMs },
 
+    /// A HIP-4 outcome settled (`settledOutcome`): each share of side 0 (`#10o`, token `+10o`)
+    /// pays `settle_fraction` of the quote token, each share of side 1 pays the rest.
+    OutcomeSettled {
+        time_ms: TimeMs,
+        outcome: u64,
+        settle_fraction: Decimal,
+    },
+
     /// Every resting order of a coin, from an order-level source (a node's `l4Book`). Each side in
     /// priority order: best price first, then time. Sent once on (re)subscription; afterwards
     /// [`MarketEvent::OrderDiffs`] keeps it current. Only order-level sources send it.
@@ -244,6 +252,7 @@ impl MarketEvent {
             | MarketEvent::Gap { time_ms, .. }
             | MarketEvent::OrderBook { time_ms, .. }
             | MarketEvent::OrderDiffs { time_ms, .. }
+            | MarketEvent::OutcomeSettled { time_ms, .. }
             | MarketEvent::Clock { time_ms } => *time_ms,
         }
     }
@@ -258,7 +267,9 @@ impl MarketEvent {
             | MarketEvent::OrderBook { coin, .. }
             | MarketEvent::OrderDiffs { coin, .. } => Some(coin),
             MarketEvent::Gap { coin, .. } => coin.as_deref(),
-            MarketEvent::Meta { .. } | MarketEvent::Clock { .. } => None,
+            MarketEvent::Meta { .. }
+            | MarketEvent::Clock { .. }
+            | MarketEvent::OutcomeSettled { .. } => None,
         }
     }
 }

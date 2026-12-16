@@ -17,6 +17,11 @@ fn line(e: &MarketEvent) -> String {
         MarketEvent::Meta { time_ms, assets } => {
             format!("{time_ms} META    {} assets", assets.len())
         }
+        MarketEvent::OutcomeSettled {
+            time_ms,
+            outcome,
+            settle_fraction,
+        } => format!("{time_ms} SETTLED outcome {outcome} at {settle_fraction}"),
         MarketEvent::Book {
             coin,
             time_ms,
@@ -124,6 +129,7 @@ fn kind(e: &MarketEvent) -> &'static str {
         MarketEvent::Clock { .. } => "clock",
         MarketEvent::OrderBook { .. } => "orders",
         MarketEvent::OrderDiffs { .. } => "diffs",
+        MarketEvent::OutcomeSettled { .. } => "settled",
     }
 }
 

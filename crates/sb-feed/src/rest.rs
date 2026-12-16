@@ -106,6 +106,23 @@ impl RestClient {
         self.info(&InfoRequest::AllPerpMetas).await
     }
 
+    /// `outcomeMeta`: HIP-4 outcome (prediction) markets, as raw JSON.
+    pub async fn outcome_meta(&self) -> Result<serde_json::Value, FeedError> {
+        self.post(&serde_json::json!({"type": "outcomeMeta"})).await
+    }
+
+    /// `settledOutcome`: the settle fraction of a settled HIP-4 outcome, `None` while unsettled
+    /// or when the answer has none.
+    pub async fn settled_outcome(
+        &self,
+        outcome: u64,
+    ) -> Result<Option<rust_decimal::Decimal>, FeedError> {
+        let v: serde_json::Value = self
+            .post(&serde_json::json!({"type": "settledOutcome", "outcome": outcome}))
+            .await?;
+        Ok(v["settleFraction"].as_str().and_then(|f| f.parse().ok()))
+    }
+
     /// `spotMeta`: spot pairs and tokens.
     pub async fn spot_meta(&self) -> Result<sb_types::info::SpotMeta, FeedError> {
         self.info(&InfoRequest::SpotMeta).await

@@ -624,6 +624,11 @@ impl Engine {
                 });
             }
             MarketEvent::Clock { .. } => {}
+            MarketEvent::OutcomeSettled {
+                outcome,
+                settle_fraction,
+                ..
+            } => self.settle_outcome(*outcome, *settle_fraction, &mut fx),
         }
         // Spot fills of resting orders credit spot USDC: back into the unified pool.
         let unified: Vec<Address> = self
@@ -815,6 +820,49 @@ impl Engine {
             }
         }
         self.run_twaps(fx);
+    }
+
+    /// A HIP-4 outcome settled: open orders on both sides are canceled, every share of side 0
+    /// becomes `fraction` USDC and every share of side 1 `1 - fraction`, and both sides stop
+    /// trading.
+    fn settle_outcome(&mut self, outcome: u64, fraction: Decimal, fx: &mut Vec<Effect>) {
+        let fraction = fraction.clamp(Decimal::ZERO, Decimal::ONE);
+        for side in 0..2u64 {
+            let enc = outcome * 10 + side;
+            let coin = format!("#{enc}");
+            // Named directly: the meta that announces the settlement no longer lists the outcome.
+            let token = format!("+{enc}");
+            if let Some(meta) = self.assets.get_mut(&coin) {
+                meta.is_delisted = true;
+            }
+            let pays = if side == 0 {
+                fraction
+            } else {
+                Decimal::ONE - fraction
+            };
+            let open: Vec<Oid> = self
+                .orders
+                .values()
+                .filter(|o| o.coin == coin && o.status.is_open())
+                .map(|o| o.oid)
+                .collect();
+            for oid in open {
+                self.finish(oid, OrderStatus::DelistedCanceled, fx);
+            }
+            for acct in self.accounts.values_mut() {
+                let Some(b) = acct.spot.get_mut(&token) else {
+                    continue;
+                };
+                let shares = b.total;
+                b.total = Decimal::ZERO;
+                b.entry_ntl = Decimal::ZERO;
+                if shares > Decimal::ZERO {
+                    // Outcomes are loaded only when quoted in USDC (token 0).
+                    let q = acct.spot.entry(USDC.to_string()).or_default();
+                    q.total += shares * pays;
+                }
+            }
+        }
     }
 
     /// Sends every TWAP slice that is due by now, oldest first.

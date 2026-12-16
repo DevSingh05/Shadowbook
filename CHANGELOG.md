@@ -12,9 +12,12 @@
 - Exclude deposits and transfers from session PnL. Show the range of estimated queue positions on both dashboards.
 - Count the real queue from a node's `l4Book` feed (`--order-level-url`) instead of estimating it. `sb-calibrate evaluate-l4` scores both on the public "An Open Book" dataset, with an optional parameter sweep.
 - Support TWAP orders (`twapOrder`, `twapCancel`, `twapHistory`, `userTwapSliceFills`): slices every 30 s (fewer for small orders, as Hyperliquid's examples show), 3× catch-up cap, 3% slippage cap, deterministic randomize.
+- Trade HIP-4 outcome markets on the live feed: every side in `outcomeMeta` is a spot pair `#<10·outcome+side>` (asset `100000000 + enc`, whole shares, USDC-quoted) bought with spot USDC or a unified balance. When an outcome leaves `outcomeMeta` its `settledOutcome` fraction pays each share (side 0 the fraction, side 1 the rest) and cancels open orders.
+- Stream the TWAP websocket channels `userTwapSliceFills`, `userTwapHistory` and `twapStates`.
+- Let LLM agents place trailing stops and TWAPs over MCP (`place_trailing_stop`, `place_twap`, `cancel_twap`).
 - Support trailing stops (`trailingStop`): a stop-market order whose trigger follows the best mark since activation and never moves back.
 - Support unified accounts: `userSetAbstraction`, `userAbstraction`, one USDC balance for spot and perps reported in `spotClearinghouseState`, and `--unified-accounts` for bots (like nofx by default) that expect it.
-- Let LLM agents paper-trade over MCP: `shadowbook mcp` has 30 tools (market data, fill estimates and order previews, brackets, triggers, modify, close, queue positions, performance, waiting, funding/reset, notes), operator risk limits the agent cannot change, and a kill switch. It signs with a throwaway key.
+- Let LLM agents paper-trade over MCP: `shadowbook mcp` has 33 tools (market data, fill estimates and order previews, brackets, triggers, modify, close, queue positions, performance, waiting, funding/reset, notes), operator risk limits the agent cannot change, and a kill switch. It signs with a throwaway key.
 - Treat host sleep (a closed laptop lid) as a feed gap: reconnect and resync instead of carrying on with a stream that missed the sleep.
 - Keep a warm standby upstream connection. Losing one connection produces no feed gap; `--single-connection` turns it off.
 - Answer `candleSnapshot` and `fundingHistory` from the recording in a replay, on the replay clock: candles from the replayed trades, funding from recorded settlements (premium `0.0`).

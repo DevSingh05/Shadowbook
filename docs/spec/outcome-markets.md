@@ -18,6 +18,25 @@ confirm.
 - **Launch:** the first market was a recurring BTC binary that settles daily at 06:00 UTC to the BTC
   mark [DOCS]. Chainstack gives the launch date as 2026-05-02 [2ND].
 
+## Built in Shadowbook (phase 1)
+
+- **Assets.** The live feed asks for `outcomeMeta` with every meta refresh. Each side of each
+  USDC-quoted outcome becomes a spot pair: coin `#enc`, base token `+enc`, order asset
+  `100000000 + enc`, size decimals 0. Outcomes quoted in another token (USDH) are skipped.
+- **Trading.** Orders go through the spot path: buys need spot USDC (or a unified account), sells
+  need the shares. A live round trip of 59 shares is in `crates/sb-server/tests/outcomes_live.rs`
+  (`cargo test -p sb-server --test outcomes_live -- --ignored`).
+- **Settlement.** An outcome that disappears from `outcomeMeta` is looked up with
+  `settledOutcome`; its `settleFraction` becomes a `MarketEvent::OutcomeSettled`, recorded and
+  replayed like any event. Side 0 pays the fraction per share, side 1 pays the rest, open orders
+  are canceled and both coins stop trading.
+- **Approximations.**
+  - **Fees:** the spot fee path is used. On whole-share buys the fee truncates to 0, which matches
+    HIP-4's free opening.
+  - **Price bounds:** prices are not checked against the 0.001 to 0.999 range.
+  - **Recordings and questions:** settlement depends on the live feed, and question (multi-outcome)
+    grouping is not shown.
+
 ## Mechanics [DOCS]
 
 - **Collateral:** fully collateralized in USDC. No leverage, no liquidation.

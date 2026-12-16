@@ -114,6 +114,69 @@ pub fn assets_from_spot_meta(meta: &SpotMeta) -> Vec<AssetMeta> {
         .collect()
 }
 
+/// Asset id offset of HIP-4 outcome sides: `100000000 + 10 × outcome + side` (asset-ids docs).
+pub const OUTCOME_ASSET_OFFSET: u32 = 100_000_000;
+
+/// The USDC token of `spotMeta`, the quote of every outcome.
+pub fn usdc(meta: &SpotMeta) -> Option<SpotToken> {
+    meta.tokens
+        .iter()
+        .find(|t| t.name == "USDC")
+        .map(|t| SpotToken {
+            index: t.index,
+            name: t.name.clone(),
+            sz_decimals: t.sz_decimals,
+            wei_decimals: t.wei_decimals,
+        })
+}
+
+/// The sides of every HIP-4 outcome in `outcomeMeta` as spot-like assets (asset-ids docs):
+/// side `s` of outcome `o` has encoding `enc = 10 × o + s`, trades as coin `#enc` with asset id
+/// `100000000 + enc`, and is held as token `+enc`. Shares are whole (`szDecimals` 0, as the live
+/// books show) and quoted in USDC. Outcomes quoted in another token are skipped.
+pub fn assets_from_outcome_meta(meta: &serde_json::Value, usdc: &SpotToken) -> Vec<AssetMeta> {
+    let mut out = Vec::new();
+    for o in meta["outcomes"].as_array().into_iter().flatten() {
+        let Some(outcome) = o["outcome"].as_u64() else {
+            continue;
+        };
+        if o["quoteToken"].as_str().is_some_and(|q| q != usdc.name) {
+            continue;
+        }
+        let sides = o["sideSpecs"].as_array().map_or(2, Vec::len) as u64;
+        for side in 0..sides {
+            let Some(enc) = outcome
+                .checked_mul(10)
+                .and_then(|e| e.checked_add(side))
+                .and_then(|e| u32::try_from(e).ok())
+            else {
+                continue;
+            };
+            out.push(AssetMeta {
+                coin: format!("#{enc}"),
+                asset_id: OUTCOME_ASSET_OFFSET.saturating_add(enc),
+                sz_decimals: 0,
+                max_leverage: 1,
+                margin_tiers: Vec::new(),
+                only_isolated: false,
+                is_delisted: false,
+                spot: Some(SpotPairMeta {
+                    base: SpotToken {
+                        index: OUTCOME_ASSET_OFFSET.saturating_add(enc),
+                        name: format!("+{enc}"),
+                        sz_decimals: 0,
+                        wei_decimals: 0,
+                    },
+                    quote: usdc.clone(),
+                }),
+                deployer_fee_scale: None,
+                growth_mode: false,
+            });
+        }
+    }
+    out
+}
+
 /// The assets of every perp dex, given the `allPerpMetas` response (position = perp dex index).
 pub fn assets_from_all_metas(metas: &[Meta]) -> Vec<AssetMeta> {
     metas
