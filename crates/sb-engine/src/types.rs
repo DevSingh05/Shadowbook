@@ -322,6 +322,35 @@ pub enum Command {
         /// The conversion.
         op: crate::outcome::OutcomeOp,
     },
+    /// `createSubAccount`: open the empty sub-account `sub` of this account
+    /// ([`crate::subaccount`]). The caller picks the address.
+    CreateSubAccount {
+        /// The new sub-account's address.
+        sub: Address,
+        /// Its name.
+        name: String,
+    },
+    /// `subAccountModify`: rename this account's sub-account `sub`.
+    RenameSubAccount {
+        /// The sub-account.
+        sub: Address,
+        /// Its new name.
+        name: String,
+    },
+    /// `subAccountTransfer` (USDC of the first perp dex) and `subAccountSpotTransfer` (a spot
+    /// token): move `amount` between this account and its sub-account `sub`.
+    SubAccountTransfer {
+        /// The sub-account.
+        sub: Address,
+        /// `true` moves from this account to the sub-account, `false` back.
+        is_deposit: bool,
+        /// The balance both sides move it in.
+        pool: Pool,
+        /// The token moved.
+        token: TokenRef,
+        /// Amount, positive.
+        amount: Decimal,
+    },
 }
 
 /// A command with the envelope the engine needs to schedule and answer it.

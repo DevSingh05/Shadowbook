@@ -544,6 +544,11 @@ async fn account_request(state: &AppState, request: InfoRequest) -> Reply {
                 .map(|m| m.map(str::to_string));
             view(state, move |e| match agent {
                 Ok(Some(master)) => winfo::UserRole::Agent { user: master },
+                _ if let Some(master) = e.sub_account_master(&user) => {
+                    winfo::UserRole::SubAccount {
+                        master: master.to_string(),
+                    }
+                }
                 _ if e.has_account(&user) => winfo::UserRole::User,
                 _ => winfo::UserRole::Missing,
             })
@@ -565,7 +570,26 @@ async fn account_request(state: &AppState, request: InfoRequest) -> Reply {
                 "tokenToState": [],
             }))
         }
-        InfoRequest::SubAccounts { .. } => Reply::json(&Value::Null),
+        // `null` when there are none (fixture `subAccounts__empty`), else the docs' array.
+        InfoRequest::SubAccounts { .. } => {
+            view(state, move |e| {
+                let subs: Vec<winfo::SubAccount> = e
+                    .sub_accounts_of(&user)
+                    .into_iter()
+                    .map(|(address, link)| winfo::SubAccount {
+                        name: link.name.clone(),
+                        sub_account_user: address.to_string(),
+                        master: link.master.clone(),
+                        clearinghouse_state: format::clearinghouse_state(
+                            &e.clearinghouse_state(address),
+                        ),
+                        spot_state: format::spot_clearinghouse_state(e, address),
+                    })
+                    .collect();
+                (!subs.is_empty()).then_some(subs)
+            })
+            .await
+        }
         _ => Reply::e422(),
     }
 }

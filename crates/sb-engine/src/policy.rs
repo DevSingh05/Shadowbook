@@ -104,6 +104,61 @@ pub const ERR_SCHEDULE_TOO_SOON: &str =
 pub const ERR_INVALID_AMOUNT: &str = "Invalid amount.";
 
 // ---------------------------------------------------------------------------------------------
+// Sub-accounts (`docs/spec/exchange.md` 7.2, 11.11)
+// ---------------------------------------------------------------------------------------------
+
+/// Sub-accounts a master may hold before extra volume: "Up to 10 sub-accounts can be created
+/// after reaching $100,000 in volume" (docs, Trading → Sub-accounts).
+pub const SUB_ACCOUNTS_BASE: usize = 10;
+/// "Every additional $100M in volume enables the ability to create 1 additional sub-account".
+pub const SUB_ACCOUNT_EXTRA_VOLUME: Decimal = dec!(100_000_000);
+/// The volume after which the base allowance applies ($100,000) and above which the extra
+/// allowance is counted.
+pub const SUB_ACCOUNT_VOLUME: Decimal = dec!(100_000);
+/// "... up to a maximum of 80 sub-accounts."
+pub const MAX_SUB_ACCOUNTS: usize = 80;
+/// Longest sub-account name. Not in the official docs; the `nktkas/hyperliquid` SDK validates
+/// `minLength(1), maxLength(16)`.
+pub const SUB_ACCOUNT_NAME_MAX_CHARS: usize = 16;
+/// `createSubAccount` before the master traded enough. The text is the prefix the
+/// `nktkas/hyperliquid` SDK test asserts against testnet; anything after it is unknown.
+pub const ERR_SUB_ACCOUNT_VOLUME: &str = "Cannot create sub-accounts until enough volume traded";
+/// An empty or over-long name. Wording is Shadowbook's own.
+pub const ERR_SUB_ACCOUNT_NAME: &str = "Sub-account name must be 1 to 16 characters.";
+/// A name the master already uses. Wording is Shadowbook's own (mainnet's is unknown).
+pub const ERR_SUB_ACCOUNT_NAME_TAKEN: &str = "Sub-account name already in use.";
+/// A master at its sub-account allowance. Wording is Shadowbook's own.
+pub const ERR_TOO_MANY_SUB_ACCOUNTS: &str = "Sub-account limit reached for this volume.";
+/// A sub-account asking for a sub-account. Wording is Shadowbook's own.
+pub const ERR_SUB_ACCOUNT_OF_SUB_ACCOUNT: &str = "Sub-accounts cannot create sub-accounts.";
+/// The derived address is already an account (cannot happen with the server's derivation).
+pub const ERR_SUB_ACCOUNT_ADDRESS_TAKEN: &str = "Sub-account address already in use.";
+
+/// Sub-accounts a master with traded volume `vlm` may hold.
+pub fn sub_account_allowance(vlm: Decimal) -> usize {
+    use rust_decimal::prelude::ToPrimitive;
+    let extra = ((vlm - SUB_ACCOUNT_VOLUME).max(Decimal::ZERO) / SUB_ACCOUNT_EXTRA_VOLUME)
+        .floor()
+        .to_usize()
+        .unwrap_or(MAX_SUB_ACCOUNTS);
+    SUB_ACCOUNTS_BASE
+        .saturating_add(extra)
+        .min(MAX_SUB_ACCOUNTS)
+}
+
+/// A transfer naming a sub-account the master does not own. The `nktkas/hyperliquid` SDK test
+/// asserts the prefix `Invalid sub-account transfer from` on testnet; the rest is Shadowbook's.
+pub fn err_sub_account_transfer(from: &str, to: &str) -> String {
+    format!("Invalid sub-account transfer from {from} to {to}")
+}
+
+/// `subAccountModify` naming a sub-account the master does not own. The `nktkas/hyperliquid`
+/// SDK test asserts the prefix `Sub-account 0x… is not registered to`; the rest is Shadowbook's.
+pub fn err_sub_account_not_registered(sub: &str, master: &str) -> String {
+    format!("Sub-account {sub} is not registered to {master}")
+}
+
+// ---------------------------------------------------------------------------------------------
 // Spot and builder-dex (HIP-3) markets (sections 3, 7.3, 7.4; `exchange.md` 11.9, 13.1)
 // ---------------------------------------------------------------------------------------------
 

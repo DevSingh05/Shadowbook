@@ -193,6 +193,10 @@ fn optional_action_keys_and_unknown_types() {
             "subAccountSpotTransfer",
         ),
         (
+            r#"{"type":"subAccountModify","subAccountUser":"0x1","name":"b"}"#,
+            "subAccountModify",
+        ),
+        (
             r#"{"type":"vaultTransfer","vaultAddress":"0x1","isDeposit":false,"usd":5}"#,
             "vaultTransfer",
         ),

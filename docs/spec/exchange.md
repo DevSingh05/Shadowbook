@@ -12,6 +12,7 @@ Research spec for Shadowbook. Everything a bot sends to and expects back from Hy
 | **[RS]** | `hyperliquid-rust-sdk` @ `aac75585daf12d0a3761126cc7da7a5e035b5853` (v0.6.0) |
 | **[LIVE]** | Observed on `https://api.hyperliquid.xyz` on 2026-11-20 (read-only `/info` requests) |
 | **[VEC]** | Reproduced offline by running the Python SDK signing code; see `fixtures/signing/` |
+| **[TS]** | `nktkas/hyperliquid` TypeScript SDK (community, not official), `main` read 2026-12-16: its request schemas and tests that assert testnet error prefixes |
 | **UNVERIFIED** | Not confirmed by any of the above. Either recalled from general knowledge or inferred. Do not treat as fact. |
 
 Hard limit of this research: **no request with an action was ever sent to the real `/exchange`**
@@ -645,6 +646,7 @@ of a basis point — `0` when not approved [LIVE].
 | `createSubAccount` | L1 | `{"type":"createSubAccount","name":"…"}` | [PY] |
 | `subAccountTransfer` | L1 | `{"type":"subAccountTransfer","subAccountUser":"0x…","isDeposit":B,"usd":N}` | [PY] |
 | `subAccountSpotTransfer` | L1 | `{"type":"subAccountSpotTransfer","subAccountUser","isDeposit","token","amount":"…"}` | [PY] |
+| `subAccountModify` | L1 | `{"type":"subAccountModify","subAccountUser":"0x…","name":"…"}` | [TS] only |
 | `vaultTransfer` | L1 | `{"type":"vaultTransfer","vaultAddress":"0x…","isDeposit":B,"usd":N}` | [PY][RS] |
 | `claimRewards` | L1 | `{"type":"claimRewards"}` | [DOCS][RS] |
 | `evmUserModify` | L1 | `{"type":"evmUserModify","usingBigBlocks":B}` | [PY][RS] |
@@ -676,6 +678,53 @@ L1 actions that [PY] always signs with `vaultAddress = None` even when a vault i
 all `spotDeploy`/`perpDeploy` — but the *envelope* still carries the configured `vaultAddress`
 (`_post_action` only nulls it for `usdClassTransfer`/`sendAsset`). On the real server this mismatch
 would recover a wrong signer; Shadowbook need not special-case it.
+
+### 11.13 Sub-accounts (implemented by Shadowbook)
+
+The official docs describe sub-accounts only in prose (Trading → Sub-accounts, the
+`vaultAddress` field, Nonces and API wallets); the action shapes are [PY]'s and [TS]'s.
+
+- **Create.** `{"type":"createSubAccount","name":"…"}`, L1, signed by the master with no vault
+  [PY]. Success: `{"status":"ok","response":{"type":"createSubAccount","data":"0x<sub-account>"}}`
+  ([TS] `CreateSubAccountResponse`; not in [DOCS] or [PY], whose example reads the address back
+  from `/info subAccounts`). Name: 1 to 16 characters [TS]; Shadowbook also refuses a name the
+  master already uses (wording its own).
+- **Allowance.** "Up to 10 sub-accounts can be created after reaching $100,000 in volume. Every
+  additional $100M in volume enables the ability to create 1 additional sub-account, up to a
+  maximum of 80 sub-accounts." [DOCS]. Testnet refuses an account without the volume with a message
+  starting `Cannot create sub-accounts until enough volume traded` [TS]. Shadowbook always applies
+  the 10 / +1 per $100M / 80 allowance; the $100,000 requirement only with
+  `sub_account_volume_requirement` (off by default, `configuration.md`), because a fresh paper
+  account has no volume. A sub-account cannot create sub-accounts (Shadowbook's rule).
+- **Address.** Hyperliquid's derivation is not public: no docs page, SDK, test or example states
+  it. Shadowbook's own scheme: the last 20 bytes of
+  `keccak256("shadowbook:subAccount" ‖ master (20 bytes) ‖ index (u64 big-endian))`, `index`
+  counting the master's sub-accounts from 0. The same master gets the same addresses on every run.
+- **USDC transfer.** `{"type":"subAccountTransfer","subAccountUser":"0x…","isDeposit":B,"usd":N}`,
+  L1, signed by the master [PY]. `usd` is an integer of micro-USD: [PY]'s example sends
+  `1_000_000` to "Transfer 1 USD to the subaccount". `isDeposit: true` moves master → sub-account
+  ("isDeposit would be from the point of view of the master account", a Hyperliquid maintainer on
+  `hyperliquid-python-sdk` issue 181). Moves cross USDC of the first perp dex, limited to what the
+  source can withdraw. Answer `{"type":"default"}` (Shadowbook's choice; [TS] types it so).
+- **Spot transfer.** `{"type":"subAccountSpotTransfer","subAccountUser","isDeposit","token":"NAME:0x…","amount":"…"}`
+  [PY]; moves a spot balance, truncated to the token's precision like `sendAsset`.
+- **Not your sub-account.** Testnet answers transfers with a message starting
+  `Invalid sub-account transfer from` [TS]; Shadowbook sends
+  `Invalid sub-account transfer from <source> to <destination>` (the tail is its own).
+- **Rename.** `subAccountModify` [TS only]. A sub-account the signer does not own: testnet's message
+  starts `Sub-account 0x… is not registered to` [TS]; Shadowbook appends the signer's address.
+- **Class transfer inside a sub-account.** `usdClassTransfer` with `amount` `"<x> subaccount:0x…"`
+  (11.9) moves USDC between the sub-account's own spot and perp balances.
+- **Acting for a sub-account.** Any L1 action signed by the master or one of its agents with
+  `vaultAddress` = the sub-account acts on the sub-account (7.2): orders, cancels, leverage, TWAPs
+  and so on. "A master account can approve API wallets to sign on behalf of the master account or
+  any of the sub-accounts." [DOCS]. Nonces stay per signer (section 8). Any other signer gets
+  `Vault not registered: 0x…` (wording UNVERIFIED, 13.2). A user-signed action does not sign
+  `vaultAddress`, so it acts for its signer (a `vaultAddress` that is not one of the signer's
+  sub-accounts is still refused).
+- **Not modelled.** Fee tiers shared with the master ("Sub-account volume counts toward the master
+  account" [DOCS]: each paper sub-account has its own volume and tier); the extra API wallets per
+  sub-account; `sendAsset` with `fromSubAccount`.
 
 ---
 

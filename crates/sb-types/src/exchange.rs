@@ -601,6 +601,14 @@ pub enum L1Action {
         /// Amount as the client printed it.
         amount: String,
     },
+    /// Rename a sub-account. Not in the official docs or the Python SDK; shape from the
+    /// `nktkas/hyperliquid` TypeScript SDK (`subAccountModify.ts`), which tests it on testnet.
+    SubAccountModify {
+        /// Sub-account address.
+        sub_account_user: String,
+        /// New name.
+        name: String,
+    },
     /// Deposit to or withdraw from a vault.
     VaultTransfer {
         /// Vault address.
@@ -723,6 +731,7 @@ impl L1Action {
             L1Action::CreateSubAccount { .. } => "createSubAccount",
             L1Action::SubAccountTransfer { .. } => "subAccountTransfer",
             L1Action::SubAccountSpotTransfer { .. } => "subAccountSpotTransfer",
+            L1Action::SubAccountModify { .. } => "subAccountModify",
             L1Action::VaultTransfer { .. } => "vaultTransfer",
             L1Action::ClaimRewards => "claimRewards",
             L1Action::EvmUserModify { .. } => "evmUserModify",
