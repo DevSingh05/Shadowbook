@@ -254,7 +254,7 @@ async fn speaks_mcp_over_a_byte_stream() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 31, "{names:?}");
+    assert_eq!(names.len(), 33, "{names:?}");
     assert!(names.contains(&"place_order") && names.contains(&"paper_queue_position"));
 
     // End of input ends the server.
@@ -748,4 +748,37 @@ async fn a_trailing_stop_protects_the_whole_position() {
         .unwrap_or_else(|| panic!("listed: {open}"));
     assert_eq!(order["orderType"], "Stop Market", "{order}");
     ok(&s, "cancel_order", json!({"coin": "BTC", "oid": oid})).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_twap_starts_and_cancels() {
+    let server = server().await;
+    let s = session(&server, 0x48);
+    let (v, err) = call(
+        &s,
+        "place_twap",
+        json!({"coin": "BTC", "side": "buy", "size_usd": 500, "minutes": 1}),
+    )
+    .await;
+    assert!(
+        err && v
+            .as_str()
+            .unwrap()
+            .contains("Invalid TWAP duration: 1 min(s)"),
+        "{v}"
+    );
+    let placed = ok(
+        &s,
+        "place_twap",
+        json!({"coin": "BTC", "side": "buy", "size_usd": 500, "minutes": 30}),
+    )
+    .await;
+    let id = placed["twap_id"].as_u64().expect("twap id");
+    assert_eq!(placed["minutes"], 30);
+    ok(&s, "cancel_twap", json!({"coin": "BTC", "twap_id": id})).await;
+    let (v, err) = call(&s, "cancel_twap", json!({"coin": "BTC", "twap_id": id})).await;
+    assert!(
+        err && v.as_str().unwrap().contains("already canceled"),
+        "{v}"
+    );
 }

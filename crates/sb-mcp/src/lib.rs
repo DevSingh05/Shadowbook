@@ -352,6 +352,20 @@ impl Session {
             "close_position" => self.close_position(args).await,
             "set_position_tpsl" => self.set_position_tpsl(args).await,
             "place_trailing_stop" => self.trailing_stop(args).await,
+            "place_twap" => self.twap(args).await,
+            "cancel_twap" => {
+                let coin = string_arg(args, "coin")?;
+                let id = args
+                    .get("twap_id")
+                    .and_then(Value::as_u64)
+                    .ok_or("\"twap_id\" is required")?;
+                let asset = self.asset(&coin).await?.index;
+                let r = self
+                    .exchange(json!({"type": "twapCancel", "a": asset, "t": id}))
+                    .await?;
+                twap_status(&r)?;
+                Ok(json!({"cancelled": id}))
+            }
             "get_candles" => self.candles(args).await,
             "get_funding_history" => {
                 let coin = string_arg(args, "coin")?;
@@ -1001,6 +1015,68 @@ impl Session {
         Ok(market_price(mid * factor, asset.sz_decimals))
     }
 
+    /// `place_twap`: a buy or sell worked over `minutes` in slices; the operator's limits apply
+    /// to the whole size.
+    async fn twap(&self, args: &Value) -> Result<Value, String> {
+        let coin = string_arg(args, "coin")?;
+        let asset = self.asset(&coin).await?;
+        let is_buy = match string_arg(args, "side")?.as_str() {
+            "buy" => true,
+            "sell" => false,
+            _ => return Err("\"side\" must be \"buy\" or \"sell\"".into()),
+        };
+        let minutes = args
+            .get("minutes")
+            .and_then(Value::as_u64)
+            .ok_or("\"minutes\" is required: 5 to 10080")?;
+        let px = self.mid(&coin).await?;
+        let size: Decimal = match (args.get("size"), args.get("size_usd")) {
+            (Some(_), None) => decimal_arg(args, "size")?.parse().unwrap_or_default(),
+            (None, Some(_)) => {
+                let usd: Decimal = decimal_arg(args, "size_usd")?.parse().unwrap_or_default();
+                usd / px
+            }
+            _ => return Err("give exactly one of \"size\" or \"size_usd\"".into()),
+        };
+        let size = size.round_dp_with_strategy(asset.sz_decimals, RoundingStrategy::ToZero);
+        let reduce_only = args
+            .get("reduce_only")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let randomize = args
+            .get("randomize")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        self.guard(&Built {
+            coin: coin.clone(),
+            is_buy,
+            size,
+            px,
+            reduce_only,
+            taker: true,
+            // Slices are bounded at 3% by the exchange itself; no price band check here.
+            order: json!({"t": {"trigger": {}}}),
+            legs: Vec::new(),
+        })
+        .await?;
+        let action = json!({"type": "twapOrder", "twap": {
+            "a": asset.index, "b": is_buy, "s": size.normalize().to_string(),
+            "r": reduce_only, "m": minutes, "t": randomize,
+        }});
+        let r = self.exchange(action).await?;
+        let id = twap_status(&r)?;
+        Ok(json!({
+            "twap_id": id,
+            "coin": coin,
+            "side": if is_buy { "buy" } else { "sell" },
+            "size": size.normalize().to_string(),
+            "minutes": minutes,
+            "note": "Slices go every 30 s (fewer for small orders, about 10 USDC each) as IOC \
+                     orders at most 3% through the mark; missed slices catch up later. Watch it \
+                     with get_user_fills; stop it with cancel_twap.",
+        }))
+    }
+
     /// `place_trailing_stop`: by default protects the whole current position (reduce-only, the
     /// closing side); with `side` and `size` it can also open.
     async fn trailing_stop(&self, args: &Value) -> Result<Value, String> {
@@ -1572,6 +1648,16 @@ fn check(status: u16, value: &Value) -> Result<(), String> {
     }
 }
 
+/// The `data.status` of a `twapOrder` / `twapCancel` answer: the TWAP id when running, an
+/// error for `{"error": ...}`.
+fn twap_status(r: &Value) -> Result<Option<u64>, String> {
+    let status = &r["response"]["data"]["status"];
+    if let Some(e) = status["error"].as_str() {
+        return Err(format!("rejected: {e}"));
+    }
+    Ok(status["running"]["twapId"].as_u64())
+}
+
 fn string_arg(args: &Value, name: &str) -> Result<String, String> {
     args.get(name)
         .and_then(Value::as_str)
@@ -1765,6 +1851,26 @@ pub fn tool_list() -> Vec<Value> {
                 "side": {"type": "string", "enum": ["buy", "sell"], "description": "Only to open or size it yourself; default closes your position"},
                 "size": dec("Coin units, with side"),
             }), &["coin"]),
+            "annotations": writes,
+        }),
+        json!({
+            "name": "place_twap",
+            "description": "Work a large buy or sell over 5 minutes to 7 days in small slices (TWAP), to get an average price without moving the market. Slices are IOC orders at most 3% through the mark.",
+            "inputSchema": obj(json!({
+                "coin": coin,
+                "side": {"type": "string", "enum": ["buy", "sell"]},
+                "size": dec("Total coin units"),
+                "size_usd": dec("Total in USDC instead of size (at least 100)"),
+                "minutes": {"type": "integer", "minimum": 5, "maximum": 10080},
+                "reduce_only": {"type": "boolean"},
+                "randomize": {"type": "boolean", "description": "Vary slice sizes by up to 20%"},
+            }), &["coin", "side", "minutes"]),
+            "annotations": writes,
+        }),
+        json!({
+            "name": "cancel_twap",
+            "description": "Stop a running TWAP; slices already filled stay filled.",
+            "inputSchema": obj(json!({"coin": coin, "twap_id": {"type": "integer"}}), &["coin", "twap_id"]),
             "annotations": writes,
         }),
         json!({
