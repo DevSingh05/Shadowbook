@@ -203,6 +203,7 @@ Engine settings that `serve` does not expose (from `EngineConfig::default`):
 |---|---|---|
 | `shadowbook sessions` | `--dir <DIR>` | `data/recordings` |
 | `shadowbook replay <SESSION>` | `--dir <DIR>`, `--json` | `data/recordings`; text report. `<SESSION>` is a directory, a name under `--dir`, or `latest`. Exits 1 at the first divergence |
+| `shadowbook report [SESSION]` | `--dir <DIR>`, `--json` | `data/recordings`, `latest`; text report. Per account: PnL, drawdown, fills, volume, fees, realized PnL gross and net of fees, the per-fill win rate, round trips (a perp position from flat back to flat; a flip closes one and opens the next) with their win rate, average and largest win and loss net of fees, profit factor and average holding time, and annualized Sharpe and Sortino ratios of the equity returns over each sampling interval (risk-free rate 0, 365-day year). JSON keys are camelCase (`netClosedPnl`, `trips`, `openTrips`, `tripWins`, `tripLosses`, `tripWinRatePct`, `avgWin`, `avgLoss`, `largestWin`, `largestLoss`, `profitFactor`, `avgHoldMs`, `sharpe`, `sortino`, `sharpeIntervalMs`); a figure with nothing to measure is `null` |
 | `shadowbook scope [SESSION]` | `--dir <DIR>`, `--live`, `--url <URL>`, `--admin-token <TOKEN>` | `data/recordings`; `--url` `http://127.0.0.1:3001`; token also from `SHADOWBOOK_ADMIN_TOKEN`. `--live` asks the server's admin API which session it is recording and follows it |
 
 ## Environment variables

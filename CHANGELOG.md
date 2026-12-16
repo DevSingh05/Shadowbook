@@ -6,6 +6,7 @@
 - Run a local Hyperliquid-compatible paper exchange against the public feed or a recording. Use real SDK signatures with throwaway keys.
 - Simulate perpetuals, spot and HIP-3, including queue bounds, latency, fees, margin, liquidation and funding.
 - Record sessions with annotations, replay every step and inspect results with `scope`, `report` or the dashboards.
+- `report` adds realized PnL net of fees, round trips per coin (flips split them; win rate, average and largest win and loss, profit factor, holding time) and annualized Sharpe and Sortino ratios of the equity curve, in text and `--json`.
 - Keep consumed depth across unchanged quotes and optionally stress large takers with `--impact-share`.
 - Exclude deposits and transfers from session PnL. Show the range of estimated queue positions on both dashboards.
 - Count the real queue from a node's `l4Book` feed (`--order-level-url`) instead of estimating it. `sb-calibrate evaluate-l4` scores both on the public "An Open Book" dataset, with an optional parameter sweep.

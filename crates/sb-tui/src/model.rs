@@ -85,6 +85,8 @@ pub struct FillRow {
     pub px: Decimal,
     /// Total size.
     pub sz: Decimal,
+    /// Signed position in the coin before the row's first fill.
+    pub start_position: Decimal,
     /// Realised PnL of the closed part, gross of fees.
     pub closed_pnl: Decimal,
     /// Fees paid.
@@ -303,6 +305,12 @@ impl Model {
         self.end_ms.saturating_sub(self.start_ms).max(1)
     }
 
+    /// Time between regular equity samples, in ms: the session span over the sample budget (at
+    /// least 1). Fills and other notable steps add samples in between.
+    pub fn sample_interval_ms(&self) -> u64 {
+        self.interval
+    }
+
     /// The equity samples of `account`.
     pub fn equity_of(&self, account: &str) -> &[(u64, f64)] {
         self.equity.get(account).map_or(&[], Vec::as_slice)
@@ -486,6 +494,7 @@ fn push_fill(rows: &mut Vec<FillRow>, account: &str, fill: &Fill) {
         buy: fill.side.is_buy(),
         px: fill.px,
         sz: fill.sz,
+        start_position: fill.start_position,
         closed_pnl: fill.closed_pnl,
         fee: fill.fee,
         oid: fill.oid,

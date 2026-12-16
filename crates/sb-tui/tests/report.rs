@@ -26,11 +26,31 @@ fn report_matches_the_demo_session() {
     assert!((shares - 100.0).abs() < 1e-3);
     assert!(a.queue_pct > 0.0 && a.taker_pct > a.queue_pct);
     assert!(a.max_drawdown >= 0.0 && a.max_drawdown >= -a.pnl);
+    // Long 0.3 opened and closed in three orders, then short 0.2 opened and closed: two trips,
+    // flat at the end, so the trips add up to realized PnL net of every fee.
+    assert_eq!((a.trips, a.open_trips), (2, 0));
+    assert_eq!((a.trip_wins, a.trip_losses), (1, 1));
+    assert!((a.net_closed_pnl - (a.closed_pnl - a.fees)).abs() < 1e-6);
+    let trips_net = a.avg_win.unwrap() + a.avg_loss.unwrap();
+    assert!((trips_net - a.net_closed_pnl).abs() < 1e-5);
+    assert_eq!(a.avg_hold_ms, Some(76_953.5), "(111.132 s + 42.775 s) / 2");
+    assert_eq!(a.sharpe_interval_ms, model.sample_interval_ms());
+    assert!(a.sharpe.is_some_and(|s| s < 0.0), "a losing session");
     let text = r.to_text();
+    assert!(
+        text.contains("round trips  2   won 1 lost 1 (50%)"),
+        "{text}"
+    );
+    assert!(text.contains("fill win rate 83%"), "{text}");
     assert!(text.starts_with("session demo"));
     assert!(text.contains("queue~"), "{text}");
     assert!(text.contains("~ estimated"));
     let json = serde_json::to_value(&r).unwrap();
     assert_eq!(json["accounts"][0]["fills"], 8);
     assert!(json["accounts"][0]["winRatePct"].is_number());
+    assert_eq!(json["accounts"][0]["trips"], 2);
+    assert_eq!(json["accounts"][0]["tripWinRatePct"], 50.0);
+    assert!(json["accounts"][0]["profitFactor"].is_number());
+    assert!(json["accounts"][0]["sharpe"].is_number());
+    assert!(json["accounts"][1]["avgWin"].is_null(), "no winning trip");
 }
