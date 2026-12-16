@@ -37,9 +37,19 @@ confirm.
 - **Price bound.** Outcome prices must be strictly between 0 and 1 ("Order has invalid price."
   otherwise). Some guides give 0.001 to 0.999, but on 2026-12-16 mainnet books held resting orders
   at 0.0002 and 0.9998, so only the open interval is enforced.
-- **Fees.** Opening (a buy) is free. A sell pays the spot taker or maker rate in USDC.
-  Hyperliquid's HIP-4 page says outcome fees are zero for initial testing, and secondary sources
-  say only closing and settling pay. The closing rate is not published, so the spot rate stands in.
+- **Fees.** Measured on mainnet `userFills` of 8 outcome traders (2026-12-16, 8,459 outcome
+  fills, each fee divided by notional and by that user's own `userFees` spot rates):
+  - Buys pay nothing (5,619 of 5,619).
+  - Sells pay the user's spot taker or maker rate, times the market's fee multiple.
+  - Settlement is a taker fill with `dir` `"Settlement"`, `px` the payout per share and
+    `crossed: true`. It pays the taker rate times the multiple; a side that pays 0 has a zero fee.
+  - A merge is two taker fills with `dir` `"Merge Outcome"` at `px` `0.5` each, charged the same
+    way.
+  - The multiple is the builder-dex one (`hip3_fee_scale`): markets with `deployerFeeScale`
+    `"1.0"` pay 2×, the recurring `priceBinary` series (no scale) pays 1×.
+  Shadowbook charges all of these and records settlement and merge fills the same way (hash 0,
+  a fresh order id). No fee was seen on splits, negations or question merges in the sample, so
+  none is charged.
 - **Recordings.** `MarketEvent::OutcomeSettled` is recorded and replays to the same payout
   (`crates/sb-recorder/tests/session.rs`).
 - **Conversions (`userOutcome`).** One of four fields, as signed by
@@ -56,8 +66,6 @@ confirm.
   `crates/sb-server/tests/outcomes_live.rs`.
 - **One book.** Each side matches against its mirrored mainnet book, and a paper taker's fill
   also uses up the twin side's mirrored depth (Yes asks at p are No bids at 1 - p).
-- **Not built.**
-  - A settlement fee.
   `outcomeMeta` itself (questions included) is answered from mainnet.
 
 ## Mechanics [DOCS]
@@ -124,7 +132,7 @@ official demo, and several paper tools exist for both. My searches found no pape
 HIP-4's wire protocol.
 
 **To confirm before building:**
-- The fee table and the exact settlement formula (only [2ND] so far).
+- The settlement price formula (only [2ND] so far); the fees are measured (see Fees above).
 - Whether ccxt's prediction calls go through `/info` types other than the ones above.
 
 ## Sources

@@ -246,6 +246,8 @@ pub const SPOT_REDUCE_ONLY_REJECTED: bool = true;
 /// precision (`weiDecimals`; PURR has 5, matching the `0.01259` PURR fee of the `userFills`
 /// fixture).
 pub const SPOT_FEE_DECIMALS: u32 = 8;
+/// USDC's `weiDecimals` in `spotMeta` (the quote of every HIP-4 outcome).
+pub const USDC_WEI_DECIMALS: u32 = 8;
 /// What a spot sell realises: proceeds minus the sold share of the base token's `entryNtl`,
 /// gross of fees like perp `closedPnl`. The fixture's `@107` sell (`closedPnl -364.68983366`)
 /// fits this form but cannot confirm it without the account's entry notional.

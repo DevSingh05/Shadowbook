@@ -199,3 +199,32 @@ fn spot_pairs_map_to_assets_by_pair_index() {
     assert!(hype.is_spot() && hype.dex().is_none());
     assert_eq!(assets.len(), spot.universe.len());
 }
+
+/// Outcome sides carry the market's `deployerFeeScale` (live `outcomeMeta` rows: `"1.0"` on
+/// most markets, absent on the recurring `priceBinary` series).
+#[test]
+fn outcome_sides_carry_the_deployer_fee_scale() {
+    let usdc = sb_core::SpotToken {
+        index: 0,
+        name: "USDC".into(),
+        sz_decimals: 8,
+        wei_decimals: 8,
+    };
+    let meta = serde_json::json!({"outcomes": [
+        {"outcome": 53892, "name": "template:priceTouch", "description": "",
+         "sideSpecs": [{"name": "Yes"}, {"name": "No"}], "quoteToken": "USDC",
+         "venue": "out", "deployerFeeScale": "1.0"},
+        {"outcome": 74062, "name": "Recurring", "description": "class:priceBinary",
+         "sideSpecs": [{"name": "Yes"}, {"name": "No"}], "quoteToken": "USDC"}
+    ]});
+    let assets = sb_feed::meta::assets_from_outcome_meta(&meta, &usdc);
+    let scale = |coin: &str| {
+        assets
+            .iter()
+            .find(|a| a.coin == coin)
+            .map(|a| a.deployer_fee_scale)
+    };
+    assert_eq!(scale("#538920"), Some(Some(Decimal::ONE)));
+    assert_eq!(scale("#538921"), Some(Some(Decimal::ONE)));
+    assert_eq!(scale("#740620"), Some(None));
+}

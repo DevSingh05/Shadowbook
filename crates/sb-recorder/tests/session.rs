@@ -433,8 +433,9 @@ fn a_recorded_session_replays_to_the_identical_state() {
         "{:?}",
         spot("+520")
     );
-    // 100 USDC in, 50 shares bought at 0.56 (28 USDC) and paid 1 each at settlement: 122.
-    assert_eq!(spot("USDC").map(|b| b.1.total), Some(dec!(122)));
+    // 100 USDC in, 50 shares bought at 0.56 (28 USDC) and paid 1 each at settlement, less the
+    // taker rate on the 50 paid out (0.035): 121.965.
+    assert_eq!(spot("USDC").map(|b| b.1.total), Some(dec!(121.965)));
     assert_eq!(twap.last(), Some(&(true, false)), "the cancel: {twap:?}");
 }
 

@@ -554,13 +554,34 @@ fn a_settled_outcome_pays_each_side_and_stops_trading() {
     // Listed and held: a restarted server hands it to the feed to watch.
     assert!(h.e.open_outcomes().contains(&53_892));
 
-    // Yes settles at 0.3: 100 × 0.3 + 40 × 0.7 = 58 USDC back.
+    // Yes settles at 0.3: 100 × 0.3 + 40 × 0.7 = 58 USDC back, less the taker rate on each
+    // payout (this market has no deployerFeeScale: × 1): 30 × 0.0007 + 28 × 0.0007 = 0.0406.
     let fx = h.ev(MarketEvent::OutcomeSettled {
         time_ms: 2000,
         outcome: 53_892,
         settle_fraction: dec!(0.3),
     });
-    assert_eq!(balance(&h, "USDC").0, dec!(1002));
+    assert_eq!(balance(&h, "USDC").0, dec!(1001.9594));
+    // Paid as one taker "Settlement" fill per side, as mainnet records it.
+    let settled: Vec<(String, Decimal, Decimal, Decimal, bool)> = fills_of(&fx)
+        .into_iter()
+        .map(|f| {
+            (
+                f.coin,
+                f.px,
+                f.sz,
+                f.fee,
+                f.crossed && f.dir == "Settlement",
+            )
+        })
+        .collect();
+    assert_eq!(
+        settled,
+        vec![
+            ("#538920".into(), dec!(0.3), dec!(100), dec!(0.021), true),
+            ("#538921".into(), dec!(0.7), dec!(40), dec!(0.0196), true),
+        ]
+    );
     assert_eq!(balance(&h, "+538920").0, dec!(0));
     assert_eq!(balance(&h, "+538921").0, dec!(0));
     assert!(
@@ -605,12 +626,59 @@ fn opening_an_outcome_position_pays_no_fee() {
     );
     assert_eq!(one_fill(&fx).fee, dec!(0));
     assert_eq!(balance(&h, "+538920").0, dec!(10000));
-    // Closing pays the spot taker rate, in USDC.
+    // Closing pays the spot taker rate, in USDC: 2500 × 0.0007.
     let (_, fx) = h.place(
         A,
         limit("#538920", Side::Ask, dec!(0.25), dec!(10000), Tif::Ioc),
     );
-    assert!(one_fill(&fx).fee > dec!(0));
+    assert_eq!(one_fill(&fx).fee, dec!(1.75));
+}
+
+/// A market with `deployerFeeScale` 1.0 charges closes twice the spot rate (mainnet fills on
+/// such markets pay 2 × the user's spot taker rate), on sells and at settlement alike.
+#[test]
+fn a_deployer_fee_scale_doubles_the_closing_fee() {
+    let mut h = harness();
+    let mut all = assets();
+    for enc in [538_920u32, 538_921] {
+        let mut side = spot(
+            &format!("#{enc}"),
+            0,
+            token(&format!("+{enc}"), 100_000_000 + enc, 0, 0),
+        );
+        side.asset_id = 100_000_000 + enc;
+        side.deployer_fee_scale = Some(dec!(1.0));
+        all.push(side);
+    }
+    h.ev(MarketEvent::Meta {
+        time_ms: 1001,
+        assets: all,
+    });
+    h.ev(book(
+        "#538920",
+        1001,
+        &[(dec!(0.25), dec!(100000))],
+        &[(dec!(0.26), dec!(100000))],
+    ));
+    transfer(&mut h, perp(""), Pool::Spot, dec!(9000));
+    h.place(
+        A,
+        limit("#538920", Side::Bid, dec!(0.26), dec!(2000), Tif::Ioc),
+    );
+    // Sell 1000 at 0.25: 250 × 0.0007 × 2.
+    let (_, fx) = h.place(
+        A,
+        limit("#538920", Side::Ask, dec!(0.25), dec!(1000), Tif::Ioc),
+    );
+    assert_eq!(one_fill(&fx).fee, dec!(0.35));
+    // The other 1000 settle at 1: 1000 × 0.0007 × 2.
+    let fx = h.ev(MarketEvent::OutcomeSettled {
+        time_ms: 2000,
+        outcome: 53_892,
+        settle_fraction: dec!(1),
+    });
+    assert_eq!(one_fill(&fx).fee, dec!(1.4));
+    assert_eq!(one_fill(&fx).dir, "Settlement");
 }
 
 /// A question with fallback outcome 10 and named outcomes 11 and 12, all USDC-quoted.
@@ -691,7 +759,23 @@ fn split_merge_negate_and_merge_question_keep_the_value_held() {
         amount,
     };
     assert_eq!(convert(&mut h, merge(None)), CommandOutcome::Default);
-    assert_eq!(shares(&h, "USDC"), dec!(100));
+    // 10 pairs back as two "Merge Outcome" fills at 0.5, each paying the taker rate on 5:
+    // 100 − 2 × 0.0035.
+    assert_eq!(shares(&h, "USDC"), dec!(99.993));
+    let merged: Vec<(String, Decimal, Decimal, Decimal)> =
+        h.e.fills(A, 100)
+            .into_iter()
+            .rev()
+            .filter(|f| f.dir == "Merge Outcome")
+            .map(|f| (f.coin.clone(), f.px, f.sz, f.fee))
+            .collect();
+    assert_eq!(
+        merged,
+        vec![
+            ("#110".into(), dec!(0.5), dec!(10), dec!(0.0035)),
+            ("#111".into(), dec!(0.5), dec!(10), dec!(0.0035)),
+        ]
+    );
     assert_eq!((shares(&h, "+110"), shares(&h, "+111")), (dec!(0), dec!(0)));
     assert_eq!(
         convert(&mut h, merge(Some(dec!(1)))),
@@ -715,12 +799,14 @@ fn split_merge_negate_and_merge_question_keep_the_value_held() {
         amount: None,
     };
     assert_eq!(convert(&mut h, mq), CommandOutcome::Default);
-    assert_eq!(shares(&h, "USDC"), dec!(94));
+    // No fee measured on a question merge yet (none in the mainnet fills sampled).
+    assert_eq!(shares(&h, "USDC"), dec!(93.993));
     assert_eq!(
         (shares(&h, "+100"), shares(&h, "+110"), shares(&h, "+120")),
         (dec!(0), dec!(6), dec!(0))
     );
-    // 94 USDC, 6 Yes and 6 No of outcome 11: exactly 100 at settlement, whichever way it goes.
+    // 93.993 USDC, 6 Yes and 6 No of outcome 11: 99.993 at settlement (before its fee),
+    // whichever way it goes.
 
     // Shares held by a resting sell cannot be converted: with 36 Yes, 20 resting at 0.6
     // (12 USDC) leave 16 to merge.
@@ -736,7 +822,8 @@ fn split_merge_negate_and_merge_question_keep_the_value_held() {
         (shares(&h, "+110"), shares(&h, "+111")),
         (dec!(20), dec!(20))
     );
-    assert_eq!(shares(&h, "USDC"), dec!(80));
+    // 16 pairs merged: +16, less 16 × 0.0007.
+    assert_eq!(shares(&h, "USDC"), dec!(79.9818));
 }
 
 #[test]

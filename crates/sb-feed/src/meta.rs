@@ -169,7 +169,10 @@ pub fn assets_from_outcome_meta(meta: &serde_json::Value, usdc: &SpotToken) -> V
                     },
                     quote: usdc.clone(),
                 }),
-                deployer_fee_scale: None,
+                // Closing fees scale like a builder-dex perp's: live fills on markets with
+                // `deployerFeeScale` "1.0" pay twice the spot rate, on markets without one
+                // (the recurring `priceBinary` series) once (mainnet userFills, 2026-12-16).
+                deployer_fee_scale: o["deployerFeeScale"].as_str().and_then(|s| s.parse().ok()),
                 growth_mode: false,
             });
         }

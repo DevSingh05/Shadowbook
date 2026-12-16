@@ -873,17 +873,38 @@ impl Engine {
             for oid in open {
                 self.finish(oid, OrderStatus::DelistedCanceled, fx);
             }
-            for acct in self.accounts.values_mut() {
-                let Some(b) = acct.spot.get_mut(&token) else {
+            let holders: Vec<Address> = self
+                .accounts
+                .iter()
+                .filter(|(_, a)| a.spot.contains_key(&token))
+                .map(|(addr, _)| addr.clone())
+                .collect();
+            for addr in holders {
+                let Some(b) = self
+                    .accounts
+                    .get_mut(&addr)
+                    .and_then(|a| a.spot.get_mut(&token))
+                else {
                     continue;
                 };
-                let shares = b.total;
+                let (shares, cost) = (b.total, b.entry_ntl);
                 b.total = Decimal::ZERO;
                 b.entry_ntl = Decimal::ZERO;
                 if shares > Decimal::ZERO {
-                    // Outcomes are loaded only when quoted in USDC (token 0).
-                    let q = acct.spot.entry(USDC.to_string()).or_default();
-                    q.total += shares * pays;
+                    // Paid as a taker "Settlement" fill at the payout per share (mainnet
+                    // userFills); outcomes are loaded only when quoted in USDC (token 0).
+                    let close = crate::outcome::Close {
+                        coin: &coin,
+                        px: pays,
+                        sz: shares,
+                        cost,
+                        start_position: shares,
+                        dir: "Settlement",
+                    };
+                    let fee = self.outcome_close_fill(&addr, &close, fx);
+                    if let Some(a) = self.accounts.get_mut(&addr) {
+                        a.spot.entry(USDC.to_string()).or_default().total += shares * pays - fee;
+                    }
                 }
             }
         }
@@ -1316,7 +1337,7 @@ impl Engine {
                 }
             }
             Command::SetChallengeRules { rules } => self.set_challenge(account, rules),
-            Command::UserOutcome { op } => self.outcome_op(account, &op),
+            Command::UserOutcome { op } => self.outcome_op(account, &op, fx),
             Command::CreateSubAccount { sub, name } => self.create_sub_account(account, sub, name),
             Command::RenameSubAccount { sub, name } => self.rename_sub_account(account, &sub, name),
             Command::SubAccountTransfer {
@@ -2908,6 +2929,7 @@ impl Engine {
             return;
         };
         let rate = self.spot_fee_rate(&account, crossed, time);
+        let scale = self.assets.get(&coin).and_then(|m| m.deployer_fee_scale);
         let Some(acct) = self.accounts.get_mut(&account) else {
             return;
         };
@@ -2932,6 +2954,11 @@ impl Engine {
                 (fee, pair.base.name.clone(), None)
             }
             Side::Ask => {
+                let rate = if coin.starts_with('#') {
+                    policy::market_fee_rate(rate, scale, false)
+                } else {
+                    rate
+                };
                 let fee = policy::round_spot_fee(ntl * rate, pair.quote.wei_decimals);
                 let builder_fee = builder
                     .map(|b| {

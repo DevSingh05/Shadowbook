@@ -241,5 +241,17 @@ async fn split_negate_and_merge_on_a_live_question() {
             );
         }
     }
-    assert_eq!(usdc_of(&s), start, "{s}");
+    // Everything came back but the merge's fee, paid on its two "Merge Outcome" fills.
+    let fills = t
+        .info(json!({"type": "userFills", "user": w.address}))
+        .await;
+    let fees: Decimal = fills
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["dir"] == "Merge Outcome")
+        .map(|f| f["fee"].as_str().unwrap().parse::<Decimal>().unwrap())
+        .sum();
+    assert!(fees > Decimal::ZERO, "{fills}");
+    assert_eq!(usdc_of(&s), start - fees, "{s}");
 }

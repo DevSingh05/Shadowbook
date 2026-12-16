@@ -86,14 +86,24 @@ fn side_coin(outcome: u64, side: u64) -> String {
 
 impl Engine {
     /// Apply a `userOutcome` conversion for `account`.
-    pub(crate) fn outcome_op(&mut self, account: &str, op: &OutcomeOp) -> CommandOutcome {
-        match self.try_outcome_op(account, op) {
+    pub(crate) fn outcome_op(
+        &mut self,
+        account: &str,
+        op: &OutcomeOp,
+        fx: &mut Vec<Effect>,
+    ) -> CommandOutcome {
+        match self.try_outcome_op(account, op, fx) {
             Ok(()) => CommandOutcome::Default,
             Err(m) => CommandOutcome::Error(m.into()),
         }
     }
 
-    fn try_outcome_op(&mut self, account: &str, op: &OutcomeOp) -> Result<(), &'static str> {
+    fn try_outcome_op(
+        &mut self,
+        account: &str,
+        op: &OutcomeOp,
+        fx: &mut Vec<Effect>,
+    ) -> Result<(), &'static str> {
         let whole = |a: Decimal| a > Decimal::ZERO && a.fract().is_zero();
         // Every side touched must be listed and tradable.
         let outcomes: Vec<u64> = match op {
@@ -186,6 +196,30 @@ impl Engine {
                 (burn, Vec::new(), n)
             }
         };
+        if let OutcomeOp::Merge { outcome, .. } = op {
+            // Mainnet records a merge as two taker "Merge Outcome" fills at 0.5 per share,
+            // charged like sells (userFills, 2026-12-16).
+            let mut fees = Decimal::ZERO;
+            for side in 0..2 {
+                let token = side_token(*outcome, side);
+                let acct = self.accounts.get_mut(account).ok_or(ERR_OUTCOME_BALANCE)?;
+                let start_position = acct.spot_total(&token);
+                let cost = burn_shares(acct, &[(token, usdc)]);
+                let coin = side_coin(*outcome, side);
+                let close = Close {
+                    coin: &coin,
+                    px: MERGE_PX,
+                    sz: usdc,
+                    cost,
+                    start_position,
+                    dir: "Merge Outcome",
+                };
+                fees += self.outcome_close_fill(account, &close, fx);
+            }
+            let acct = self.accounts.get_mut(account).ok_or(ERR_OUTCOME_BALANCE)?;
+            acct.spot.entry(USDC.to_string()).or_default().total += usdc - fees;
+            return Ok(());
+        }
         let indices: Vec<(String, u32)> = mint
             .iter()
             .filter_map(|(t, _)| {
@@ -218,6 +252,79 @@ impl Engine {
 }
 
 /// Remove `burn` from the balances; returns the entry notional the burnt shares carried.
+/// Price of each leg's `Merge Outcome` fill (mainnet userFills: both legs at `0.5`).
+const MERGE_PX: Decimal = Decimal::from_parts(5, 0, 0, false, 1);
+
+/// A system fill that closes outcome shares (settlement, merge).
+pub(crate) struct Close<'a> {
+    pub coin: &'a str,
+    pub px: Decimal,
+    pub sz: Decimal,
+    /// Entry notional of the shares closed.
+    pub cost: Decimal,
+    pub start_position: Decimal,
+    /// `"Settlement"` or `"Merge Outcome"`, as mainnet labels them.
+    pub dir: &'static str,
+}
+
+impl Engine {
+    /// Records `close` as a taker fill of `account` and returns its fee: the spot taker rate,
+    /// scaled like a sell by the market's `deployerFeeScale`, on `px × sz`. Mainnet charges the
+    /// same rate on its `Settlement` and `Merge Outcome` fills as on taker sells of that market
+    /// (userFills of 8 traders, 2026-12-16), and no fee when the payout is zero.
+    pub(crate) fn outcome_close_fill(
+        &mut self,
+        account: &str,
+        close: &Close<'_>,
+        fx: &mut Vec<Effect>,
+    ) -> Decimal {
+        let scale = self
+            .assets
+            .get(close.coin)
+            .and_then(|m| m.deployer_fee_scale);
+        let rate = crate::policy::market_fee_rate(
+            self.spot_fee_rate(account, true, self.now),
+            scale,
+            false,
+        );
+        let ntl = close.px * close.sz;
+        let fee = crate::policy::round_spot_fee(ntl * rate, crate::policy::USDC_WEI_DECIMALS);
+        let (oid, tid) = (self.next_oid, self.next_tid);
+        self.next_oid += 1;
+        self.next_tid += 1;
+        let fill = Fill {
+            coin: close.coin.to_string(),
+            px: close.px,
+            sz: close.sz,
+            side: sb_core::Side::Ask,
+            time: self.now,
+            start_position: close.start_position,
+            dir: close.dir.to_string(),
+            closed_pnl: ntl - close.cost,
+            hash: crate::policy::TWAP_FILL_HASH.to_string(),
+            oid,
+            crossed: true,
+            modelled: false,
+            fee,
+            tid,
+            cloid: None,
+            builder_fee: None,
+            fee_token: "USDC".to_string(),
+            queue: None,
+            liquidation: None,
+            twap_id: None,
+        };
+        if let Some(a) = self.accounts.get_mut(account) {
+            a.fills.push(fill.clone());
+        }
+        fx.push(Effect::Fill {
+            account: account.to_string(),
+            fill,
+        });
+        fee
+    }
+}
+
 fn burn_shares(acct: &mut Account, burn: &[(String, Decimal)]) -> Decimal {
     let mut cost = Decimal::ZERO;
     for (token, n) in burn {
