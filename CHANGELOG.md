@@ -10,6 +10,7 @@
 - Keep consumed depth across unchanged quotes and optionally stress large takers with `--impact-share`.
 - Exclude deposits and transfers from session PnL. Show the range of estimated queue positions on both dashboards.
 - Count the real queue from a node's `l4Book` feed (`--order-level-url`) instead of estimating it. `sb-calibrate evaluate-l4` scores both on the public "An Open Book" dataset, with an optional parameter sweep.
+- Support TWAP orders (`twapOrder`, `twapCancel`, `twapHistory`, `userTwapSliceFills`): slices every 30 s (fewer for small orders, as Hyperliquid's examples show), 3× catch-up cap, 3% slippage cap, deterministic randomize.
 - Support trailing stops (`trailingStop`): a stop-market order whose trigger follows the best mark since activation and never moves back.
 - Support unified accounts: `userSetAbstraction`, `userAbstraction`, one USDC balance for spot and perps reported in `spotClearinghouseState`, and `--unified-accounts` for bots (like nofx by default) that expect it.
 - Let LLM agents paper-trade over MCP: `shadowbook mcp` has 30 tools (market data, fill estimates and order previews, brackets, triggers, modify, close, queue positions, performance, waiting, funding/reset, notes), operator risk limits the agent cannot change, and a kill switch. It signs with a throwaway key.

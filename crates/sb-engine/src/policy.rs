@@ -682,3 +682,43 @@ pub const ERR_TRAILING_RETRACEMENT: &str = "Invalid trailing stop retracement.";
 /// `trailingStop` before the coin has a mark price.
 pub const ERR_TRAILING_NO_MARK: &str =
     "Shadowbook: no mark price yet for this coin; the trailing stop was not placed.";
+
+/// Most a TWAP slice may trade through the mark: "TWAP suborders have a maximum slippage of 3%"
+/// (order-types docs).
+pub const TWAP_SLIPPAGE: Decimal = dec!(0.03);
+/// A catching-up slice is at most this many normal slices (order-types docs).
+pub const TWAP_CATCH_UP: Decimal = dec!(3);
+/// TWAP running time bounds: "5 minutes to 7 days" (order-types docs).
+pub const TWAP_MIN_MINUTES: u64 = 5;
+/// See [`TWAP_MIN_MINUTES`].
+pub const TWAP_MAX_MINUTES: u64 = 7 * 24 * 60;
+/// "$100 minimum total order size" (order-types docs), valued at the mark.
+pub const TWAP_MIN_NTL: Decimal = dec!(100);
+/// Hash of TWAP slice fills: "TWAP fills have a hash of 0" (info-endpoint docs).
+pub const TWAP_FILL_HASH: &str =
+    "0x0000000000000000000000000000000000000000000000000000000000000000";
+/// `twapCancel` of a TWAP that is not running (exchange-endpoint docs).
+pub const ERR_TWAP_CANCEL: &str = "TWAP was never placed, already canceled, or filled.";
+/// `twapOrder` below the minimum value. Assumed text; the docs give only the rule.
+pub const ERR_TWAP_MIN_NTL: &str = "TWAP order value must be at least $100.";
+/// `twapOrder` with a size of zero or too many decimals. Assumed text.
+pub const ERR_TWAP_SIZE: &str = "Invalid TWAP size.";
+
+/// `twapOrder` outside 5 minutes to 7 days (exchange-endpoint docs example:
+/// `Invalid TWAP duration: 1 min(s)`).
+pub fn err_twap_duration(minutes: u64) -> String {
+    format!("Invalid TWAP duration: {minutes} min(s)")
+}
+
+/// The randomize factor of slice `k` of TWAP `id`, in [-0.2, 0.2] (order-types docs: "up to
+/// ±20%"). A hash rather than a random draw, so a replay sends the same slices.
+pub fn twap_jitter(id: u64, k: u64) -> Decimal {
+    let mut h = id
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .wrapping_add(k.wrapping_mul(0xC2B2_AE3D_27D4_EB4F));
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+    h ^= h >> 33;
+    let step = i64::try_from(h % 401).unwrap_or(0) - 200;
+    Decimal::new(step, 3)
+}

@@ -120,6 +120,9 @@ const EXTRA_MARKET_TYPES: &[&str] = &[
     "validatorSummaries",
 ];
 
+/// `userTwapSliceFills`: "Returns at most 2000 most recent TWAP slice fills" (info-endpoint docs).
+const MAX_TWAP_SLICE_FILLS: usize = 2000;
+
 const TTL_STATIC: Duration = Duration::from_secs(60);
 const TTL_LIVE: Duration = Duration::from_secs(1);
 
@@ -203,9 +206,26 @@ async fn extra(state: &AppState, ty: &str, body: &Value) -> Reply {
                 .unwrap_or_default();
             Reply::json(&mode.wire())
         }
+        "twapHistory" | "userTwapSliceFills" => {
+            let user = user.as_str().to_string();
+            let history = ty == "twapHistory";
+            state
+                .rt
+                .view(move |e| {
+                    let Some(acct) = e.account(&user) else {
+                        return json!([]);
+                    };
+                    if history {
+                        Value::Array(format::twap_history(&user, acct))
+                    } else {
+                        Value::Array(format::twap_slice_fills(acct, MAX_TWAP_SLICE_FILLS))
+                    }
+                })
+                .await
+                .map_or_else(|_| Reply::null_500(), |v| Reply::json(&v))
+        }
         "userNonFundingLedgerUpdates"
         | "userVaultEquities"
-        | "userTwapSliceFills"
         | "delegations"
         | "delegatorHistory"
         | "delegatorRewards" => Reply::json(&json!([])),

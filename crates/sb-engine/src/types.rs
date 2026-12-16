@@ -255,6 +255,28 @@ pub enum Command {
         /// Amount to add, not negative.
         amount: Usd,
     },
+    /// Start a TWAP (`twapOrder`).
+    TwapOrder {
+        /// Coin.
+        coin: Coin,
+        /// Buy or sell.
+        side: Side,
+        /// Total size.
+        sz: Sz,
+        /// Every slice is reduce-only.
+        reduce_only: bool,
+        /// Running time in minutes.
+        minutes: u64,
+        /// Vary slice sizes by up to ±20%.
+        randomize: bool,
+    },
+    /// Stop a running TWAP (`twapCancel`).
+    TwapCancel {
+        /// Coin the TWAP trades.
+        coin: Coin,
+        /// TWAP id.
+        twap_id: u64,
+    },
     /// Place a trailing stop (`trailingStop`): `order` is a stop-market trigger whose trigger
     /// price the engine sets and then moves with the mark.
     TrailingStop {
@@ -825,6 +847,9 @@ pub struct Fill {
     /// Present on the liquidated account's liquidation fills.
     #[serde(default)]
     pub liquidation: Option<FillLiquidation>,
+    /// The TWAP that sent the slice, on TWAP slice fills.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub twap_id: Option<u64>,
 }
 
 /// The `liquidation` object of a fill (trading-rules 11.3).
@@ -927,6 +952,100 @@ pub enum CommandOutcome {
     Default,
     /// Whole-request error (`{"status":"err","response":"..."}`).
     Error(String),
+    /// A `twapOrder` or `twapCancel` answer (`data.status`): `Ok(Some(id))` running,
+    /// `Ok(None)` success, `Err` the error text inside an "ok" response.
+    Twap(Result<Option<u64>, String>),
+}
+
+/// Where a TWAP is in its life (`twapHistory` `status.status`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TwapStatus {
+    /// Executing (`"activated"`).
+    Running,
+    /// Ran its full time (`"finished"`).
+    Finished,
+    /// Canceled by its owner (`"terminated"`).
+    Canceled,
+    /// Stopped by an error (`"error"` with a description).
+    Error(String),
+}
+
+impl TwapStatus {
+    /// The wire name.
+    pub fn wire(&self) -> &'static str {
+        match self {
+            Self::Running => "activated",
+            Self::Finished => "finished",
+            Self::Canceled => "terminated",
+            Self::Error(_) => "error",
+        }
+    }
+}
+
+/// A TWAP order: `sz` split into slices sent every 30 s over `minutes` (order-types docs).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Twap {
+    /// TWAP id.
+    pub id: u64,
+    /// Coin.
+    pub coin: Coin,
+    /// Buy or sell.
+    pub side: Side,
+    /// Total size.
+    pub sz: Sz,
+    /// Every slice is reduce-only.
+    pub reduce_only: bool,
+    /// Running time.
+    pub minutes: u64,
+    /// Slice sizes vary by up to ±20%.
+    pub randomize: bool,
+    /// Exchange time it started.
+    pub start: TimeMs,
+    /// Number of slices, fixed at the start: one per 30 s, but no more than one per 10 USDC of
+    /// the order's value at the start.
+    pub slice_count: u64,
+    /// Slices sent so far.
+    pub slices_done: u64,
+    /// Size filled so far.
+    pub executed_sz: Sz,
+    /// Notional filled so far.
+    pub executed_ntl: Usd,
+    /// Order ids of the slices that traded.
+    pub slice_oids: Vec<Oid>,
+    /// Current status.
+    pub status: TwapStatus,
+    /// Exchange time it stopped running.
+    pub ended: Option<TimeMs>,
+}
+
+impl Twap {
+    /// Shortest interval between slices (order-types docs: "Intervals are a minimum of 30
+    /// seconds").
+    pub const MIN_SLICE_MS: u64 = 30_000;
+
+    /// The slice count for a TWAP of `minutes` worth `value` USDC. The docs' examples fix it:
+    /// "$10,000 order over 1 hour is split into ~121 suborders of ~$83, sent every 30 seconds"
+    /// and "$10,000 order over 4 days is split into ~1,000 suborders of ~$10, sent roughly every
+    /// 6 minutes", so a slice is every 30 s unless that would make slices worth under 10 USDC.
+    pub fn slice_count_for(minutes: u64, value: Decimal) -> u64 {
+        let by_time = minutes * 60_000 / Self::MIN_SLICE_MS;
+        let by_value = (value / Decimal::TEN)
+            .floor()
+            .to_string()
+            .parse::<u64>()
+            .unwrap_or(u64::MAX);
+        by_time.min(by_value).max(1)
+    }
+
+    /// Number of slices.
+    pub fn slices(&self) -> u64 {
+        self.slice_count.max(1)
+    }
+
+    /// Exchange time of slice `k` (1-based): evenly spaced over the running time.
+    pub fn slice_time(&self, k: u64) -> TimeMs {
+        self.start + k * self.minutes * 60_000 / self.slices()
+    }
 }
 
 /// Something the engine wants an operator or the bot's owner to know.

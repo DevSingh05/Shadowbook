@@ -138,7 +138,30 @@ For non-trigger orders: `triggerCondition: "N/A"`, `triggerPx: "0.0"`, `isTrigge
 
 Trailing stop and TWAP are separate actions (`trailingStop`, `twapOrder`), not order types. TWAP:
 30 s minimum interval, 5 min – 7 d duration, $100 minimum total, suborders capped at 3× normal size
-when catching up [DOCS]. Out of scope for v1.
+when catching up [DOCS].
+
+TWAP as Shadowbook runs it:
+
+- **Slice count:** fixed at the start, at one slice per 30 s but no more than one per 10 USDC of the
+  order's value at the mark. The docs' two examples give this rule: "$10,000 order over 1 hour is
+  split into ~121 suborders of ~$83, sent every 30 seconds" and "$10,000 order over 4 days is split
+  into ~1,000 suborders of ~$10, sent roughly every 6 minutes". Slices are evenly spaced over the
+  running time.
+- **Slice size:** slice k aims at `k / n × size` and takes at most 3 normal slices, rounded down to
+  the lot. With `t` (randomize), every slice but the last is scaled by up to ±20%. That factor
+  comes from a hash of the TWAP id and slice number, so a replay sends the same slices.
+- **Execution:** a slice is an IOC at most 3% through the reference price, exempt from the
+  10 USDC minimum order value. A slice that finds nothing to fill is caught up later. Slice fills
+  have `hash` 0x00…0 [DOCS] and carry `twapId` in `userFills` and `userTwapSliceFills`.
+- **Responses** [DOCS, exchange-endpoint]: `{"running":{"twapId":N}}`, `"success"` and `{"error":…}`
+  inside `data.status`.
+  - Assumed texts: `TWAP order value must be at least $100.` and `Invalid TWAP size.`
+  - The twapId comes from the order-id sequence.
+- **`twapHistory`** (shape from the TypeScript SDK's `TwapHistoryResponse`): an `activated` row
+  when a TWAP starts and a `finished` / `terminated` row when it ends. `time` is in seconds, and
+  `state` carries `stopPx` and `trigger` as `null`, since the API action has neither.
+- **Not built:** the `twapStates`, `userTwapHistory` and `userTwapSliceFills` websocket channels
+  still answer empty, as before.
 
 Trailing stop [DOCS, order-types]: "a market order that is activated when the mark price retraces
 from its best level by the selected distance or percentage". A sell follows the highest mark since

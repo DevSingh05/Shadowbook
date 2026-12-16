@@ -8,6 +8,7 @@ use sb_engine as eng;
 use sb_types::Num;
 use sb_types::common as wire;
 use sb_types::info as winfo;
+use serde_json::{Value, json};
 
 /// A USD amount as mainnet prints one: at most 6 decimals.
 pub fn usd(d: Decimal) -> Num {
@@ -203,7 +204,7 @@ fn frontend_row(o: &eng::Order, children: Vec<wire::FrontendOrder>) -> wire::Fro
 
 /// The wire status of an engine order status (same spelling on both sides).
 pub fn order_status(s: eng::OrderStatus) -> wire::OrderStatus {
-    serde_json::from_value(serde_json::Value::String(s.as_str().to_string()))
+    serde_json::from_value(Value::String(s.as_str().to_string()))
         .unwrap_or(wire::OrderStatus::Rejected)
 }
 
@@ -223,6 +224,78 @@ pub fn order_update(o: &eng::Order) -> wire::OrderWithStatus<wire::BasicOrder> {
         status: order_status(o.status),
         status_timestamp: o.status_timestamp,
     }
+}
+
+/// A TWAP's `state` object (`TwapState` in the TypeScript SDK): sizes so far, the request,
+/// and `stopPx` / `trigger` always `null` (the API action has neither).
+pub fn twap_state(user: &str, t: &eng::Twap, executed_sz: Decimal, executed_ntl: Decimal) -> Value {
+    json!({
+        "coin": t.coin,
+        "executedNtl": Num(executed_ntl.round_dp(6).normalize()).to_string(),
+        "executedSz": Num(executed_sz.normalize()).to_string(),
+        "minutes": t.minutes,
+        "randomize": t.randomize,
+        "reduceOnly": t.reduce_only,
+        "side": if t.side.is_buy() { "B" } else { "A" },
+        "stopPx": null,
+        "sz": Num(t.sz.normalize()).to_string(),
+        "timestamp": t.start,
+        "trigger": null,
+        "user": user,
+    })
+}
+
+/// `twapHistory`: an `activated` row when each TWAP started and a row for how it ended, oldest
+/// first. `time` is in seconds (TypeScript SDK).
+pub fn twap_history(user: &str, acct: &eng::Account) -> Vec<Value> {
+    let mut rows: Vec<(u64, Value)> = Vec::new();
+    for t in acct.twaps.values() {
+        rows.push((
+            t.start,
+            json!({
+                "time": t.start / 1000,
+                "state": twap_state(user, t, Decimal::ZERO, Decimal::ZERO),
+                "status": {"status": "activated"},
+                "twapId": t.id,
+            }),
+        ));
+        if let Some(ended) = t.ended {
+            let status = match &t.status {
+                eng::TwapStatus::Error(d) => json!({"status": "error", "description": d}),
+                s => json!({"status": s.wire()}),
+            };
+            rows.push((
+                ended,
+                json!({
+                    "time": ended / 1000,
+                    "state": twap_state(user, t, t.executed_sz, t.executed_ntl),
+                    "status": status,
+                    "twapId": t.id,
+                }),
+            ));
+        }
+    }
+    rows.sort_by_key(|(t, _)| *t);
+    rows.into_iter().map(|(_, v)| v).collect()
+}
+
+/// `userTwapSliceFills`: `{fill, twapId}` for every fill of a TWAP slice, newest first.
+pub fn twap_slice_fills(acct: &eng::Account, max: usize) -> Vec<Value> {
+    let owner: std::collections::BTreeMap<u64, u64> = acct
+        .twaps
+        .values()
+        .flat_map(|t| t.slice_oids.iter().map(move |oid| (*oid, t.id)))
+        .collect();
+    acct.fills
+        .iter()
+        .rev()
+        .filter_map(|f| {
+            owner
+                .get(&f.oid)
+                .map(|id| json!({"fill": fill(f), "twapId": id}))
+        })
+        .take(max)
+        .collect()
 }
 
 /// A fill row.
@@ -253,7 +326,7 @@ pub fn fill(f: &eng::Fill) -> wire::Fill {
         }),
         builder_fee: f.builder_fee.filter(|b| !b.is_zero()).map(usd),
         fee_token: f.fee_token.clone(),
-        twap_id: None,
+        twap_id: f.twap_id,
     }
 }
 

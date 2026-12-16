@@ -15,7 +15,7 @@ use sb_types::exchange::{
     Retracement, Tif, Tpsl, UserSignedAction,
 };
 use sb_types::{Action, Num};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::config::DefaultSource;
 use crate::info::Reply;
@@ -783,8 +783,25 @@ fn respond(outcome: Result<eng::CommandOutcome, RuntimeError>) -> Reply {
         }
         Ok(eng::CommandOutcome::Default) => ExchangeResponse::default_ok(),
         Ok(eng::CommandOutcome::Error(m)) => ExchangeResponse::error(m),
+        // Only `twapOrder` / `twapCancel` produce it, and they answer through `respond_twap`.
+        Ok(eng::CommandOutcome::Twap(r)) => match r {
+            Err(m) => ExchangeResponse::error(m),
+            Ok(_) => ExchangeResponse::default_ok(),
+        },
     };
     Reply::json(&response)
+}
+
+/// The response of `twapOrder` / `twapCancel` (exchange-endpoint docs): "ok" with
+/// `data.status` holding `{"running":{"twapId":N}}`, `"success"` or `{"error":"..."}`.
+fn respond_twap(ty: &str, outcome: Result<eng::CommandOutcome, RuntimeError>) -> Reply {
+    let status = match outcome {
+        Ok(eng::CommandOutcome::Twap(Ok(Some(id)))) => json!({"running": {"twapId": id}}),
+        Ok(eng::CommandOutcome::Twap(Ok(None))) => json!("success"),
+        Ok(eng::CommandOutcome::Twap(Err(e))) => json!({"error": e}),
+        other => return respond(other),
+    };
+    Reply::json(&json!({"status": "ok", "response": {"type": ty, "data": {"status": status}}}))
 }
 
 /// `retracement` of a `trailingStop`: `{"pct": "1.5%"}` (the `%` sign is required) or
@@ -1141,7 +1158,48 @@ async fn l1_action(
             let command = eng::Command::TopUpIsolatedOnlyMargin { coin, leverage };
             respond(state.rt.submit(account, command, tx_hash, timeout).await)
         }
-        L1Action::TwapOrder { .. } | L1Action::TwapCancel { .. } => unsupported("TWAP"),
+        L1Action::TwapOrder { twap } => {
+            let coin = match coins_of(state, vec![twap.a]).await {
+                Ok(n) => n.into_iter().next().flatten(),
+                Err(e) => return err(format!("Shadowbook: {e}")),
+            };
+            let Some(coin) = coin else {
+                return err(eng::policy::ERR_UNKNOWN_ASSET);
+            };
+            if let Err(m) = ensure_tradable(state, &BTreeSet::from([coin.clone()])).await {
+                return err(m);
+            }
+            let command = eng::Command::TwapOrder {
+                coin,
+                side: if twap.b {
+                    sb_core::Side::Bid
+                } else {
+                    sb_core::Side::Ask
+                },
+                sz: twap.s.value(),
+                reduce_only: twap.r,
+                minutes: twap.m,
+                randomize: twap.t,
+            };
+            respond_twap(
+                "twapOrder",
+                state.rt.submit(account, command, tx_hash, timeout).await,
+            )
+        }
+        L1Action::TwapCancel { a, t } => {
+            let coin = match coins_of(state, vec![a]).await {
+                Ok(n) => n.into_iter().next().flatten(),
+                Err(e) => return err(format!("Shadowbook: {e}")),
+            };
+            let Some(coin) = coin else {
+                return err(eng::policy::ERR_UNKNOWN_ASSET);
+            };
+            let command = eng::Command::TwapCancel { coin, twap_id: t };
+            respond_twap(
+                "twapCancel",
+                state.rt.submit(account, command, tx_hash, timeout).await,
+            )
+        }
         L1Action::TrailingStop {
             asset,
             is_buy,

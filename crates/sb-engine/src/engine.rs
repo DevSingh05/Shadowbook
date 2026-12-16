@@ -307,6 +307,9 @@ pub struct Account {
     /// Spot token balances by token name. A token stays listed once held.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub spot: BTreeMap<String, SpotBalance>,
+    /// TWAP orders by id, running and done.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub twaps: BTreeMap<u64, Twap>,
     /// Account mode; recordings made before it existed read as `Default`.
     #[serde(default, skip_serializing_if = "Abstraction::is_default_mode")]
     pub abstraction: Abstraction,
@@ -454,6 +457,10 @@ pub struct Engine {
     /// while one is present count their queue from it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) l4: BTreeMap<Coin, L4Book>,
+    /// The TWAP whose slice is being placed: slices are exempt from the minimum order value,
+    /// and their fills carry its id.
+    #[serde(skip)]
+    pub(crate) twap_slice: Option<u64>,
 }
 
 impl Default for Engine {
@@ -479,6 +486,7 @@ impl Engine {
             next_tid: 1,
             next_seq: 1,
             next_lid: 1,
+            twap_slice: None,
             oi_capped: BTreeSet::new(),
             l4: BTreeMap::new(),
             config,
@@ -801,6 +809,161 @@ impl Engine {
                 self.finish(oid, OrderStatus::ScheduledCancel, fx);
             }
         }
+        self.run_twaps(fx);
+    }
+
+    /// Sends every TWAP slice that is due by now, oldest first.
+    fn run_twaps(&mut self, fx: &mut Vec<Effect>) {
+        let now = self.now;
+        let due: Vec<(Address, u64)> = self
+            .accounts
+            .iter()
+            .flat_map(|(a, acct)| {
+                acct.twaps
+                    .values()
+                    .filter(move |t| {
+                        t.status == TwapStatus::Running && t.slice_time(t.slices_done + 1) <= now
+                    })
+                    .map(move |t| (a.clone(), t.id))
+            })
+            .collect();
+        for (addr, id) in due {
+            while let Some(t) = self
+                .accounts
+                .get(&addr)
+                .and_then(|a| a.twaps.get(&id))
+                .filter(|t| {
+                    t.status == TwapStatus::Running && t.slice_time(t.slices_done + 1) <= now
+                })
+                .cloned()
+            {
+                self.twap_slice(&addr, t, fx);
+            }
+        }
+    }
+
+    /// One TWAP slice: aims at `elapsed / total × size`, at most 3 times the normal slice when
+    /// catching up, as an IOC at most 3% through the mark (order-types docs).
+    fn twap_slice(&mut self, addr: &Address, t: Twap, fx: &mut Vec<Effect>) {
+        let k = t.slices_done + 1;
+        let n = t.slices();
+        let sz_decimals = self.assets.get(&t.coin).map_or(0, |m| m.sz_decimals);
+        let normal = t.sz / Decimal::from(n);
+        let target = t.sz * Decimal::from(k) / Decimal::from(n);
+        let mut want = (target - t.executed_sz).min(normal * policy::TWAP_CATCH_UP);
+        if t.randomize && k < n {
+            want *= Decimal::ONE + policy::twap_jitter(t.id, k);
+        }
+        let want = want
+            .min(t.sz - t.executed_sz)
+            .max(Decimal::ZERO)
+            .round_dp_with_strategy(sz_decimals, RoundingStrategy::ToZero);
+        let mut filled = None;
+        if !want.is_zero()
+            && let Some(mark) = self.reference_px(&t.coin)
+        {
+            let req = OrderRequest {
+                coin: t.coin.clone(),
+                side: t.side,
+                limit_px: policy::bounded_market_px(
+                    t.side,
+                    mark,
+                    policy::TWAP_SLIPPAGE,
+                    sz_decimals,
+                ),
+                sz: want,
+                reduce_only: t.reduce_only,
+                kind: OrderKind::Limit { tif: Tif::Ioc },
+                cloid: None,
+            };
+            self.twap_slice = Some(t.id);
+            let status = self.place(addr, req, None, policy::TWAP_FILL_HASH, Link::default(), fx);
+            self.twap_slice = None;
+            if let PlaceStatus::Filled {
+                oid,
+                total_sz,
+                avg_px,
+                ..
+            } = status
+            {
+                filled = Some((oid, total_sz, avg_px));
+            }
+        }
+        let now = self.now;
+        let Some(tw) = self
+            .accounts
+            .get_mut(addr)
+            .and_then(|a| a.twaps.get_mut(&t.id))
+        else {
+            return;
+        };
+        tw.slices_done = k;
+        if let Some((oid, sz, px)) = filled {
+            tw.executed_sz += sz;
+            tw.executed_ntl += sz * px;
+            tw.slice_oids.push(oid);
+        }
+        if k >= n || tw.executed_sz >= tw.sz {
+            tw.status = TwapStatus::Finished;
+            tw.ended = Some(now);
+        }
+    }
+
+    /// `twapOrder`: checks the request and starts the TWAP; the first slice goes 30 s later.
+    #[allow(clippy::too_many_arguments)]
+    fn start_twap(
+        &mut self,
+        account: &Address,
+        coin: Coin,
+        side: Side,
+        sz: Sz,
+        reduce_only: bool,
+        minutes: u64,
+        randomize: bool,
+    ) -> CommandOutcome {
+        let Some(sz_decimals) = self
+            .assets
+            .get(&coin)
+            .filter(|m| !m.is_delisted)
+            .map(|m| m.sz_decimals)
+        else {
+            return CommandOutcome::Error(policy::ERR_UNKNOWN_ASSET.into());
+        };
+        if !(policy::TWAP_MIN_MINUTES..=policy::TWAP_MAX_MINUTES).contains(&minutes) {
+            return CommandOutcome::Twap(Err(policy::err_twap_duration(minutes)));
+        }
+        if sz <= Decimal::ZERO || !rules::is_valid_size(sz, sz_decimals) {
+            return CommandOutcome::Twap(Err(policy::ERR_TWAP_SIZE.into()));
+        }
+        let Some(mark) = self.reference_px(&coin) else {
+            return CommandOutcome::Error(policy::ERR_TRAILING_NO_MARK.into());
+        };
+        if sz * mark < policy::TWAP_MIN_NTL {
+            return CommandOutcome::Twap(Err(policy::ERR_TWAP_MIN_NTL.into()));
+        }
+        let id = self.next_oid;
+        self.next_oid += 1;
+        let twap = Twap {
+            id,
+            coin,
+            side,
+            sz,
+            reduce_only,
+            minutes,
+            randomize,
+            start: self.now,
+            slice_count: Twap::slice_count_for(minutes, sz * mark),
+            slices_done: 0,
+            executed_sz: Decimal::ZERO,
+            executed_ntl: Decimal::ZERO,
+            slice_oids: Vec::new(),
+            status: TwapStatus::Running,
+            ended: None,
+        };
+        if let Some(acct) = self.accounts.get_mut(account) {
+            acct.twaps.insert(id, twap);
+        }
+        CommandOutcome::Twap(Ok(Some(id)))
     }
 
     // ---------------------------------------------------------------------------------------
@@ -919,6 +1082,30 @@ impl Engine {
                 retracement,
                 activation_px,
             } => self.place_trailing_stop(account, order, retracement, activation_px, hash, fx),
+            Command::TwapOrder {
+                coin,
+                side,
+                sz,
+                reduce_only,
+                minutes,
+                randomize,
+            } => self.start_twap(account, coin, side, sz, reduce_only, minutes, randomize),
+            Command::TwapCancel { coin, twap_id } => {
+                let now = self.now;
+                let running = self
+                    .accounts
+                    .get_mut(account)
+                    .and_then(|a| a.twaps.get_mut(&twap_id))
+                    .filter(|t| t.coin == coin && t.status == TwapStatus::Running);
+                match running {
+                    Some(t) => {
+                        t.status = TwapStatus::Canceled;
+                        t.ended = Some(now);
+                        CommandOutcome::Twap(Ok(None))
+                    }
+                    None => CommandOutcome::Twap(Err(policy::ERR_TWAP_CANCEL.into())),
+                }
+            }
             Command::Cancel { cancels } => {
                 if cancels.is_empty() {
                     return CommandOutcome::Error(policy::ERR_EMPTY_BATCH.into());
@@ -1234,7 +1421,7 @@ impl Engine {
         let mark = self.reference_px(&req.coin);
         if let Some(pair) = &meta.spot {
             // Spot: at least 10 of the quote token at the limit price (section 3).
-            if req.sz * req.limit_px < policy::MIN_SPOT_ORDER_NTL {
+            if req.sz * req.limit_px < policy::MIN_SPOT_ORDER_NTL && self.twap_slice.is_none() {
                 return Err(RejectReason::MinTradeSpotNtl(pair.quote.name.clone()));
             }
             if builder.is_some_and(|b| b.fee > policy::MAX_BUILDER_FEE_SPOT) {
@@ -1246,6 +1433,7 @@ impl Engine {
         // whole position is exempt.
         let is_trigger = matches!(req.kind, OrderKind::Trigger { .. });
         if is_trigger
+            && self.twap_slice.is_none()
             && !policy::min_notional_exempt_trigger(req.reduce_only)
             && req.sz * policy::min_notional_px(req.limit_px, mark) < policy::MIN_ORDER_NTL
         {
@@ -1315,6 +1503,7 @@ impl Engine {
         // position does).
         let closes_all = !szi.is_zero() && (szi > zero) != req.side.is_buy() && req.sz >= szi.abs();
         if !matches!(req.kind, OrderKind::Trigger { .. })
+            && self.twap_slice.is_none()
             && !closes_all
             && !(req.reduce_only && (szi.is_zero() || (szi > zero) == req.side.is_buy()))
             && req.sz * policy::min_notional_px(req.limit_px, self.reference_px(&req.coin))
@@ -2515,6 +2704,7 @@ impl Engine {
                 mark_px: l.mark_px,
                 method: l.method,
             }),
+            twap_id: self.twap_slice,
         };
         acct.fills.push(fill.clone());
         fx.push(Effect::Fill { account, fill });
@@ -2629,6 +2819,7 @@ impl Engine {
             fee_token,
             queue,
             liquidation: None,
+            twap_id: self.twap_slice,
         };
         acct.fills.push(fill.clone());
         fx.push(Effect::Fill { account, fill });
