@@ -19,13 +19,18 @@ use sb_signing::Source;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
+pub mod outcomes;
+
 /// Protocol revisions this server can speak, newest first.
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS: &str = "Paper trading on Shadowbook: a local exchange that mirrors \
 Hyperliquid's live mainnet order book and fills orders with a queue model. No real money is \
 involved and nothing reaches Hyperliquid. Prices and sizes are decimal strings in Hyperliquid's \
-units. Perpetuals only. Use session_annotate to record why you made each decision.";
+units. Perpetuals, plus HIP-4 outcome (prediction) markets: list_outcomes shows each question \
+with its Yes and No coins (#<n>), which trade in whole shares at prices between 0 and 1, paid \
+from spot USDC (transfer_usdc moves it). Use session_annotate to record why you made each \
+decision.";
 
 /// Where the server is and which key signs.
 #[derive(Debug, Clone)]
@@ -346,6 +351,9 @@ impl Session {
                 Ok(json!({"coin": coin, "trades": rows}))
             }
             "list_markets" => self.list_markets(args).await,
+            "list_outcomes" => self.list_outcomes(args).await,
+            "challenge_status" => self.challenge_status().await,
+            "transfer_usdc" => self.transfer_usdc(args).await,
             "get_performance" => self.performance().await,
             "wait_for" => self.wait_for(args).await,
             "modify_order" => self.modify_order(args).await,
@@ -425,7 +433,7 @@ impl Session {
                     .round()
                     .to_i64()
                     .ok_or("\"amount\" is out of range")?;
-                let asset = self.asset(&coin).await?.index;
+                let asset = self.perp_asset(&coin).await?.index;
                 let action = json!({"type": "updateIsolatedMargin", "asset": asset, "isBuy": true, "ntli": ntli});
                 Ok(json!({"response": self.exchange(action).await?}))
             }
@@ -453,7 +461,7 @@ impl Session {
                         "blocked by risk limits: leverage {leverage} is over max_leverage {max}"
                     ));
                 }
-                let asset = self.asset(&coin).await?.index;
+                let asset = self.perp_asset(&coin).await?.index;
                 let action = json!({
                     "type": "updateLeverage", "asset": asset, "isCross": cross, "leverage": leverage,
                 });
@@ -511,12 +519,6 @@ impl Session {
         let coin = string_arg(args, "coin")?;
         let depth = args.get("depth").and_then(Value::as_u64).unwrap_or(5) as usize;
         let asset = self.asset(&coin).await?;
-        let ctxs = self.info(json!({"type": "metaAndAssetCtxs"})).await?;
-        let ctx = ctxs
-            .get(1)
-            .and_then(|c| c.get(asset.index))
-            .cloned()
-            .unwrap_or(Value::Null);
         let book = self.info(json!({"type": "l2Book", "coin": coin})).await?;
         let side = |i: usize| -> Vec<Value> {
             book["levels"][i]
@@ -524,6 +526,32 @@ impl Session {
                 .map(|l| l.iter().take(depth).cloned().collect())
                 .unwrap_or_default()
         };
+        if asset.outcome {
+            let best = |i: usize| {
+                book["levels"][i][0]["px"]
+                    .as_str()
+                    .and_then(|p| p.parse::<Decimal>().ok())
+            };
+            let mid = match (best(0), best(1)) {
+                (Some(b), Some(a)) => Some(((b + a) / Decimal::TWO).normalize().to_string()),
+                _ => None,
+            };
+            return Ok(json!({
+                "coin": coin,
+                "kind": "outcome side: whole shares, price = implied probability, pays 0 to 1 USDC at settlement",
+                "szDecimals": 0,
+                "midPx": mid,
+                "bids": side(0),
+                "asks": side(1),
+                "time": book["time"],
+            }));
+        }
+        let ctxs = self.info(json!({"type": "metaAndAssetCtxs"})).await?;
+        let ctx = ctxs
+            .get(1)
+            .and_then(|c| c.get(asset.index))
+            .cloned()
+            .unwrap_or(Value::Null);
         Ok(json!({
             "coin": coin,
             "szDecimals": asset.sz_decimals,
@@ -548,12 +576,36 @@ impl Session {
             .as_array()
             .map(|a| a.iter().map(|p| p["position"].clone()).collect())
             .unwrap_or_default();
+        // Spot USDC and outcome shares (`+enc` tokens, traded as `#enc`).
+        let spot = self
+            .info(json!({"type": "spotClearinghouseState", "user": self.address}))
+            .await?;
+        let spot: Vec<Value> = spot["balances"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|b| {
+                b["total"]
+                    .as_str()
+                    .and_then(|t| t.parse::<Decimal>().ok())
+                    .is_some_and(|t| !t.is_zero())
+            })
+            .map(|b| {
+                let mut row = json!({"coin": b["coin"], "total": b["total"], "hold": b["hold"],
+                                     "entryNtl": b["entryNtl"]});
+                if let Some(enc) = b["coin"].as_str().and_then(|c| c.strip_prefix('+')) {
+                    row["tradeAs"] = json!(format!("#{enc}"));
+                }
+                row
+            })
+            .collect();
         Ok(json!({
             "address": self.address,
             "server": self.cfg.url,
             "marginSummary": state["marginSummary"],
             "withdrawable": state["withdrawable"],
             "positions": positions,
+            "spotBalances": spot,
         }))
     }
 
@@ -568,6 +620,26 @@ impl Session {
             .unwrap_or(false);
         let given = |k: &str| args.get(k).is_some_and(|v| !v.is_null());
         let asset = self.asset(&coin).await?;
+        if asset.outcome {
+            if reduce_only {
+                return Err(format!(
+                    "{coin} is an outcome side, held as spot shares: there is no position to \
+                     reduce; sell the shares (side sell) without reduce_only"
+                ));
+            }
+            if let Some(key) = ["trigger_px", "take_profit", "stop_loss"]
+                .into_iter()
+                .find(|k| given(k))
+            {
+                return Err(format!(
+                    "{key} is not available on outcome sides (triggers and brackets are \
+                     reduce-only, which spot shares cannot be); use limit or market orders"
+                ));
+            }
+            if given("price") {
+                outcomes::check_outcome_price("price", &decimal_arg(args, "price")?)?;
+            }
+        }
         let trigger_px = if given("trigger_px") {
             Some(decimal_arg(args, "trigger_px")?)
         } else {
@@ -612,7 +684,13 @@ impl Session {
         };
         let px: Decimal = price.parse().map_err(|_| format!("bad price {price}"))?;
         let size = match (given("size"), given("size_usd")) {
-            (true, false) => decimal_arg(args, "size")?,
+            (true, false) => {
+                let size = decimal_arg(args, "size")?;
+                if asset.outcome {
+                    whole_shares(&size)?;
+                }
+                size
+            }
             (false, true) => {
                 let usd: Decimal = decimal_arg(args, "size_usd")?.parse().unwrap_or_default();
                 // Priced at the mid for a market order, at the limit otherwise; rounded down.
@@ -682,6 +760,7 @@ impl Session {
         let built = self.build_order(args).await?;
         self.guard(&built).await?;
         let price = built.order["p"].clone();
+        let outcome = outcomes::outcome_enc(&built.coin).is_some();
         let mut orders = vec![built.order];
         let grouping = if built.legs.is_empty() {
             "na"
@@ -690,7 +769,17 @@ impl Session {
         };
         orders.extend(built.legs);
         let action = json!({"type": "order", "orders": orders, "grouping": grouping});
-        let response = self.exchange(action).await?;
+        let response = self.exchange(action).await.map_err(|e| {
+            if outcome && e.contains("insufficient spot balance") {
+                format!(
+                    "{e} (outcome shares are bought with spot USDC and sold from your share \
+                     balance; move USDC to spot with transfer_usdc, and see spotBalances in \
+                     get_account)"
+                )
+            } else {
+                e
+            }
+        })?;
         let mut answer = json!({"response": response, "sentPx": price});
         // A resting order: say where it sits in the queue, which no real venue can tell you.
         let resting = response["response"]["data"]["statuses"][0]["resting"]["oid"].as_u64();
@@ -859,6 +948,99 @@ impl Session {
         Ok(json!({"sortedBy": sort, "markets": rows}))
     }
 
+    /// `list_outcomes`: HIP-4 prediction markets as plain questions, with both sides' coins and
+    /// the implied probability from the mids.
+    async fn list_outcomes(&self, args: &Value) -> Result<Value, String> {
+        let limit = args
+            .get("limit")
+            .and_then(Value::as_u64)
+            .unwrap_or(20)
+            .clamp(1, 500) as usize;
+        let text = |k: &str| {
+            args.get(k)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+        let filter = outcomes::Filter {
+            query: text("query"),
+            underlying: text("underlying"),
+            limit,
+        };
+        let meta = self.info(json!({"type": "outcomeMeta"})).await?;
+        if meta["outcomes"].as_array().is_none() {
+            return Err(format!(
+                "this server has no outcome markets (outcomeMeta answered {meta})"
+            ));
+        }
+        let mids = self.info(json!({"type": "allMids"})).await?;
+        let (matched, rows) = outcomes::rows(&meta, &mids, &filter);
+        Ok(json!({
+            "matched": matched,
+            "shown": rows.len(),
+            "outcomes": rows,
+            "howToTrade": "Each side is a coin: buy side 0 (Yes) or side 1 (No) with place_order \
+                coin \"#<n>\", in whole shares at a price between 0 and 1 (at most 5 decimals). \
+                A share pays 1 USDC if its side wins, 0 if not (a scalar's Long/Short pay a \
+                fraction). Side 0's mid is the market's implied probability. Buys are paid from \
+                spot USDC (transfer_usdc to spot first unless the server runs unified accounts); \
+                close_position sells the shares.",
+        }))
+    }
+
+    /// `challenge_status`: the operator's challenge rules on this account and where it stands.
+    /// Read-only: rules are set by the operator, never by a tool.
+    async fn challenge_status(&self) -> Result<Value, String> {
+        let row = self
+            .admin_get(&format!("/accounts/{}/rules", self.address))
+            .await?;
+        let mut answer = json!({
+            "rules": row["rules"],
+            "status": row["status"],
+            "set_by": "the operator, through the admin API; tools cannot change or clear them",
+        });
+        if row["rules"].is_null() {
+            answer["note"] = json!("no challenge is set on this account");
+        } else if row["status"]["locked"] == true {
+            answer["note"] = json!(
+                "the account is locked by a rule breach: new orders are refused until the operator starts a new challenge"
+            );
+        }
+        Ok(answer)
+    }
+
+    /// `transfer_usdc`: USDC between the perp account and spot (`usdClassTransfer`).
+    async fn transfer_usdc(&self, args: &Value) -> Result<Value, String> {
+        let amount = decimal_arg(args, "amount")?;
+        if amount.parse::<Decimal>().unwrap_or_default().is_zero() {
+            return Err("\"amount\" must be above 0".into());
+        }
+        let to_perp = match string_arg(args, "to")?.as_str() {
+            "spot" => false,
+            "perp" => true,
+            other => return Err(format!("\"to\" must be spot or perp, not {other}")),
+        };
+        let nonce = self.nonce();
+        let action = json!({
+            "type": "usdClassTransfer",
+            "signatureChainId": "0x66eee",
+            "hyperliquidChain": "Testnet",
+            "amount": amount,
+            "toPerp": to_perp,
+            "nonce": nonce,
+        });
+        let sig = sb_signing::sign_user_signed_action(&self.cfg.key, &action)
+            .map_err(|e| e.to_string())?;
+        let body = json!({"action": action, "nonce": nonce, "signature": sig.to_value()});
+        let (status, value) = self.post("/exchange", &body, false).await?;
+        check(status, &value)?;
+        if value["status"] == "err" {
+            return Err(format!("rejected: {}", value["response"]));
+        }
+        Ok(json!({"moved": amount, "to": if to_perp { "perp" } else { "spot" }, "response": value}))
+    }
+
     /// Session numbers from the account's fills: realized PnL, fees, volume, maker share, win
     /// rate of closing fills, and the current account value.
     async fn performance(&self) -> Result<Value, String> {
@@ -1012,6 +1194,10 @@ impl Session {
         } else {
             Decimal::ONE - slippage
         };
+        if asset.outcome {
+            // Outcome prices are probabilities: inside (0, 1), 5 decimals at most.
+            return Ok(outcomes::outcome_market_price(mid * factor).to_string());
+        }
         Ok(market_price(mid * factor, asset.sz_decimals))
     }
 
@@ -1081,7 +1267,7 @@ impl Session {
     /// closing side); with `side` and `size` it can also open.
     async fn trailing_stop(&self, args: &Value) -> Result<Value, String> {
         let coin = string_arg(args, "coin")?;
-        let asset = self.asset(&coin).await?;
+        let asset = self.perp_asset(&coin).await?;
         let retracement = match (args.get("percent"), args.get("distance")) {
             (Some(_), None) => json!({"pct": format!("{}%", decimal_arg(args, "percent")?)}),
             (None, Some(_)) => json!({"px": decimal_arg(args, "distance")?}),
@@ -1172,7 +1358,8 @@ impl Session {
                 ));
             }
         }
-        if o.reduce_only {
+        // Selling outcome shares only ever reduces exposure: spot cannot sell what it lacks.
+        if o.reduce_only || (outcomes::outcome_enc(&o.coin).is_some() && !o.is_buy) {
             return Ok(());
         }
         if self.halted.load(Ordering::Relaxed) {
@@ -1260,6 +1447,10 @@ impl Session {
             None | Some(Value::Null) => decimal_text(&old["sz"])?,
             Some(_) => decimal_arg(args, "size")?,
         };
+        if asset.outcome {
+            outcomes::check_outcome_price("price", &price)?;
+            whole_shares(&size)?;
+        }
         let probe = Built {
             coin: coin.clone(),
             is_buy: old["side"] == "B",
@@ -1316,6 +1507,22 @@ impl Session {
     }
 
     async fn position(&self, coin: &str) -> Result<Decimal, String> {
+        if let Some(enc) = outcomes::outcome_enc(coin) {
+            // Outcome shares are a spot balance: `+enc`, always long.
+            let spot = self
+                .info(json!({"type": "spotClearinghouseState", "user": self.address}))
+                .await?;
+            let token = format!("+{enc}");
+            return spot["balances"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|b| b["coin"] == token.as_str())
+                .and_then(|b| b["total"].as_str())
+                .and_then(|s| s.parse::<Decimal>().ok())
+                .filter(|s| !s.is_zero())
+                .ok_or_else(|| format!("no {coin} shares held"));
+        }
         let state = self
             .info(json!({"type": "clearinghouseState", "user": self.address}))
             .await?;
@@ -1355,8 +1562,9 @@ impl Session {
         }
         let is_buy = szi.is_sign_negative();
         let price = self.market_px(&coin, is_buy, args, &asset).await?;
+        // Spot sells cannot be reduce-only; selling shares can only shrink the holding anyway.
         let order = json!({
-            "a": asset.index, "b": is_buy, "p": price, "s": size.to_string(), "r": true,
+            "a": asset.index, "b": is_buy, "p": price, "s": size.to_string(), "r": !asset.outcome,
             "t": {"limit": {"tif": "Ioc"}},
         });
         let response = self
@@ -1367,8 +1575,8 @@ impl Session {
 
     async fn set_position_tpsl(&self, args: &Value) -> Result<Value, String> {
         let coin = string_arg(args, "coin")?;
+        let asset = self.perp_asset(&coin).await?;
         let szi = self.position(&coin).await?;
-        let asset = self.asset(&coin).await?;
         let size = szi.abs().normalize().to_string();
         let mut orders = Vec::new();
         for (key, tpsl) in [("take_profit", "tp"), ("stop_loss", "sl")] {
@@ -1450,22 +1658,21 @@ impl Session {
     }
 
     async fn queue(&self) -> Result<Vec<Value>, String> {
-        let path = format!(
-            "{}/shadowbook/accounts/{}/queue",
-            self.cfg.url, self.address
-        );
-        let mut req = self.http.get(path);
-        if let Some(token) = &self.cfg.admin_token {
-            req = req.bearer_auth(token);
-        }
-        let r = req.send().await.map_err(unreachable_server)?;
-        let status = r.status().as_u16();
-        let value: Value = r.json().await.unwrap_or(Value::Null);
-        check(status, &value)?;
+        let path = format!("/accounts/{}/queue", self.address);
+        let value = self.admin_get(&path).await?;
         Ok(value.as_array().cloned().unwrap_or_default())
     }
 
     async fn asset(&self, coin: &str) -> Result<Asset, String> {
+        if let Some(enc) = outcomes::outcome_enc(coin) {
+            // HIP-4 outcome side: spot-like, whole shares, asset id 100000000 + enc.
+            return Ok(Asset {
+                index: (outcomes::OUTCOME_ASSET_OFFSET + enc) as usize,
+                sz_decimals: 0,
+                max_leverage: 1,
+                outcome: true,
+            });
+        }
         let meta = self.info(json!({"type": "meta"})).await?;
         let universe = meta["universe"].as_array().cloned().unwrap_or_default();
         universe
@@ -1475,12 +1682,40 @@ impl Session {
                 index,
                 sz_decimals: universe[index]["szDecimals"].as_u64().unwrap_or(0) as u32,
                 max_leverage: universe[index]["maxLeverage"].as_u64().unwrap_or(0),
+                outcome: false,
             })
             .ok_or_else(|| {
                 format!(
-                    "{coin} is not a perpetual on this server (names are case-sensitive, e.g. BTC)"
+                    "{coin} is not a perpetual on this server (names are case-sensitive, e.g. \
+                     BTC; outcome sides are #<n>, see list_outcomes)"
                 )
             })
+    }
+
+    /// [`Session::asset`] for tools that only make sense on a perpetual.
+    async fn perp_asset(&self, coin: &str) -> Result<Asset, String> {
+        let asset = self.asset(coin).await?;
+        if asset.outcome {
+            return Err(format!(
+                "{coin} is an outcome side: fully paid in USDC, with no leverage, margin or \
+                 position to protect; sell the shares to exit"
+            ));
+        }
+        Ok(asset)
+    }
+
+    /// `GET` on the admin API (bearer token when configured).
+    async fn admin_get(&self, path: &str) -> Result<Value, String> {
+        let mut req = self.http.get(format!("{}/shadowbook{path}", self.cfg.url));
+        if let Some(token) = &self.cfg.admin_token {
+            req = req.bearer_auth(token);
+        }
+        let r = req.send().await.map_err(unreachable_server)?;
+        let status = r.status().as_u16();
+        let text = r.text().await.map_err(|e| e.to_string())?;
+        let value = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        check(status, &value)?;
+        Ok(value)
     }
 
     async fn post(&self, path: &str, body: &Value, admin: bool) -> Result<(u16, Value), String> {
@@ -1633,6 +1868,20 @@ struct Asset {
     index: usize,
     sz_decimals: u32,
     max_leverage: u64,
+    /// A HIP-4 outcome side (`#enc`): spot-like, whole shares, prices inside (0, 1).
+    outcome: bool,
+}
+
+/// Outcome shares are whole.
+fn whole_shares(size: &str) -> Result<(), String> {
+    let d: Decimal = size.parse().map_err(|_| "\"size\" must be a decimal")?;
+    if d.fract().is_zero() {
+        Ok(())
+    } else {
+        Err(format!(
+            "outcome shares are whole: size {size} is not a whole number"
+        ))
+    }
 }
 
 fn unreachable_server(e: reqwest::Error) -> String {
@@ -1712,7 +1961,7 @@ fn obj(props: Value, required: &[&str]) -> Value {
 
 /// The tools, with JSON Schemas for their arguments.
 pub fn tool_list() -> Vec<Value> {
-    let coin = json!({"type": "string", "description": "Perpetual name, e.g. BTC, ETH, SOL"});
+    let coin = json!({"type": "string", "description": "Perpetual name, e.g. BTC, ETH, SOL; or an outcome side #<n> from list_outcomes"});
     let dec = |d: &str| json!({"type": ["string", "number"], "description": d});
     let read_only = json!({"readOnlyHint": true, "openWorldHint": false});
     let writes = json!({"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false});
@@ -1945,6 +2194,28 @@ pub fn tool_list() -> Vec<Value> {
             "description": "Kill switch: cancel all orders and refuse every new order that is not reduce-only until the operator restarts the MCP server. You cannot undo it.",
             "inputSchema": obj(json!({}), &[]),
             "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false},
+        }),
+        json!({
+            "name": "list_outcomes",
+            "description": "HIP-4 prediction markets: each outcome as a plain-English question with its Yes and No coins (#<n>, traded with place_order in whole shares), the mid of each side, and the implied probability of Yes. Soonest to settle first.",
+            "inputSchema": obj(json!({
+                "query": {"type": "string", "description": "Only outcomes whose question or description contains this text (case ignored), e.g. NBA, FOMC, Arsenal"},
+                "underlying": {"type": "string", "description": "Only price outcomes on this asset, e.g. BTC, HYPE, xyz:CL"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Default 20"},
+            }), &[]),
+            "annotations": read_only,
+        }),
+        json!({
+            "name": "challenge_status",
+            "description": "The challenge rules the operator set on this account (max daily loss, max drawdown, profit target) and where it stands: equity, PnL, today's loss, drawdown from the peak, whether a breach locked it, whether the target was reached. Read-only: only the operator sets rules.",
+            "inputSchema": obj(json!({}), &[]),
+            "annotations": read_only,
+        }),
+        json!({
+            "name": "transfer_usdc",
+            "description": "Move paper USDC between the perp account and spot. Outcome shares and spot pairs are bought with spot USDC.",
+            "inputSchema": obj(json!({"amount": dec("USDC to move"), "to": {"type": "string", "enum": ["spot", "perp"]}}), &["amount", "to"]),
+            "annotations": writes,
         }),
         json!({
             "name": "session_annotate",
