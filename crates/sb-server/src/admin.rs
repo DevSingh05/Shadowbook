@@ -10,6 +10,8 @@
 //! | `POST /shadowbook/accounts` `{address, balance?}` | Create an account |
 //! | `POST /shadowbook/accounts/{address}/fund` `{amount}` | Add USDC |
 //! | `POST /shadowbook/accounts/{address}/reset` `{balance?}` | Back to a fresh account |
+//! | `POST /shadowbook/accounts/{address}/rules` `{maxDailyLoss?, maxDrawdown?, profitTarget?}` | Start a challenge (`{}` clears it) |
+//! | `GET /shadowbook/accounts/{address}/rules` | The challenge rules and status |
 //! | `POST /shadowbook/agents` `{master, agent, name?, validUntil?}` | Register an agent wallet (replaces the master's agent of the same name) |
 //! | `DELETE /shadowbook/agents/{agent}` | Deregister an agent wallet |
 //! | `POST /shadowbook/mark` `{coin, markPx}` | Override a mark price; runs triggers and liquidations |
@@ -49,6 +51,10 @@ pub fn router(state: Shared) -> Router<Shared> {
         .route("/accounts/{address}/queue", get(queue))
         .route("/accounts/{address}/fund", post(fund))
         .route("/accounts/{address}/fees", post(fee_discounts))
+        .route(
+            "/accounts/{address}/rules",
+            get(challenge_get).post(challenge_set),
+        )
         .route("/oi-cap", post(oi_cap))
         .route("/accounts/{address}/reset", post(reset))
         .route("/agents", post(register_agent))
@@ -371,6 +377,109 @@ async fn fee_discounts(
     match account_row(&state, addr).await {
         Ok(row) => Json(row).into_response(),
         Err(r) => *r,
+    }
+}
+
+/// `POST /shadowbook/accounts/{address}/rules {"maxDailyLoss": "500", "maxDrawdown": "1000",
+/// "profitTarget": "800"}`: prop-firm challenge rules in USDC, all optional. Starts a new
+/// challenge at the current equity (unlocking a locked account); `{}` or all `null` removes it.
+/// Answers like the `GET`.
+async fn challenge_set(
+    State(state): State<Shared>,
+    Path(addr): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let addr = match address(&addr) {
+        Ok(a) => a,
+        Err(r) => return *r,
+    };
+    let Some(fields) = body.as_object() else {
+        return bad("the body must be an object");
+    };
+    const KEYS: [&str; 3] = ["maxDailyLoss", "maxDrawdown", "profitTarget"];
+    if let Some(k) = fields.keys().find(|k| !KEYS.contains(&k.as_str())) {
+        return bad(format!("unknown field {k:?}; expected one of {KEYS:?}"));
+    }
+    let mut values = [None; 3];
+    for (slot, key) in values.iter_mut().zip(KEYS) {
+        *slot = match body.get(key) {
+            None | Some(Value::Null) => None,
+            Some(v) => match decimal(v) {
+                Some(d) if d > Decimal::ZERO => Some(d),
+                _ => return bad(format!("\"{key}\" must be a positive decimal")),
+            },
+        };
+    }
+    let [max_daily_loss, max_drawdown, profit_target] = values;
+    let rules = sb_engine::ChallengeRules {
+        max_daily_loss,
+        max_drawdown,
+        profit_target,
+    };
+    let command = Command::SetChallengeRules {
+        rules: (!rules.is_empty()).then_some(rules),
+    };
+    if let Err(r) = run(&state, &addr, command).await {
+        return *r;
+    }
+    challenge_row(&state, addr).await
+}
+
+/// `GET /shadowbook/accounts/{address}/rules`: `{address, rules, status}`; both `null` without
+/// a challenge. `status` has the current equity, the start, day-start and peak equity, the
+/// losses measured against the rules, the breach that locked the account and whether the
+/// profit target was reached.
+async fn challenge_get(State(state): State<Shared>, Path(addr): Path<String>) -> Response {
+    match address(&addr) {
+        Ok(a) => challenge_row(&state, a).await,
+        Err(r) => *r,
+    }
+}
+
+async fn challenge_row(state: &Shared, addr: String) -> Response {
+    let row = state
+        .rt
+        .view(move |e| {
+            let opt = |d: Option<Decimal>| d.map(|d| format::usd(d).to_string());
+            let Some(c) = e.challenge(&addr) else {
+                return json!({"address": addr, "rules": null, "status": null});
+            };
+            let equity = e.challenge_equity(&addr).unwrap_or_default();
+            let usd = |d: Decimal| format::usd(d).to_string();
+            json!({
+                "address": addr,
+                "rules": {
+                    "maxDailyLoss": opt(c.rules.max_daily_loss),
+                    "maxDrawdown": opt(c.rules.max_drawdown),
+                    "profitTarget": opt(c.rules.profit_target),
+                },
+                "status": {
+                    "setAt": c.set_at,
+                    "equity": usd(equity),
+                    "startEquity": usd(c.start_equity),
+                    "dayStartEquity": usd(c.day_start_equity),
+                    "peakEquity": usd(c.peak_equity),
+                    "pnl": usd(equity - c.start_equity),
+                    "dailyLoss": usd(c.day_start_equity - equity),
+                    "drawdown": usd(c.peak_equity - equity),
+                    "locked": c.breach.is_some(),
+                    "breach": c.breach.as_ref().map(|b| json!({
+                        "rule": b.rule.as_str(),
+                        "limit": usd(b.limit),
+                        "loss": usd(b.loss),
+                        "equity": usd(b.equity),
+                        "time": b.time_ms,
+                        "message": b.message(),
+                    })),
+                    "targetReached": c.target_reached_at.is_some(),
+                    "targetReachedAt": c.target_reached_at,
+                },
+            })
+        })
+        .await;
+    match row {
+        Ok(row) => Json(row).into_response(),
+        Err(e) => unavailable(e),
     }
 }
 

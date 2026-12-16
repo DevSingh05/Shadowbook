@@ -158,7 +158,9 @@ default_source = "mainnet"
 starting_balance = "50000"
 ```
 
-The admin API under `/shadowbook/` (health, accounts, funding, agents, mark override, event stream, recordings) answers loopback callers only unless a token is set. Every key and flag with its default: [docs/configuration.md](docs/configuration.md), or `shadowbook serve --help`.
+The admin API under `/shadowbook/` (health, accounts, funding, prop-firm challenge rules, agents, mark override, event stream, recordings) answers loopback callers only unless a token is set. Every key and flag with its default: [docs/configuration.md](docs/configuration.md), or `shadowbook serve --help`.
+
+For a prop-firm style challenge, `curl localhost:3001/shadowbook/accounts/<addr>/rules -H 'content-type: application/json' -d '{"maxDailyLoss":"500","maxDrawdown":"1000","profitTarget":"800"}'` sets the limits; a breach closes the account's positions and locks it to reduce-only orders, and a `GET` on the same path shows equity, peak, the breach and whether the target was reached.
 
 ## Break it on purpose
 

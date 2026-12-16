@@ -234,6 +234,8 @@ Served under `/shadowbook/` on the same listener. Loopback callers only, unless 
 | `POST /shadowbook/accounts` | `{address, balance?}` |
 | `POST /shadowbook/accounts/<addr>/fund` | `{amount}` |
 | `POST /shadowbook/accounts/<addr>/reset` | `{balance?}` |
+| `POST /shadowbook/accounts/<addr>/rules` | `{maxDailyLoss?, maxDrawdown?, profitTarget?}` in USDC: starts a prop-firm challenge at the current equity (and unlocks a locked account); `{}` clears it. A loss rule broken cancels the account's orders and TWAPs, sends its perp positions to the book as reduce-only IOCs and refuses any order that is not reduce-only with `Shadowbook: account locked: max daily loss of 500 USDC breached`. Equity is the first perp dex account value plus spot USDC and USDC-quoted spot tokens at their price; deposits and transfers out of it are netted; the daily loss counts from the first check of each UTC day; drawdown from the peak since the rules were set; `profitTarget` only marks the challenge passed |
+| `GET /shadowbook/accounts/<addr>/rules` | `{address, rules, status}`: equity, start, day-start and peak equity, `pnl`, `dailyLoss`, `drawdown`, `locked`, `breach` (rule, limit, loss, equity, time, message), `targetReached`, `targetReachedAt`; `null`s without rules |
 | `GET /shadowbook/accounts/<addr>/queue` | The open orders, each with the estimate of its place in the queue (`null` for trigger orders) |
 | `POST /shadowbook/agents` | `{master, agent, name?}` |
 | `DELETE /shadowbook/agents/<addr>` | |
