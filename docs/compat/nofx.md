@@ -101,6 +101,21 @@ A follow-up `PUT /api/exchanges` with `hyperliquid_unified_account: false` fixes
 
 Re-run on 2026-12-16 with `shadowbook serve --unified-accounts` and `NOFX_UNIFIED=1 tools/compat/nofx/run.sh setup` (same nofx commit). Preflight passed with `exchange_funds` at 10000 USDC, and nofx logged `Unified Account mode enabled`. It opened a 0.0023 BTC long with a stop-loss and a take-profit. Its next balance read was `Found Spot balance: 10000.12 USDC (hold 50.22)` and `Total equity: 10000.12 | Available: 9949.90`: the hold is the position's margin and the total moves with unrealized PnL, as nofx's client expects. One read before the unified flag was set logged `Total equity: 20000.00`: a client in standard mode adds spot to perps, and an account that is really unified then counts its USDC twice. Mainnet would show the same, so keep nofx's flag and the account's mode in step.
 
+### Decision trace
+
+`tools/compat/nofx/decision_trace.py` copies nofx's decision log into the Flight Recorder, so `scope`, `report` and the dashboards show why each order was placed:
+
+```sh
+python3 tools/compat/nofx/decision_trace.py            # follows new cycles; --backfill copies the existing ones too
+```
+
+- **Polling.** It logs in to nofx with the credentials `setup_nofx.py` wrote and polls `GET /api/decisions/latest`.
+- **One `response` note per cycle.** It carries the chain of thought; the decision JSON, execution log and account snapshot go in `data`.
+- **One `decision` note per action.** For example `open_long BTCUSDT: <reasoning>`, or `... (not executed: <nofx's guard>)`.
+- **Linking to orders.** nofx saves its record after acting and leaves `order_id` at 0. So an action is matched to the wallet's first unclaimed order on the same coin between the action's start and the record's save (±1 s), and that note is linked by `oid`. Waits and blocked actions are linked to no order.
+- **Grouping.** All notes of a cycle share the `decisionId` `nofx-<trader>-<cycle>`.
+- **Tests.** The matching was tested on this run's own records with synthetic orders, and the posting was tested against a live Shadowbook (8 notes for 4 cycles). A full run beside a live nofx container has not been made.
+
 ## What nofx sent and how Shadowbook answered
 
 Three traders over about two hours, 1275 HTTP requests to Shadowbook through the proxy, all HTTP 200, `application/json`:

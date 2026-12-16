@@ -260,7 +260,14 @@ impl Recorder {
         let user = request.user.to_ascii_lowercase();
         let account = engine.resolve_signer(&user).map(str::to_string);
         // A note about an order that is already placed links to it at once.
+        let by_oid = match (&account, request.oid) {
+            (Some(acct), Some(oid)) => engine
+                .order_status(acct, &OrderRef::Oid(oid))
+                .map(|o| (o.oid, o.cloid.map(|c| c.to_ascii_lowercase()))),
+            _ => None,
+        };
         let placed = match (&account, &request.cloid) {
+            _ if by_oid.is_some() => by_oid,
             (Some(acct), Some(c)) => engine
                 .order_status(acct, &OrderRef::Cloid(c.clone()))
                 // Cloids are hex, so their case does not matter; the engine keeps them as sent.
@@ -317,6 +324,10 @@ impl Recorder {
                 linked_oids: vec![oid],
                 ..annotation
             });
+        }
+        if !request.link || request.oid.is_some() {
+            // A note about no order, or about an order this account does not have.
+            return Ok(annotation);
         }
         if self.pending.len() >= MAX_PENDING_LINKS {
             self.pending.remove(0);

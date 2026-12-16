@@ -754,6 +754,14 @@ fn annotation_request(body: &Value) -> Result<AnnotationRequest, String> {
         tags,
         cloid: text_field("cloid")?,
         decision_id,
+        oid: match body.get("oid") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.as_u64().ok_or("\"oid\" must be an order id")?),
+        },
+        link: match body.get("link") {
+            None | Some(Value::Null) => true,
+            Some(v) => v.as_bool().ok_or("\"link\" must be a boolean")?,
+        },
     })
 }
 

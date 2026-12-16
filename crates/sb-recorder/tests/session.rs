@@ -178,6 +178,8 @@ impl Script {
             tags: vec!["test".into()],
             cloid: cloid.map(str::to_string),
             decision_id: Some("d1".into()),
+            oid: None,
+            link: true,
         };
         self.rec.annotate(req, &self.engine).unwrap().id
     }
@@ -710,6 +712,8 @@ fn a_cloid_note_after_its_order_links_to_it() {
         tags: vec![],
         cloid: Some(cloid.to_ascii_lowercase()),
         decision_id: None,
+        oid: None,
+        link: true,
     };
     let stored = s.rec.annotate(req, &s.engine).unwrap();
     assert_eq!(stored.linked_oids, vec![oid], "the answer names the order");
@@ -971,6 +975,8 @@ fn notes_outside_the_session_are_clamped_and_agents_link_to_their_master() {
             tags: vec![],
             cloid: None,
             decision_id: None,
+            oid: None,
+            link: true,
         };
         s.rec.annotate(req, &s.engine).unwrap()
     };
@@ -1052,4 +1058,58 @@ fn bundled_pre_priority_session_replays_through_the_final_checkpoint() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/sessions/demo");
     let replay = Session::open(dir).unwrap().replay().unwrap();
     assert!(replay.ok() && replay.final_state_matched, "{replay:?}");
+}
+
+#[test]
+fn an_oid_note_links_to_that_order_and_an_unlinked_note_to_none() {
+    let dir = scratch("oid-note");
+    let engine = Engine::new(EngineConfig::default());
+    let rec = Recorder::create(RecorderConfig::new(&dir), &engine, T0).unwrap();
+    let mut s = Script {
+        engine,
+        rec,
+        req: 0,
+        samples: Vec::new(),
+    };
+    s.ev(MarketEvent::Meta {
+        time_ms: T0,
+        assets: vec![btc()],
+    });
+    s.ev(book(T0 + 100, dec!(0)));
+    s.execute(A, Command::CreateAccount { balance: None });
+    s.submit(A, order(Side::Bid, dec!(59000), dec!(0.01), Tif::Gtc, None));
+    let fx = s.ev(book(T0 + 400, dec!(0)));
+    let oid = resting_oid(&fx).expect("the order rests");
+    let note = |text: &str, oid: Option<u64>, link: bool| AnnotationRequest {
+        user: A.to_string(),
+        time: Some(T0 + 150),
+        kind: AnnotationKind::Decision,
+        text: text.into(),
+        data: json!(null),
+        tags: vec![],
+        cloid: None,
+        decision_id: Some("cycle-1".into()),
+        oid,
+        link,
+    };
+    // Written after the order went out, as a bot that logs its decision after acting does.
+    let stored = s
+        .rec
+        .annotate(note("bid", Some(oid), true), &s.engine)
+        .unwrap();
+    assert_eq!(stored.linked_oids, vec![oid]);
+    let wait = s
+        .rec
+        .annotate(note("wait", None, false), &s.engine)
+        .unwrap();
+    assert!(wait.linked_oids.is_empty());
+    // The next order takes neither note.
+    s.submit(A, order(Side::Bid, dec!(58900), dec!(0.01), Tif::Gtc, None));
+    s.ev(book(T0 + 700, dec!(0)));
+    s.rec.finish(&s.engine).unwrap();
+    let session = Session::open(session_dir(&dir)).unwrap();
+    let notes = session.annotations();
+    assert_eq!(notes[0].linked_oids, vec![oid]);
+    assert!(notes[1].linked_oids.is_empty(), "{:?}", notes[1]);
+    assert!(session.replay().unwrap().ok());
 }

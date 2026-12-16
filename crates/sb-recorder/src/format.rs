@@ -182,6 +182,17 @@ pub struct AnnotationRequest {
     /// A key the bot chooses to group the notes of one decision.
     #[serde(default)]
     pub decision_id: Option<String>,
+    /// Link to the account's order with this engine order id (one already placed). Takes
+    /// precedence over `cloid`.
+    #[serde(default)]
+    pub oid: Option<u64>,
+    /// `false`: a note about no order (a decision to wait); it is not linked to the next order.
+    #[serde(default = "linked_by_default")]
+    pub link: bool,
+}
+
+fn linked_by_default() -> bool {
+    true
 }
 
 /// A stored annotation.

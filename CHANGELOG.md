@@ -15,6 +15,7 @@
 - Trade HIP-4 outcome markets on the live feed: every side in `outcomeMeta` is a spot pair `#<10·outcome+side>` (asset `100000000 + enc`, whole shares, USDC-quoted) bought with spot USDC or a unified balance. Prices lie strictly between 0 and 1; opening is free. `userOutcome` splits, merges, negates and merges whole questions. When an outcome leaves `outcomeMeta` its `settledOutcome` fraction pays each share (side 0 the fraction, side 1 the rest) and cancels open orders.
 - Stream the TWAP websocket channels `userTwapSliceFills`, `userTwapHistory` and `twapStates`.
 - Let LLM agents place trailing stops and TWAPs over MCP (`place_trailing_stop`, `place_twap`, `cancel_twap`).
+- Trace nofx decisions into the Flight Recorder (`tools/compat/nofx/decision_trace.py`): each cycle's reasoning and each action, linked to the order it placed. Annotations take `oid` (link to a placed order) and `link: false` (link to none).
 - Support multi-sig users: `convertToMultiSigUser`, `multiSig` with L1 and user-signed inner actions (threshold of authorized users, outer signer or its agent), `userToMultiSigSigners`; checked with the Python SDK's own signing helpers.
 - Support trailing stops (`trailingStop`): a stop-market order whose trigger follows the best mark since activation and never moves back.
 - Support unified accounts: `userSetAbstraction`, `userAbstraction`, one USDC balance for spot and perps reported in `spotClearinghouseState`, and `--unified-accounts` for bots (like nofx by default) that expect it.
