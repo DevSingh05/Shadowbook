@@ -145,6 +145,14 @@ pub async fn handle(state: &AppState, body: Value) -> Reply {
         InfoRequest::MetaAndAssetCtxs { .. } | InfoRequest::PredictedFundings => {
             state.market.upstream(&body, TTL_LIVE).await.into()
         }
+        InfoRequest::CandleSnapshot { req } if state.market.is_replay() => {
+            replay_candles(state, req).await
+        }
+        InfoRequest::FundingHistory {
+            coin,
+            start_time,
+            end_time,
+        } if state.market.is_replay() => replay_funding(state, &coin, start_time, end_time).await,
         InfoRequest::CandleSnapshot { .. } | InfoRequest::FundingHistory { .. } => {
             state.market.upstream(&body, TTL_LIVE).await.into()
         }
@@ -275,6 +283,56 @@ fn order_ref(oid: &OidOrCloid) -> OrderRef {
         OidOrCloid::Oid(o) => OrderRef::Oid(*o),
         OidOrCloid::Cloid(c) => OrderRef::Cloid(c.as_str().to_string()),
     }
+}
+
+/// The engine's exchange time and the wall clock, read together, for [`to_exchange`].
+async fn clocks(state: &AppState) -> Option<(u64, u64)> {
+    let engine_now = state.rt.view(|e| e.now()).await.ok()?;
+    Some((engine_now, state.wall_ms()))
+}
+
+/// `candleSnapshot` in a replay: built from the trades released so far, with the client's
+/// wall-clock times moved onto the replay clock. Errors as on mainnet (`info.md` 4.5).
+async fn replay_candles(state: &AppState, req: winfo::CandleSnapshotReq) -> Reply {
+    if state.market.asset(&req.coin).is_none() {
+        return Reply::null_500();
+    }
+    let Some((engine_now, wall)) = clocks(state).await else {
+        return Reply::null_500();
+    };
+    // An explicit end before the start is an error; a start in the future with no end is `[]`.
+    if req.end_time.is_some_and(|end| req.start_time > end) {
+        return Reply::null_500();
+    }
+    let start = to_exchange(true, engine_now, wall, req.start_time);
+    let end = req
+        .end_time
+        .map_or(engine_now, |t| to_exchange(true, engine_now, wall, t));
+    let Some(tape) = state.market.tape() else {
+        return Reply::null_500();
+    };
+    Reply::json(&tape.candles(&req.coin, req.interval, start, end))
+}
+
+/// `fundingHistory` in a replay: the settlements released so far (`info.md` 4.6).
+async fn replay_funding(
+    state: &AppState,
+    coin: &str,
+    start_time: u64,
+    end_time: Option<u64>,
+) -> Reply {
+    if state.market.perp(coin).is_none() {
+        return Reply::null_500();
+    }
+    let Some((engine_now, wall)) = clocks(state).await else {
+        return Reply::null_500();
+    };
+    let start = to_exchange(true, engine_now, wall, start_time);
+    let end = end_time.map_or(engine_now, |t| to_exchange(true, engine_now, wall, t));
+    let Some(tape) = state.market.tape() else {
+        return Reply::null_500();
+    };
+    Reply::json(&tape.fundings(coin, start, end))
 }
 
 /// Translates a wall-clock time sent by a client into exchange time. The two only differ in a

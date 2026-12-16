@@ -24,14 +24,6 @@ const SKIPPED_ERROR_CASES: &[(&str, &str)] = &[
         "a numeric `type` selects a variant by position on mainnet; info.md 1.5 says answer 422",
     ),
     ("probe_type0", "same quirk"),
-    (
-        "ok_candle_future_start",
-        "needs upstream: no capture of this exact request exists for the replay",
-    ),
-    (
-        "ok_fundingHistory_reversed",
-        "needs upstream: no capture of this exact request exists for the replay",
-    ),
 ];
 
 #[tokio::test]

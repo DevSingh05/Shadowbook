@@ -12,4 +12,5 @@
 - Let LLM agents paper-trade over MCP: `shadowbook mcp` has 30 tools (market data, fill estimates and order previews, brackets, triggers, modify, close, queue positions, performance, waiting, funding/reset, notes), operator risk limits the agent cannot change, and a kill switch. It signs with a throwaway key.
 - Treat host sleep (a closed laptop lid) as a feed gap: reconnect and resync instead of carrying on with a stream that missed the sleep.
 - Keep a warm standby upstream connection. Losing one connection produces no feed gap; `--single-connection` turns it off.
+- Answer `candleSnapshot` and `fundingHistory` from the recording in a replay, on the replay clock: candles from the replayed trades, funding from recorded settlements (premium `0.0`).
 - Let unrelated accounts sign up concurrently. Check book synchronization and the order lifecycle with TLA+ and randomized Rust tests.

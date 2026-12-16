@@ -22,6 +22,7 @@ use sb_types::{InfoRequest, Num};
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
+use crate::candles;
 use crate::format;
 use crate::info;
 use crate::runtime::{EffectBatch, MarketNote};
@@ -127,28 +128,6 @@ fn frame(msg: &ServerMessage) -> String {
 
 fn trade_key(t: &WsTrade) -> (u64, u64) {
     (t.time, t.tid)
-}
-
-/// Milliseconds of one candle of `interval`. Weeks and months use fixed-length buckets counted
-/// from the epoch, which is an approximation of mainnet's calendar buckets.
-fn interval_ms(interval: CandleInterval) -> u64 {
-    const M: u64 = 60_000;
-    match interval {
-        CandleInterval::M1 => M,
-        CandleInterval::M3 => 3 * M,
-        CandleInterval::M5 => 5 * M,
-        CandleInterval::M15 => 15 * M,
-        CandleInterval::M30 => 30 * M,
-        CandleInterval::H1 => 60 * M,
-        CandleInterval::H2 => 120 * M,
-        CandleInterval::H4 => 240 * M,
-        CandleInterval::H8 => 480 * M,
-        CandleInterval::H12 => 720 * M,
-        CandleInterval::D1 => 1440 * M,
-        CandleInterval::D3 => 3 * 1440 * M,
-        CandleInterval::W1 => 7 * 1440 * M,
-        CandleInterval::Mo1 => 30 * 1440 * M,
-    }
 }
 
 /// Serves one websocket connection until it closes or goes idle.
@@ -764,7 +743,7 @@ impl Conn {
             return None;
         }
         let now = self.state.wall_ms();
-        let start = now - now % interval_ms(interval);
+        let start = now - now % candles::interval_ms(interval);
         let request = json!({"type": "candleSnapshot", "req": {
             "coin": coin, "interval": interval, "startTime": start, "endTime": now}});
         let up = self.state.market.upstream(&request, Duration::ZERO).await;
@@ -850,7 +829,7 @@ impl Conn {
                         continue;
                     }
                     for t in &trades {
-                        update_candle(current, coin, *interval, t);
+                        candles::update_candle(current, coin, *interval, t);
                     }
                     if let Some(candle) = current {
                         frames.push(frame(&ServerMessage::Candle(candle.clone())));
@@ -1342,39 +1321,6 @@ fn new_trades(all: &[WsTrade], last: &mut (u64, u64)) -> Vec<WsTrade> {
         *last = trade_key(t);
     }
     fresh
-}
-
-fn update_candle(current: &mut Option<Candle>, coin: &str, interval: CandleInterval, t: &WsTrade) {
-    let width = interval_ms(interval);
-    let open_time = t.time - t.time % width;
-    match current {
-        Some(c) if c.open_time == open_time => {
-            c.close = t.px;
-            if t.px.get() > c.high.get() {
-                c.high = t.px;
-            }
-            if t.px.get() < c.low.get() {
-                c.low = t.px;
-            }
-            c.volume = Num(c.volume.get() + t.sz.get());
-            c.trades += 1;
-        }
-        Some(c) if c.open_time > open_time => {}
-        _ => {
-            *current = Some(Candle {
-                open_time,
-                close_time: open_time + width - 1,
-                coin: coin.to_string(),
-                interval,
-                open: t.px,
-                close: t.px,
-                high: t.px,
-                low: t.px,
-                volume: t.sz,
-                trades: 1,
-            });
-        }
-    }
 }
 
 /// The perp context of a coin: the feed's latest, else the coin's row of `metaAndAssetCtxs`

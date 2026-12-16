@@ -1658,13 +1658,13 @@ pub fn tool_list() -> Vec<Value> {
         }),
         json!({
             "name": "get_candles",
-            "description": "Recent OHLCV candles from mainnet, oldest first, as compact rows [t, o, h, l, c, v, n]; the last is still forming. Live mode only.",
+            "description": "Recent OHLCV candles from mainnet, oldest first, as compact rows [t, o, h, l, c, v, n]; the last is still forming. In a replay, built from the trades replayed so far.",
             "inputSchema": obj(json!({"coin": coin, "interval": {"type": "string", "enum": ["1m","3m","5m","15m","30m","1h","2h","4h","8h","12h","1d","3d","1w","1M"]}, "count": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Default 50"}}), &["coin"]),
             "annotations": read_only,
         }),
         json!({
             "name": "get_funding_history",
-            "description": "Hourly funding rates and premiums of one perpetual over the last hours. Live mode only.",
+            "description": "Hourly funding rates and premiums of one perpetual over the last hours. In a replay, the settlements recorded so far (premium 0.0, empty for websocket recordings).",
             "inputSchema": obj(json!({"coin": coin, "hours": {"type": "integer", "minimum": 1, "maximum": 500, "description": "Default 24"}}), &["coin"]),
             "annotations": read_only,
         }),

@@ -73,7 +73,14 @@ events. The replay has no initial trade history. Daily statistics, premium
 and impact prices absent from the engine context are zero or null. Other
 fixture-backed requests still return static captures.
 
-In a replay, an `/info` request with no captured response fails with HTTP 500. The fixtures in this repository cover the official Python SDK and ccxt's default `load_markets`, including `metaAndAssetCtxs` for every builder dex (trimmed captures, issue #42). An unknown dex answers as on mainnet.
+In every replay pace, `candleSnapshot` and `fundingHistory` are answered from the recording, on the replay clock, instead of from captures:
+
+- `candleSnapshot` folds the trades released to the engine so far into candles, with mainnet's shape and string formatting (`t`, `T`, `s`, `i`, `o`, `c`, `h`, `l`, `v`, `n`). The bucket containing `startTime` and the one still forming are included, at most the 5000 most recent. Trades from before the recording started (the `trades` snapshot sent on subscribe) are not in it, so the first candle can be partial. `1w` and `1M` are fixed buckets from the epoch.
+- `fundingHistory` lists the `FundingSettlement` events released so far, at most 500 rows from `startTime`. Hourly archives from `shadowbook record` contain them; websocket recordings (`fixtures/ws/*.jsonl`) do not, so there the answer is `[]`. A recording keeps the rate but not the premium, so `premium` is always `"0.0"`.
+- `startTime` and `endTime` are read as wall-clock times and moved onto the replay clock (shifted by exchange time minus wall time), as `userFillsByTime` and `userFunding` are, so a client asking for "the last 50 candles" gets the 50 before the replay's current moment. `endTime` defaults to the replay's current time. Returned `t` and `time` values are exchange (recorded) times.
+- Unknown coins answer `500` `null`, as do spot coins for `fundingHistory` and a `candleSnapshot` whose `endTime` is before its `startTime`.
+
+In a replay, any other `/info` request with no captured response fails with HTTP 500. The fixtures in this repository cover the official Python SDK and ccxt's default `load_markets`, including `metaAndAssetCtxs` for every builder dex (trimmed captures, issue #42). An unknown dex answers as on mainnet.
 
 ### Example
 
