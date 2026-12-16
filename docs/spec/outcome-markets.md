@@ -50,9 +50,10 @@ confirm.
   mainnet's `outcomeMeta` when the action arrives and the legs go into the recorded command, so a
   replay converts identically. Live test: `split_negate_and_merge_on_a_live_question` in
   `crates/sb-server/tests/outcomes_live.rs`.
+- **One book.** Each side matches against its mirrored mainnet book, and a paper taker's fill
+  also uses up the twin side's mirrored depth (Yes asks at p are No bids at 1 - p).
 - **Not built.**
   - A settlement fee.
-  - The merged Yes/No book: each side matches against its own mirrored book.
   `outcomeMeta` itself (questions included) is answered from mainnet.
 
 ## Mechanics [DOCS]

@@ -731,3 +731,38 @@ fn split_merge_negate_and_merge_question_keep_the_value_held() {
     );
     assert_eq!(shares(&h, "USDC"), dec!(80));
 }
+
+#[test]
+fn taking_one_outcome_side_uses_up_the_mirrored_depth_of_the_other() {
+    let mut h = question_harness();
+    // Outcome 11's books as mainnet mirrors them: Yes 0.4 / 0.5, No 0.5 / 0.6.
+    h.ev(book(
+        "#110",
+        1002,
+        &[(dec!(0.4), dec!(100))],
+        &[(dec!(0.5), dec!(100))],
+    ));
+    h.ev(book(
+        "#111",
+        1002,
+        &[(dec!(0.5), dec!(100))],
+        &[(dec!(0.6), dec!(100))],
+    ));
+    // Buying 60 Yes at 0.5 takes the liquidity that is also the No bid at 0.5.
+    let (st, _) = h.place(A, limit("#110", Side::Bid, dec!(0.5), dec!(60), Tif::Ioc));
+    assert!(matches!(st, PlaceStatus::Filled { .. }), "{st:?}");
+    assert_eq!(
+        convert(
+            &mut h,
+            OutcomeOp::Split {
+                outcome: 11,
+                amount: dec!(50)
+            }
+        ),
+        CommandOutcome::Default
+    );
+    // Selling 50 No into that bid finds only the 40 left.
+    let (_, fx) = h.place(A, limit("#111", Side::Ask, dec!(0.5), dec!(50), Tif::Ioc));
+    let sold: Decimal = fills_of(&fx).iter().map(|f| f.sz).sum();
+    assert_eq!(sold, dec!(40));
+}

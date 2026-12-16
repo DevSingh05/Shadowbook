@@ -2020,9 +2020,19 @@ impl Engine {
         }
 
         let (mut total, mut ntl) = (zero, zero);
+        let twin = crate::outcome::twin(&coin);
         for (px, take) in plan {
             if let Some(m) = self.markets.get_mut(&coin) {
                 m.consume(opp, px, take);
+            }
+            // One HIP-4 book: Yes asks at p are No bids at 1 - p, so the twin side's mirrored
+            // book loses the same depth.
+            if let Some(m) = twin.as_ref().and_then(|t| self.markets.get_mut(t)) {
+                let side = match opp {
+                    Side::Bid => Side::Ask,
+                    Side::Ask => Side::Bid,
+                };
+                m.consume(side, Decimal::ONE - px, take);
             }
             self.fill(oid, px, take, true, modelled, now, hash, None, fx);
             total += take;

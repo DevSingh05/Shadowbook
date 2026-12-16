@@ -70,6 +70,12 @@ const USDC: &str = "USDC";
 /// Shares of each token: `(token, amount)`.
 type Shares = Vec<(String, Decimal)>;
 
+/// The other side of an outcome coin: `#520` and `#521` are Yes and No of outcome 52.
+pub fn twin(coin: &str) -> Option<String> {
+    let enc: u64 = coin.strip_prefix('#')?.parse().ok()?;
+    Some(format!("#{}", enc ^ 1))
+}
+
 fn side_token(outcome: u64, side: u64) -> String {
     format!("+{}", outcome * 10 + side)
 }
