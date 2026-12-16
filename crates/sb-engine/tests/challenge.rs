@@ -260,3 +260,51 @@ fn a_restored_snapshot_breaches_identically() {
         serde_json::to_string(&h.e).unwrap()
     );
 }
+
+#[test]
+fn what_the_book_cannot_absorb_is_sent_again_every_second() {
+    let mut h = H::new();
+    long_half(&mut h, rules(Some(dec!(500)), None, None));
+    // A thin book: only 0.2 BTC bid when the breach comes.
+    h.ev(book(
+        BTC,
+        3000,
+        &[(dec!(58099), dec!(0.2))],
+        &[(dec!(58101), dec!(1.0))],
+    ));
+    let fx = h.ev(ctx(BTC, 4000, dec!(58100), dec!(58100)));
+    assert!(breach(&h).is_some());
+    let closes = fills_of(&fx);
+    assert_eq!(closes.len(), 1);
+    assert_eq!(closes[0].sz, dec!(0.2));
+    let left = |h: &H| {
+        h.e.clearinghouse_state(A)
+            .asset_positions
+            .first()
+            .map(|p| p.szi)
+    };
+    assert_eq!(left(&h), Some(dec!(0.3)));
+
+    // The book refills 500 ms later: too soon to send again.
+    let fx = h.ev(book(
+        BTC,
+        4500,
+        &[(dec!(58098), dec!(1.0))],
+        &[(dec!(58101), dec!(1.0))],
+    ));
+    assert!(fills_of(&fx).is_empty());
+    assert_eq!(left(&h), Some(dec!(0.3)));
+
+    // One second after the breach the rest is sent and sold into the 58098 bid.
+    let fx = h.ev(book(
+        BTC,
+        5000,
+        &[(dec!(58098), dec!(1.0))],
+        &[(dec!(58101), dec!(1.0))],
+    ));
+    let closes = fills_of(&fx);
+    assert_eq!(closes.len(), 1, "{fx:?}");
+    assert_eq!((closes[0].px, closes[0].sz), (dec!(58098), dec!(0.3)));
+    assert_eq!(left(&h), None);
+    assert_eq!(h.e.challenge(A).and_then(|c| c.last_close_ms), Some(5000));
+}

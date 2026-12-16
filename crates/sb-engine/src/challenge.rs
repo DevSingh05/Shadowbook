@@ -17,7 +17,8 @@
 //!
 //! A breach cancels the account's open orders and running TWAPs, sends a reduce-only IOC at most
 //! 10% through the mark for every open perp position (what the book cannot absorb stays open),
-//! and locks the account: any request that could add risk (an order, modify, TWAP or trailing
+//! and locks the account. Whatever stays open is sent again every [`CLOSE_RETRY_MS`] of exchange
+//! time until it is flat. The lock: any request that could add risk (an order, modify, TWAP or trailing
 //! stop that is not reduce-only) is refused as a whole with [`Breach::message`]. Setting new
 //! rules starts a new challenge and unlocks; clearing them removes it.
 
@@ -124,7 +125,14 @@ pub struct Challenge {
     /// When the profit target was first reached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_reached_at: Option<TimeMs>,
+    /// When positions were last sent to the book after the breach; retried every
+    /// [`CLOSE_RETRY_MS`] while any remain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_close_ms: Option<TimeMs>,
 }
+
+/// How often a breached account's remaining positions are sent to the book again.
+pub const CLOSE_RETRY_MS: TimeMs = 1_000;
 
 /// Error for a limit that is not a positive amount.
 pub const ERR_CHALLENGE_LIMIT: &str = "Shadowbook: challenge limits must be positive amounts";
@@ -197,6 +205,7 @@ impl Engine {
                 peak_equity: equity,
                 breach: None,
                 target_reached_at: None,
+                last_close_ms: None,
             });
         }
         CommandOutcome::Default
@@ -231,6 +240,21 @@ impl Engine {
 
     /// Check every challenged account (see the module documentation).
     pub(crate) fn check_challenges(&mut self, fx: &mut Vec<Effect>) {
+        let retry: Vec<String> = self
+            .accounts
+            .iter()
+            .filter(|(_, a)| {
+                a.challenge.as_ref().is_some_and(|c| {
+                    c.breach.is_some()
+                        && c.last_close_ms
+                            .is_none_or(|t| self.now >= t.saturating_add(CLOSE_RETRY_MS))
+                }) && a.positions.values().any(|p| !p.szi.is_zero())
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        for addr in retry {
+            self.challenge_close(&addr, fx);
+        }
         let addrs: Vec<String> = self
             .accounts
             .iter()
@@ -311,15 +335,28 @@ impl Engine {
             t.ended = Some(now);
         }
         let open: Vec<Oid> = acct.open_orders.iter().copied().collect();
+        for oid in open {
+            self.finish(oid, OrderStatus::Canceled, fx);
+        }
+        self.challenge_close(addr, fx);
+    }
+
+    /// Send every open perp position of a breached account to the book: a reduce-only IOC at
+    /// most 10% through the mark.
+    fn challenge_close(&mut self, addr: &String, fx: &mut Vec<Effect>) {
+        let now = self.now;
+        let Some(acct) = self.accounts.get_mut(addr) else {
+            return;
+        };
+        if let Some(c) = acct.challenge.as_mut() {
+            c.last_close_ms = Some(now);
+        }
         let positions: Vec<(String, Decimal)> = acct
             .positions
             .iter()
             .filter(|(_, p)| !p.szi.is_zero())
             .map(|(c, p)| (c.clone(), p.szi))
             .collect();
-        for oid in open {
-            self.finish(oid, OrderStatus::Canceled, fx);
-        }
         for (coin, szi) in positions {
             let Some(mark) = self.reference_px(&coin) else {
                 continue;

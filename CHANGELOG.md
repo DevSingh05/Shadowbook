@@ -2,7 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
-- Add prop-firm challenge rules per account (`POST`/`GET /shadowbook/accounts/<addr>/rules`): max daily loss and max drawdown in USDC close positions and lock the account to reduce-only on a breach; a profit target marks the challenge passed.
+- Add prop-firm challenge rules per account (`POST`/`GET /shadowbook/accounts/<addr>/rules`): max daily loss and max drawdown in USDC close positions (what the book cannot absorb is sent again every second) and lock the account to reduce-only on a breach; a profit target marks the challenge passed.
 - Step through books on the strategy clock. The bundled SDK backtest produces reproducible session files.
 - Run a local Hyperliquid-compatible paper exchange against the public feed or a recording. Use real SDK signatures with throwaway keys.
 - Simulate perpetuals, spot and HIP-3, including queue bounds, latency, fees, margin, liquidation and funding.
