@@ -705,8 +705,8 @@ Everything not listed in a per-type table follows 1.4 mechanically. Confirmed li
 | `metaAndAssetCtxs` | a | Short TTL; source of mark/oracle for paper margin. |
 | `allMids` | a | Short TTL or feed from WS `allMids`. |
 | `l2Book` | a | Proxy; all `nSigFigs`/`mantissa` variants pass through. |
-| `candleSnapshot` | a | Proxy. Paper fills do not alter candles. |
-| `fundingHistory` | a | Proxy. |
+| `candleSnapshot` | a | Proxy. Paper fills do not alter candles. In a replay, built from the replayed trades. |
+| `fundingHistory` | a | Proxy. In a replay, the recorded settlements (premium `0.0`). |
 | `predictedFundings` | a | Proxy. |
 | `spotMeta` | a | Cache (144 KB). |
 | `spotMetaAndAssetCtxs` | a | Short TTL (367 KB). |

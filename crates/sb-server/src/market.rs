@@ -3,13 +3,15 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use sb_core::AssetMeta;
 use sb_feed::{FeedHandle, MarketCache};
 use serde_json::Value;
+
+use crate::candles::Tape;
 
 /// A response from upstream (or from the fixtures standing in for it): status and body bytes,
 /// passed on to the client unchanged.
@@ -110,7 +112,7 @@ impl Fixtures {
 
 enum Kind {
     Live(FeedHandle),
-    Replay(Fixtures),
+    Replay(Fixtures, Arc<Tape>),
 }
 
 /// Why a coin cannot be traded right now.
@@ -165,7 +167,7 @@ impl Market {
     /// would otherwise be proxied.
     pub fn replay(cache: MarketCache, fixtures: Fixtures, timeout: Duration) -> Self {
         Self {
-            kind: Kind::Replay(fixtures),
+            kind: Kind::Replay(fixtures, Arc::default()),
             max_coins: usize::MAX,
             cache,
             stale_after: Duration::MAX,
@@ -190,7 +192,16 @@ impl Market {
 
     /// True when running against a recording.
     pub fn is_replay(&self) -> bool {
-        matches!(self.kind, Kind::Replay(_))
+        matches!(self.kind, Kind::Replay(..))
+    }
+
+    /// In a replay, the trades and funding settlements released to the engine so far, which
+    /// answer `candleSnapshot` and `fundingHistory`. `None` live, where those are proxied.
+    pub fn tape(&self) -> Option<&Arc<Tape>> {
+        match &self.kind {
+            Kind::Replay(_, tape) => Some(tape),
+            Kind::Live(_) => None,
+        }
     }
 
     /// The feed's cache of latest upstream state.
@@ -201,7 +212,7 @@ impl Market {
     /// The replay fixtures, when replaying.
     pub fn fixtures(&self) -> Option<&Fixtures> {
         match &self.kind {
-            Kind::Replay(f) => Some(f),
+            Kind::Replay(f, _) => Some(f),
             Kind::Live(_) => None,
         }
     }
@@ -280,7 +291,7 @@ impl Market {
                 }
                 self.fresh(coin).map_err(unavailable)
             }
-            Kind::Replay(_) => {
+            Kind::Replay(..) => {
                 let deadline = Instant::now() + self.timeout.min(Duration::from_secs(5));
                 loop {
                     if self.cache.book(coin).is_some() {
@@ -328,7 +339,7 @@ impl Market {
             return hit.clone();
         }
         let answer = match &self.kind {
-            Kind::Replay(fixtures) => match fixtures.lookup(request) {
+            Kind::Replay(fixtures, _) => match fixtures.lookup(request) {
                 Some(body) => Upstream { status: 200, body },
                 None => Upstream::null_500(),
             },
@@ -363,7 +374,7 @@ impl Market {
     /// Feed status for the admin API.
     pub fn status(&self) -> Value {
         match &self.kind {
-            Kind::Replay(_) => serde_json::json!({
+            Kind::Replay(..) => serde_json::json!({
                 "mode": "replay",
                 "coins": self.cache.coins(),
             }),

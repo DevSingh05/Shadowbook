@@ -9,6 +9,8 @@
 //!
 //! - [`runtime`]: the one task that owns the engine, with the latency model.
 //! - [`market`]: market data, live or replayed, and the raw passthrough of market-data requests.
+//! - [`candles`]: candles built from trades, and the replay tape behind `candleSnapshot` and
+//!   `fundingHistory` in a replay.
 //! - [`info`], [`exchange`], [`ws`]: the three Hyperliquid surfaces.
 //! - [`admin`]: Shadowbook's own API under `/shadowbook/`.
 //! - [`Server`]: starts all of it, snapshots engine state, shuts down cleanly.
@@ -16,6 +18,7 @@
 #![warn(missing_docs)]
 
 pub mod admin;
+pub mod candles;
 pub mod chaos;
 pub mod config;
 pub mod exchange;
@@ -244,7 +247,14 @@ impl Server {
             }
             None => None,
         };
-        let rt = Runtime::spawn_with_strategy(engine, events, cfg.latency(), recorder, strategy);
+        let rt = Runtime::spawn_with_strategy(
+            engine,
+            events,
+            cfg.latency(),
+            recorder,
+            strategy,
+            market.tape().cloned(),
+        );
         if stepped {
             rt.apply(sb_recorder::Input::Event(MarketEvent::Meta {
                 time_ms: 0,

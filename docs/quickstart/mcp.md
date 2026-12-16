@@ -60,8 +60,9 @@ them. Reduce-only orders and closes are always allowed (they only face the price
 Bracket legs on the wrong side of the entry (a buy's stop above it, say) are refused too.
 
 Perpetuals on the main dex only for now. Spot and HIP-3 work over the normal API but not yet
-through these tools. `get_candles` and `get_funding_history` read mainnet, so they answer in live
-mode, not in `--replay`.
+through these tools. In `--replay`, `get_candles` is built from the trades replayed so far and
+`get_funding_history` lists the funding settlements recorded so far (an hourly archive has them, a
+websocket recording does not; the premium is not recorded and reads `0.0`).
 
 ## Afterwards
 

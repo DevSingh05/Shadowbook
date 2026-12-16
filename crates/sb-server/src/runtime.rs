@@ -40,6 +40,7 @@ use std::time::{Duration, Instant};
 
 use std::path::PathBuf;
 
+use crate::candles::Tape;
 use crate::config::Latency;
 use sb_core::MarketEvent;
 use sb_engine::{Command, CommandOutcome, Effect, Engine, Submission};
@@ -145,7 +146,7 @@ impl Runtime {
         latency: Latency,
         recorder: Option<Recorder>,
     ) -> Self {
-        Self::spawn_with_strategy(engine, events, latency, recorder, None)
+        Self::spawn_with_strategy(engine, events, latency, recorder, None, None)
     }
 
     pub(crate) fn spawn_with_strategy(
@@ -154,6 +155,7 @@ impl Runtime {
         latency: Latency,
         recorder: Option<Recorder>,
         strategy: Option<SteppedReplay>,
+        tape: Option<Arc<Tape>>,
     ) -> Self {
         let (tx, rx) = mpsc::channel(1024);
         let (effects, _) = broadcast::channel(4096);
@@ -165,6 +167,7 @@ impl Runtime {
         });
         let task = Task {
             strategy,
+            tape,
             capital: SessionCapital::new(&engine),
             recorder,
             feed_ended: feed_ended.clone(),
@@ -324,6 +327,9 @@ impl Runtime {
 
 struct Task {
     strategy: Option<SteppedReplay>,
+    /// A replay's record of released trades and funding settlements (`candleSnapshot`,
+    /// `fundingHistory`). `None` live.
+    tape: Option<Arc<Tape>>,
     capital: SessionCapital,
     recorder: Option<Recorder>,
     feed_ended: Arc<AtomicBool>,
@@ -413,6 +419,9 @@ impl Task {
 
     fn on_event(&mut self, ev: &MarketEvent) {
         let fx = self.engine.apply_event(ev);
+        if let Some(tape) = &self.tape {
+            tape.record(ev);
+        }
         if self.recorder.is_some() {
             self.record(&Input::Event(ev.clone()), &fx);
         }
