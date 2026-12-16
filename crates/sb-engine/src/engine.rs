@@ -93,6 +93,11 @@ pub struct EngineConfig {
     /// requirement so a fresh paper account can open sub-accounts.
     #[serde(default, skip_serializing_if = "Decimal::is_zero")]
     pub sub_account_min_volume: Usd,
+    /// USDC `createVault` charges on top of the initial deposit. Mainnet charges 10000 ("a 10k
+    /// USDC gas fee", vault leader docs); zero (the default, and what older states load with)
+    /// lets a fresh paper account open a vault.
+    #[serde(default, skip_serializing_if = "Decimal::is_zero")]
+    pub vault_create_fee: Usd,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -194,6 +199,7 @@ impl Default for EngineConfig {
             retention: Retention::default(),
             address_rate_limit: true,
             sub_account_min_volume: Decimal::ZERO,
+            vault_create_fee: Decimal::ZERO,
         }
     }
 }
@@ -475,6 +481,9 @@ pub struct Engine {
     /// existed have none and serialize without the key, so their recordings replay byte for byte.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) sub_accounts: BTreeMap<Address, crate::subaccount::SubAccountLink>,
+    /// Vaults by address ([`crate::vault`]); absent from states written before vaults existed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) vaults: BTreeMap<Address, crate::vault::Vault>,
 }
 
 impl Default for Engine {
@@ -504,6 +513,7 @@ impl Engine {
             oi_capped: BTreeSet::new(),
             l4: BTreeMap::new(),
             sub_accounts: BTreeMap::new(),
+            vaults: BTreeMap::new(),
             config,
         }
     }
@@ -1316,6 +1326,25 @@ impl Engine {
                 token,
                 amount,
             } => self.sub_account_transfer(account, &sub, is_deposit, &pool, &token, amount),
+            Command::CreateVault {
+                vault,
+                name,
+                description,
+                initial,
+            } => self.create_vault(account, vault, name, description, initial),
+            Command::VaultTransfer {
+                vault,
+                is_deposit,
+                amount,
+            } => self.vault_transfer(account, &vault, is_deposit, amount),
+            Command::VaultModify {
+                vault,
+                allow_deposits,
+                always_close_on_withdraw,
+            } => self.vault_modify(account, &vault, allow_deposits, always_close_on_withdraw),
+            Command::VaultDistribute { vault, amount } => {
+                self.vault_distribute(account, &vault, amount)
+            }
             Command::SetFeeDiscounts {
                 hype_staked,
                 referred,
@@ -1867,6 +1896,7 @@ impl Engine {
         let requested = req.sz;
         let checked = self
             .check_static(&req, builder.as_ref(), link.position_tpsl)
+            .and_then(|()| self.check_vault_market(account, &req.coin))
             .and_then(|()| self.check_dynamic(account, &mut req, tif, link.waiting));
         let mut order = self.new_order(account, &req, tif, builder, link);
         // A reduce-only order shrunk to the position keeps the requested size as `origSz`

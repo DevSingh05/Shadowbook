@@ -186,6 +186,9 @@ async fn extra(state: &AppState, ty: &str, body: &Value) -> Reply {
         }
         return state.market.upstream(body, TTL_LIVE).await.into();
     }
+    if ty == "vaultDetails" {
+        return vault_details(state, body).await;
+    }
     // Account-scoped types outside `InfoRequest` that a paper account answers with a constant.
     let Some(user) = body
         .get("user")
@@ -228,11 +231,39 @@ async fn extra(state: &AppState, ty: &str, body: &Value) -> Reply {
             state,
             user.as_str(),
         )),
-        "userNonFundingLedgerUpdates"
-        | "userVaultEquities"
-        | "delegations"
-        | "delegatorHistory"
-        | "delegatorRewards" => Reply::json(&json!([])),
+        // `[{vaultAddress, equity, lockedUntilTimestamp}]`: the live answer carries the lockup end,
+        // which the info-endpoint docs leave out (mainnet, 2026-12-16).
+        "userVaultEquities" => {
+            let user = user.as_str().to_string();
+            view(state, move |e| {
+                e.vault_equities_of(&user)
+                    .into_iter()
+                    .map(|(vault, equity, locked)| {
+                        json!({
+                            "vaultAddress": vault,
+                            "equity": format::usd(equity).to_string(),
+                            "lockedUntilTimestamp": locked,
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await
+        }
+        // `[{address, name}]`, `[]` for none (mainnet, 2026-12-16).
+        "leadingVaults" => {
+            let user = user.as_str().to_string();
+            view(state, move |e| {
+                e.vaults()
+                    .iter()
+                    .filter(|(_, v)| v.leader == user)
+                    .map(|(a, v)| json!({"address": a, "name": v.name}))
+                    .collect::<Vec<_>>()
+            })
+            .await
+        }
+        "userNonFundingLedgerUpdates" | "delegations" | "delegatorHistory" | "delegatorRewards" => {
+            Reply::json(&json!([]))
+        }
         _ => Reply::e422(),
     }
 }
@@ -549,6 +580,7 @@ async fn account_request(state: &AppState, request: InfoRequest) -> Reply {
                         master: master.to_string(),
                     }
                 }
+                _ if e.vault(&user).is_some() => winfo::UserRole::Vault,
                 _ if e.has_account(&user) => winfo::UserRole::User,
                 _ => winfo::UserRole::Missing,
             })
@@ -614,6 +646,99 @@ where
         Ok(v) => Reply::json(&v),
         Err(_) => Reply::null_500(),
     }
+}
+
+/// `vaultDetails`: a paper vault in the live answer's shape; any other address is a real vault,
+/// proxied without `user` (a paper account holds nothing in it).
+async fn vault_details(state: &AppState, body: &Value) -> Reply {
+    let Some(vault) = body
+        .get("vaultAddress")
+        .and_then(Value::as_str)
+        .and_then(|v| sb_types::HexAddress::parse(v).ok())
+        .map(|v| v.as_str().to_string())
+    else {
+        return Reply::e422();
+    };
+    let user = body
+        .get("user")
+        .and_then(Value::as_str)
+        .and_then(|u| sb_types::HexAddress::parse(u).ok())
+        .map(|u| u.as_str().to_string());
+    let wall = state.wall_ms();
+    let found = state
+        .rt
+        .view(move |e| paper_vault_details(e, &vault, user.as_deref(), wall))
+        .await
+        .ok()
+        .flatten();
+    if let Some(details) = found {
+        return Reply::json(&details);
+    }
+    let mut upstream = body.clone();
+    if let Some(o) = upstream.as_object_mut() {
+        o.remove("user");
+    }
+    state.market.upstream(&upstream, TTL_LIVE).await.into()
+}
+
+fn paper_vault_details(e: &Engine, vault: &str, user: Option<&str>, wall: u64) -> Option<Value> {
+    let v = e.vault(vault)?;
+    let equity = e.vault_equity(vault);
+    let now = e.now();
+    let holders = e.vault_holders(vault);
+    let row = |h: &sb_engine::HolderValue, name: &str| {
+        json!({
+            "user": name,
+            "vaultEquity": format::usd(h.equity).to_string(),
+            "pnl": format::usd(h.pnl).to_string(),
+            "allTimePnl": format::usd(h.all_time_pnl).to_string(),
+            "daysFollowing": now.saturating_sub(h.entry_ms) / 86_400_000,
+            "vaultEntryTime": h.entry_ms,
+            "lockupUntil": h.lockup_until,
+        })
+    };
+    // Mainnet names the leader's row "Leader" (vaultDetails of a user vault, 2026-12-16).
+    let followers: Vec<Value> = holders
+        .iter()
+        .map(|h| {
+            let name = if h.user == v.leader {
+                "Leader"
+            } else {
+                h.user.as_str()
+            };
+            row(h, name)
+        })
+        .collect();
+    let mine = user.and_then(|u| holders.iter().find(|h| h.user == u));
+    let leader_value = holders
+        .iter()
+        .find(|h| h.user == v.leader)
+        .map_or(Decimal::ZERO, |h| h.equity);
+    let f = |d: Decimal| d.to_string().parse::<f64>().unwrap_or(0.0);
+    let leader_fraction = if equity > Decimal::ZERO {
+        f(leader_value / equity)
+    } else {
+        0.0
+    };
+    let value = e.clearinghouse_state(vault).margin_summary.account_value;
+    Some(json!({
+        "name": v.name,
+        "vaultAddress": vault,
+        "leader": v.leader,
+        "description": v.description,
+        "portfolio": portfolio(Some((value, Decimal::ZERO)), wall),
+        "apr": 0.0,
+        "followerState": mine.map(|h| row(h, h.user.as_str())),
+        "leaderFraction": leader_fraction,
+        "leaderCommission": f(sb_engine::policy::VAULT_LEADER_COMMISSION),
+        "followers": followers,
+        "maxDistributable": f(e.vault_releasable(vault).min(equity.max(Decimal::ZERO))),
+        "maxWithdrawable": mine.map_or(0.0, |h| f(h.max_withdrawable)),
+        "isClosed": false,
+        "relationship": {"type": "normal"},
+        "allowDeposits": v.allow_deposits,
+        "alwaysCloseOnWithdraw": v.always_close_on_withdraw,
+    }))
 }
 
 /// A minimal valid `portfolio`: the eight periods, each with one sample of the current account

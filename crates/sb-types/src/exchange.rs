@@ -618,6 +618,36 @@ pub enum L1Action {
         /// USD x 1e6.
         usd: u64,
     },
+    /// Create a vault. Field order of the `nktkas/hyperliquid` SDK's schema, which signs it as
+    /// an L1 action.
+    CreateVault {
+        /// 3 to 50 characters.
+        name: String,
+        /// 10 to 250 characters.
+        description: String,
+        /// The leader's first deposit, USD x 1e6 (at least 100 USD).
+        initial_usd: u64,
+        /// The client's nonce, repeated inside the action.
+        nonce: u64,
+    },
+    /// Change a vault's settings (leader only). The SDK sends `null` for a setting kept.
+    VaultModify {
+        /// Vault address.
+        vault_address: String,
+        /// Whether others may deposit.
+        #[serde(default)]
+        allow_deposits: Option<bool>,
+        /// Close positions proportionally on withdrawals.
+        #[serde(default)]
+        always_close_on_withdraw: Option<bool>,
+    },
+    /// Pay USD out of a vault to its holders (leader only).
+    VaultDistribute {
+        /// Vault address.
+        vault_address: String,
+        /// USD x 1e6.
+        usd: u64,
+    },
     /// Claim referral rewards.
     ClaimRewards,
     /// Switch the account's EVM block size.
@@ -733,6 +763,9 @@ impl L1Action {
             L1Action::SubAccountSpotTransfer { .. } => "subAccountSpotTransfer",
             L1Action::SubAccountModify { .. } => "subAccountModify",
             L1Action::VaultTransfer { .. } => "vaultTransfer",
+            L1Action::CreateVault { .. } => "createVault",
+            L1Action::VaultModify { .. } => "vaultModify",
+            L1Action::VaultDistribute { .. } => "vaultDistribute",
             L1Action::ClaimRewards => "claimRewards",
             L1Action::EvmUserModify { .. } => "evmUserModify",
             L1Action::SpotUser { .. } => "spotUser",

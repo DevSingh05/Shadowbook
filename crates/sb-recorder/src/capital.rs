@@ -26,10 +26,15 @@ enum Flow {
     Open(Decimal),
     Fund(Decimal),
     Deposit(Decimal),
-    /// USDC of the first perp dex moved from the account to its sub-account `sub` (negative:
-    /// back from it).
+    /// USDC of the first perp dex moved from the account to its sub-account or a vault `sub`
+    /// (negative: back from it). A vault withdrawal pays exactly the amount asked for.
     ToSubAccount {
         sub: String,
+        amount: Decimal,
+    },
+    /// `vaultDistribute`: `amount` leaves the vault to its holders by share.
+    Distribute {
+        vault: String,
         amount: Decimal,
     },
 }
@@ -114,6 +119,22 @@ impl SessionCapital {
                         sub: sub.clone(),
                         amount: if *is_deposit { *amount } else { -*amount },
                     },
+                    Command::VaultTransfer {
+                        vault,
+                        is_deposit,
+                        amount,
+                    } => Flow::ToSubAccount {
+                        sub: vault.clone(),
+                        amount: if *is_deposit { *amount } else { -*amount },
+                    },
+                    Command::CreateVault { vault, initial, .. } => Flow::ToSubAccount {
+                        sub: vault.clone(),
+                        amount: *initial,
+                    },
+                    Command::VaultDistribute { vault, amount } => Flow::Distribute {
+                        vault: vault.clone(),
+                        amount: *amount,
+                    },
                     _ => return,
                 };
                 self.pending.insert(s.request_id, (s.account.clone(), flow));
@@ -162,6 +183,18 @@ impl SessionCapital {
                     entry.net -= amount;
                     // A sub-account opens empty, so it starts at zero.
                     self.accounts.entry(sub).or_default().net += amount;
+                    changed = true;
+                }
+                Some(Flow::Distribute { vault, amount }) if ok => {
+                    // Every holder's shares shrank by the same factor, so the proportions
+                    // after the payout are the ones it was paid by.
+                    if let Some(v) = engine.vault(&vault).filter(|v| !v.total_shares.is_zero()) {
+                        for (holder, h) in &v.holders {
+                            self.accounts.entry(holder.clone()).or_default().net +=
+                                amount * h.shares / v.total_shares;
+                        }
+                    }
+                    self.accounts.entry(vault).or_default().net -= amount;
                     changed = true;
                 }
                 _ => {}

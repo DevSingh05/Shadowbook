@@ -267,18 +267,23 @@ pub async fn handle(state: &AppState, body: Value) -> Reply {
     // A `vaultAddress` naming a sub-account of the resolved master acts on the sub-account
     // ("Subaccounts and vaults do not have private keys", exchange endpoint docs). Only an L1
     // action signs `vaultAddress`; a user-signed action keeps acting for the signer.
+    // A paper vault's leader (or its agents) trades the vault the same way.
     let account = match vault.map(|v| v.to_string()) {
         Some(v) if v != account => {
             let sub = v.clone();
             let master = state
                 .rt
-                .view(move |e| e.sub_account_master(&sub).map(str::to_string))
+                .view(move |e| {
+                    e.sub_account_master(&sub)
+                        .map(str::to_string)
+                        .or_else(|| e.vault(&sub).map(|x| x.leader.clone()))
+                })
                 .await
                 .ok()
                 .flatten();
             if master.as_deref() != Some(account.as_str()) {
                 return err(format!(
-                    "Vault not registered: {v}. Shadowbook has no vaults; a sub-account must be one of the signer's own."
+                    "Vault not registered: {v}. It must be one of the signer's own sub-accounts or a vault it leads."
                 ));
             }
             match typed {
@@ -450,7 +455,7 @@ fn pending_action(
     }
     if let Some(v) = vault {
         return err(format!(
-            "Vault not registered: {v}. Shadowbook has no vaults; a sub-account must be one of the signer's own."
+            "Vault not registered: {v}. It must be one of the signer's own sub-accounts or a vault it leads."
         ));
     }
     let referrer = match typed {
@@ -760,6 +765,66 @@ pub fn sub_account_address(master: &str, index: u64) -> Option<String> {
     let mut preimage = b"shadowbook:subAccount".to_vec();
     preimage.extend_from_slice(master.as_bytes());
     preimage.extend_from_slice(&index.to_be_bytes());
+    let hash = sb_signing::keccak256(&preimage);
+    let mut bytes = [0u8; 20];
+    bytes.copy_from_slice(&hash[12..]);
+    Some(sb_signing::Address::from_bytes(bytes).to_string())
+}
+
+/// USD x 1e6 to USD.
+fn micro_usd(usd: u64) -> Decimal {
+    Decimal::from(usd) / Decimal::from(1_000_000)
+}
+
+/// A checksummed or lowercase address in the engine's lowercase form.
+fn lower_address(a: &str) -> String {
+    match sb_types::HexAddress::parse(a) {
+        Ok(h) => h.as_str().to_string(),
+        Err(_) => a.to_ascii_lowercase(),
+    }
+}
+
+/// `createVault`: derive the vault's address, open it with the leader's `initialUsd`, and
+/// answer `{"type":"createVault","data":"0x…"}` (the `nktkas/hyperliquid` SDK's
+/// `CreateVaultResponse`).
+async fn create_vault(
+    state: &AppState,
+    leader: &str,
+    name: String,
+    description: String,
+    initial_usd: u64,
+    nonce: u64,
+) -> Reply {
+    let Some(vault) = vault_address(leader, nonce) else {
+        return err("Shadowbook: invalid leader address.");
+    };
+    let command = eng::Command::CreateVault {
+        vault: vault.clone(),
+        name,
+        description,
+        initial: micro_usd(initial_usd),
+    };
+    match state.rt.execute(leader, command).await {
+        Ok(eng::CommandOutcome::Error(m)) => err(m),
+        Ok(_) => {
+            tracing::info!(%leader, %vault, "created vault");
+            Reply::json(&json!({
+                "status": "ok",
+                "response": {"type": "createVault", "data": vault},
+            }))
+        }
+        Err(e) => err(format!("Shadowbook: {e}")),
+    }
+}
+
+/// Shadowbook's own vault address scheme (Hyperliquid's is not public): the last 20 bytes of
+/// `keccak256("shadowbook:vault" ‖ leader (20 bytes) ‖ nonce (u64 big-endian))`, the nonce being
+/// the one inside the signed `createVault` action. Deterministic on every run and replay.
+pub fn vault_address(leader: &str, nonce: u64) -> Option<String> {
+    let leader: sb_signing::Address = leader.parse().ok()?;
+    let mut preimage = b"shadowbook:vault".to_vec();
+    preimage.extend_from_slice(leader.as_bytes());
+    preimage.extend_from_slice(&nonce.to_be_bytes());
     let hash = sb_signing::keccak256(&preimage);
     let mut bytes = [0u8; 20];
     bytes.copy_from_slice(&hash[12..]);
@@ -1471,7 +1536,44 @@ async fn l1_action(
             )
             .await
         }
-        L1Action::VaultTransfer { .. } => paper_mode("vaultTransfer"),
+        L1Action::VaultTransfer {
+            vault_address,
+            is_deposit,
+            usd,
+        } => {
+            // `usd` is USD x 1e6: the Python SDK's example sends 5_000_000 for 5 USD.
+            let command = eng::Command::VaultTransfer {
+                vault: lower_address(&vault_address),
+                is_deposit,
+                amount: micro_usd(usd),
+            };
+            respond(state.rt.execute(account, command).await)
+        }
+        L1Action::CreateVault {
+            name,
+            description,
+            initial_usd,
+            nonce,
+        } => create_vault(state, account, name, description, initial_usd, nonce).await,
+        L1Action::VaultModify {
+            vault_address,
+            allow_deposits,
+            always_close_on_withdraw,
+        } => {
+            let command = eng::Command::VaultModify {
+                vault: lower_address(&vault_address),
+                allow_deposits,
+                always_close_on_withdraw,
+            };
+            respond(state.rt.execute(account, command).await)
+        }
+        L1Action::VaultDistribute { vault_address, usd } => {
+            let command = eng::Command::VaultDistribute {
+                vault: lower_address(&vault_address),
+                amount: micro_usd(usd),
+            };
+            respond(state.rt.execute(account, command).await)
+        }
         L1Action::SpotUser { class_transfer: t } => {
             // `usdc` is USD x 1e6 (`exchange.md` 11.9).
             let amount = Decimal::from(t.usdc) / Decimal::from(1_000_000);

@@ -116,6 +116,11 @@ fn engine_config(cfg: &ServerConfig, base: EngineConfig) -> EngineConfig {
         } else {
             rust_decimal::Decimal::ZERO
         },
+        vault_create_fee: if cfg.vault_create_fee {
+            sb_engine::policy::VAULT_CREATE_FEE
+        } else {
+            rust_decimal::Decimal::ZERO
+        },
         ..base
     }
 }

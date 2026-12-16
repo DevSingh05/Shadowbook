@@ -159,6 +159,72 @@ pub fn err_sub_account_not_registered(sub: &str, master: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Vaults (`crate::vault`; hypercore/vaults docs, read 2026-12-16)
+// ---------------------------------------------------------------------------------------------
+
+/// Mainnet's `createVault` fee ("Creating a vault requires a 10k USDC gas fee"), charged when
+/// `EngineConfig::vault_create_fee` is set to it.
+pub const VAULT_CREATE_FEE: Decimal = dec!(10000);
+/// Smallest `initialUsd` of `createVault` ("Deposit a minimum of 100 USDC into your vault").
+pub const VAULT_MIN_CREATE_USD: Decimal = dec!(100);
+/// Vault name length (`nktkas/hyperliquid` `createVault` schema: 3 to 50).
+pub const VAULT_NAME_MIN_CHARS: usize = 3;
+/// See [`VAULT_NAME_MIN_CHARS`].
+pub const VAULT_NAME_MAX_CHARS: usize = 50;
+/// Vault description length (same schema: 10 to 250).
+pub const VAULT_DESCRIPTION_MIN_CHARS: usize = 10;
+/// See [`VAULT_DESCRIPTION_MIN_CHARS`].
+pub const VAULT_DESCRIPTION_MAX_CHARS: usize = 250;
+/// Lockup of a user vault deposit ("User vaults have a lock-up period of 1 day").
+pub const VAULT_LOCKUP_MS: u64 = 86_400_000;
+/// The leader's share of profit withdrawn ("a 10% profit share"; `leaderCommission` 0.1 live).
+pub const VAULT_LEADER_COMMISSION: Decimal = dec!(0.1);
+/// The leader's minimum part of the vault ("you must maintain ≥5% of the vault at all times").
+pub const VAULT_LEADER_MIN_FRACTION: Decimal = dec!(0.05);
+/// `createVault` beyond the leader's balance: asserted on testnet by the `nktkas/hyperliquid`
+/// SDK test.
+pub const ERR_VAULT_CREATE_BALANCE: &str = "Insufficient balance to create vault";
+/// `vaultModify` / `vaultDistribute` by someone else: asserted by the same SDK's test.
+pub const ERR_VAULT_ONLY_LEADER: &str = "Only leader can perform this vault action";
+/// Shadowbook's text (no capture).
+pub const ERR_VAULT_NAME: &str = "Vault name must be 3 to 50 characters.";
+/// Shadowbook's text (no capture).
+pub const ERR_VAULT_DESCRIPTION: &str = "Vault description must be 10 to 250 characters.";
+/// Shadowbook's text (no capture).
+pub const ERR_VAULT_INITIAL: &str = "Initial vault deposit must be at least 100 USDC.";
+/// Shadowbook's text (no capture).
+pub const ERR_VAULT_ADDRESS_TAKEN: &str = "Vault address already in use.";
+/// Shadowbook's text (no capture).
+pub const ERR_VAULT_ACTION_BY_VAULT: &str = "A vault cannot create or deposit into vaults.";
+/// Shadowbook's text (no capture).
+pub const ERR_VAULT_DEPOSITS_CLOSED: &str = "Vault is not accepting deposits.";
+/// Shadowbook's text (no capture).
+pub const ERR_VAULT_NO_EQUITY: &str = "Vault has no equity.";
+/// Shadowbook's text (no capture).
+pub const ERR_VAULT_NO_SHARES: &str = "No vault equity to withdraw.";
+/// Shadowbook's text (no capture).
+pub const ERR_VAULT_WITHDRAW_TOO_MUCH: &str =
+    "Withdrawal exceeds vault equity after the leader's profit share.";
+/// Shadowbook's text (no capture).
+pub const ERR_VAULT_LEADER_FLOOR: &str = "Vault leader must keep at least 5% of the vault.";
+/// Shadowbook's text: mainnet would close positions to free margin; Shadowbook refuses.
+pub const ERR_VAULT_NOT_RELEASABLE: &str =
+    "Vault does not have enough free margin for this withdrawal; the leader must reduce positions.";
+/// Shadowbook's text (no capture).
+pub const ERR_VAULT_MARKET: &str = "Vaults can only trade validator-operated perps.";
+
+/// A `vaultTransfer` naming no vault (Shadowbook's text, after the server's
+/// `Vault not registered` prefix).
+pub fn err_vault_not_registered(vault: &str) -> String {
+    format!("Vault not registered: {vault}")
+}
+
+/// A withdrawal inside the lockup (Shadowbook's text).
+pub fn err_vault_locked(until: u64) -> String {
+    format!("Vault deposit is locked until {until}.")
+}
+
+// ---------------------------------------------------------------------------------------------
 // Spot and builder-dex (HIP-3) markets (sections 3, 7.3, 7.4; `exchange.md` 11.9, 13.1)
 // ---------------------------------------------------------------------------------------------
 

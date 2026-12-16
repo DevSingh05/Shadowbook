@@ -8,7 +8,7 @@ userFills and orderUpdates over the SDK's websocket manager, places a stop loss 
 profit on the open position and a normalTpsl bracket, reads them back with frontend_open_orders,
 cancels them, market-closes, then opens and closes a small isolated-margin position.
 
-It then creates a sub-account, funds it, trades for it through vaultAddress, converts a fresh
+It then creates a sub-account and a vault, funds them, trades for them through vaultAddress, converts a fresh
 account into a 2-of-2 multi-sig user, trades for it through multiSig
 with the SDK's own signing helpers and converts it back.
 
@@ -46,6 +46,7 @@ from hyperliquid.utils.signing import (
     CONVERT_TO_MULTI_SIG_USER_SIGN_TYPES,
     float_to_wire,
     get_timestamp_ms,
+    sign_l1_action,
     sign_multi_sig_l1_action_payload,
     sign_multi_sig_user_signed_action_payload,
 )
@@ -448,6 +449,7 @@ def main():
     if not args.skip_main:
         multi_sig_steps(run, info, base_url, coin, args.size, perp_dexs)
         sub_account_steps(run, info, exchange, wallet, base_url, address, coin, args.size, perp_dexs)
+        vault_steps(run, info, exchange, wallet, base_url, address, coin, args.size, perp_dexs)
 
     run.step("disconnect websocket", info.disconnect_websocket)
     return finish(run, ws_messages)
@@ -483,6 +485,46 @@ def sub_account_steps(run, info, exchange, wallet, base_url, address, coin, size
              lambda r: expect_ok(r) or (None if statuses(r) == ["success"] else f"statuses {statuses(r)!r}"))
     run.step("exchange.sub_account_transfer 50 USD out",
              lambda: exchange.sub_account_transfer(sub, False, 50_000_000), expect_ok)
+
+
+def vault_steps(run, info, exchange, wallet, base_url, address, coin, size, perp_dexs):
+    """A paper vault: created (signed with the SDK's sign_l1_action; the SDK has no helper),
+    funded with vault_usd_transfer, read with vaultDetails, traded through vaultAddress."""
+    ts = get_timestamp_ms()
+    action = {"type": "createVault", "name": "sb-e2e vault", "description": "Shadowbook SDK e2e vault",
+              "initialUsd": 100_000_000, "nonce": ts}
+
+    def create():
+        sig = sign_l1_action(wallet, action, None, ts, exchange.expires_after, False)
+        return exchange._post_action(action, sig, ts)
+
+    created = run.step("exchange.createVault (raw L1 action)", create, expect_ok)
+    vault = (created or {}).get("response", {}).get("data")
+    if not isinstance(vault, str):
+        run.step("vault address in the answer", lambda: created, lambda r: f"no address in {r!r}")
+        return
+    run.step("exchange.vault_usd_transfer 50 USD in",
+             lambda: exchange.vault_usd_transfer(vault, True, 50_000_000), expect_ok)
+
+    def details(r):
+        if not isinstance(r, dict) or r.get("vaultAddress") != vault:
+            return f"not the vault: {r!r}"
+        equity = float(r["followerState"]["vaultEquity"]) if r.get("followerState") else None
+        return None if equity is not None and abs(equity - 150) < 1e-6 else f"leader equity {equity}"
+
+    run.step("info.post vaultDetails", lambda: info.post("/info", {"type": "vaultDetails", "vaultAddress": vault,
+                                                                  "user": address}), details)
+    run.step("info.post userVaultEquities",
+             lambda: info.post("/info", {"type": "userVaultEquities", "user": address}),
+             lambda r: None if isinstance(r, list) and any(x.get("vaultAddress") == vault for x in r)
+             else f"vault not listed: {r!r}")
+    for_vault = Exchange(wallet, base_url, vault_address=vault, perp_dexs=perp_dexs)
+    px = float(f"{float(info.all_mids()[coin]) * 0.9:.5g}")
+    run.step("exchange.order for the vault (vaultAddress)",
+             lambda: for_vault.order(coin, True, size, px, {"limit": {"tif": "Gtc"}}), expect_status("resting"))
+    run.step("exchange.cancel for the vault",
+             lambda: for_vault.cancel(coin, info.open_orders(vault)[0]["oid"]),
+             lambda r: expect_ok(r) or (None if statuses(r) == ["success"] else f"statuses {statuses(r)!r}"))
 
 
 def multi_sig_steps(run, info, base_url, coin, size, perp_dexs):

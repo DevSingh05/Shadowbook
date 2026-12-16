@@ -726,6 +726,47 @@ The official docs describe sub-accounts only in prose (Trading → Sub-accounts,
   account" [DOCS]: each paper sub-account has its own volume and tier); the extra API wallets per
   sub-account; `sendAsset` with `fromSubAccount`.
 
+### 11.14 Vaults (implemented by Shadowbook)
+
+Paper vaults: a leader opens one, trades it through `vaultAddress`, and anyone deposits USDC for a
+share of its equity. Rules from the vault docs ([DOCS] hypercore/vaults, its depositor and leader
+pages, read 2026-12-16); action shapes from [PY] and [TS].
+
+- **Create.** `{"type":"createVault","name","description","initialUsd":N,"nonce":N}`, L1 [TS]
+  (name 3 to 50 characters, description 10 to 250, `initialUsd` micro-USD and at least 100 USD).
+  Success `{"type":"createVault","data":"0x<vault>"}` [TS]. Beyond the balance:
+  `Insufficient balance to create vault` (testnet, asserted by [TS]'s test). Mainnet also charges "a
+  10k USDC gas fee" [DOCS]; Shadowbook charges it only with `vault_create_fee` (off by default).
+- **Address.** Not public. Shadowbook's scheme: the last 20 bytes of
+  `keccak256("shadowbook:vault" ‖ leader (20 bytes) ‖ nonce (u64 big-endian))`, with the nonce from
+  the signed action.
+- **Deposit and withdraw.** `vaultTransfer {vaultAddress, isDeposit, usd}`, L1. `usd` is micro-USD:
+  [PY]'s example sends `5_000_000` to "Transfer 5 usd to the HLP Vault". A deposit mints shares at
+  the vault's current equity (its account value on the first perp dex). A deposit can be withdrawn
+  1 day after the holder's latest one ("User vaults have a lock-up period of 1 day" [DOCS]); the
+  leader is not locked.
+- **Profit share.** "Vault leaders receive a 10% profit share" [DOCS]; live user vaults report
+  `leaderCommission` 0.1. On a withdrawal Shadowbook pays the holder exactly `usd` and takes 10% of
+  the profit part of the value withdrawn on top of it, from the holder's shares; it stays in the
+  vault as the leader's shares. ([DOCS]'s worked example withdraws 200 and receives 190; whether
+  mainnet treats `usd` as gross or net is not documented.)
+- **Leader floor.** "You must maintain ≥5% of the vault at all times" [DOCS]: a leader withdrawal
+  that would leave less is refused.
+- **Free margin.** Mainnet closes positions to free margin for a withdrawal [DOCS]; Shadowbook
+  refuses a withdrawal larger than the vault's transferable USDC and the leader must reduce first.
+  `alwaysCloseOnWithdraw` is stored and reported only.
+- **Settings and payouts.** `vaultModify {vaultAddress, allowDeposits, alwaysCloseOnWithdraw}`
+  (`null` keeps a setting) and `vaultDistribute {vaultAddress, usd}` [TS], leader only (`Only leader
+  can perform this vault action`, asserted by [TS]'s test). A distribution pays every holder in
+  proportion to their shares, with no profit share.
+- **Trading.** The leader or its agents act on the vault with `vaultAddress` (7.2), like a
+  sub-account. Vaults "cannot trade spot or HIP-3 perps" [DOCS]: such orders are rejected with
+  `Vaults can only trade validator-operated perps.` (Shadowbook's wording).
+- **Reads.** `vaultDetails`, `userVaultEquities`, `leadingVaults` and `userRole` (`info.md`, 8).
+  A real vault's `vaultDetails` is proxied to mainnet; depositing into a real vault (HLP) on paper is
+  refused as `Vault not registered`.
+- **Error wording.** Everything other than the two strings above is Shadowbook's own (no capture).
+
 ---
 
 ## 12. Responses

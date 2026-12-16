@@ -351,6 +351,43 @@ pub enum Command {
         /// Amount, positive.
         amount: Decimal,
     },
+    /// `createVault`: open the vault `vault` led by this account with `initial` USDC of its
+    /// own ([`crate::vault`]). The caller picks the address.
+    CreateVault {
+        /// The new vault's address.
+        vault: Address,
+        /// Name.
+        name: String,
+        /// Description.
+        description: String,
+        /// The leader's first deposit, USDC.
+        initial: Decimal,
+    },
+    /// `vaultTransfer`: deposit USDC of the first perp dex into `vault`, or withdraw.
+    VaultTransfer {
+        /// The vault.
+        vault: Address,
+        /// `true` deposits.
+        is_deposit: bool,
+        /// USDC, positive. A withdrawal pays exactly this.
+        amount: Decimal,
+    },
+    /// `vaultModify` by the leader; `None` keeps a setting.
+    VaultModify {
+        /// The vault.
+        vault: Address,
+        /// Whether others may deposit.
+        allow_deposits: Option<bool>,
+        /// The close-on-withdraw flag.
+        always_close_on_withdraw: Option<bool>,
+    },
+    /// `vaultDistribute` by the leader: pay `amount` USDC to all holders pro rata.
+    VaultDistribute {
+        /// The vault.
+        vault: Address,
+        /// USDC, positive.
+        amount: Decimal,
+    },
 }
 
 /// A command with the envelope the engine needs to schedule and answer it.
@@ -489,6 +526,8 @@ pub enum RejectReason {
     OiCapAggressive,
     /// A modify without `always_place` whose replacement is a trigger or IOC order.
     ModifyNeedsAlwaysPlace,
+    /// A vault ordering anything but a validator-operated perp.
+    VaultMarket,
 }
 
 impl RejectReason {
@@ -513,6 +552,7 @@ impl RejectReason {
             Self::InvalidSize => policy::ERR_INVALID_SIZE.into(),
             Self::InvalidPrice => policy::ERR_INVALID_PRICE.into(),
             Self::UnknownAsset => policy::ERR_UNKNOWN_ASSET.into(),
+            Self::VaultMarket => policy::ERR_VAULT_MARKET.into(),
             Self::DuplicateCloid => policy::ERR_DUPLICATE_CLOID.into(),
             Self::TooManyOpenOrders => policy::ERR_TOO_MANY_OPEN_ORDERS.into(),
             Self::BuilderFee => policy::ERR_BUILDER_FEE.into(),

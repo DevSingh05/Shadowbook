@@ -728,10 +728,13 @@ Everything not listed in a per-type table follows 1.4 mechanically. Confirmed li
 | `userRateLimit` | b | `10000 + floor(paper cumVlm)`. |
 | `portfolio` | b | Paper equity history (sampled values depend on upstream marks at sample time). |
 | `extraAgents` | b | Paper agent registry (`approveAgent`). |
-| `userRole` | b | `missing` / `user` / `agent` / `subAccount` from paper registry. |
+| `userRole` | b | `missing` / `user` / `agent` / `subAccount` / `vault` from paper registry. |
 | `maxBuilderFee` | b | Paper approvals (`approveBuilderFee`); `0` by default. |
 | `referral` | b | Static no-referral body is enough. |
 | `subAccounts` | b | Paper sub-accounts (`createSubAccount`), `null` when there are none. |
+| `vaultDetails` | b | A paper vault (`createVault`) in the live shape: `followers` with the leader's row named `"Leader"`, `followerState` and `maxWithdrawable` for `user`, `leaderCommission` 0.1, `relationship` `{"type":"normal"}`, `apr` 0, `portfolio` one sample. Any other address is proxied upstream with `user` removed. |
+| `userVaultEquities` | b | Paper vault holdings `[{vaultAddress, equity, lockedUntilTimestamp}]` (live carries `lockedUntilTimestamp`, which the docs leave out; mainnet 2026-12-16), `[]` when none. |
+| `leadingVaults` | b | Paper vaults the user leads, `[{address, name}]`, `[]` when none (live shapes, 2026-12-16). |
 
 No type is safe to proxy with the caller's address: a paper user's real mainnet address may have real positions, and returning those would be wrong.
 

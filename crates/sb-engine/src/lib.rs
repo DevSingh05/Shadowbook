@@ -55,6 +55,7 @@ pub mod queue;
 pub mod rules;
 pub mod subaccount;
 pub mod types;
+pub mod vault;
 
 pub use challenge::{Breach, Challenge, ChallengeRule, ChallengeRules};
 pub use engine::{
@@ -67,3 +68,4 @@ pub use policy::OversizedReduceOnly;
 pub use queue::{QueueParams, QueueSource, QueueState};
 pub use subaccount::SubAccountLink;
 pub use types::*;
+pub use vault::{HolderValue, Vault, VaultHolding};

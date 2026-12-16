@@ -271,7 +271,7 @@ async fn master_and_its_agents_trade_for_a_sub_account_with_vault_address() {
     assert_eq!(
         r,
         json!({"status": "err", "response": format!(
-            "Vault not registered: {sub}. Shadowbook has no vaults; a sub-account must be one of the signer's own.")})
+            "Vault not registered: {sub}. It must be one of the signer's own sub-accounts or a vault it leads.")})
     );
     assert_eq!(open(&sub).await, 2);
     // A sub-account address that does not exist at all.
