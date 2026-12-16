@@ -22,6 +22,8 @@ use crate::info::Reply;
 use crate::runtime::RuntimeError;
 use crate::state::{AGENT_DEFAULT_LIFETIME_MS, AgentInfo, AppState};
 
+pub(crate) mod multisig;
+
 fn err(message: impl Into<String>) -> Reply {
     Reply::json(&ExchangeResponse::error(message))
 }
@@ -89,6 +91,19 @@ pub async fn handle(state: &AppState, body: Value) -> Reply {
             None => return Reply::e422(),
         },
     };
+    let expected_chain = match state.cfg.default_source {
+        DefaultSource::Mainnet => "Mainnet",
+        DefaultSource::Testnet => "Testnet",
+    };
+    match action.get("type").and_then(Value::as_str) {
+        Some("multiSig") => {
+            return multisig::handle(state, action, signature, nonce, vault, expires_after).await;
+        }
+        Some("convertToMultiSigUser") => {
+            return multisig::convert(state, action, signature, nonce, expected_chain).await;
+        }
+        _ => {}
+    }
     let Ok(typed) = serde_json::from_value::<Action>(action.clone()) else {
         return Reply::e422();
     };
@@ -254,6 +269,13 @@ pub async fn handle(state: &AppState, body: Value) -> Reply {
     {
         return err(format!(
             "Vault not registered: {v}. Shadowbook has no vaults or sub-accounts."
+        ));
+    }
+
+    // A multi-sig user acts only through `multiSig`.
+    if multisig::is_multi_sig(state, &account) {
+        return err(format!(
+            "Shadowbook: {account} is a multi-sig user; its actions must be sent with multiSig."
         ));
     }
 

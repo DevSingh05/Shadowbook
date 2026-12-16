@@ -654,6 +654,23 @@ of a basis point — `0` when not approved [LIVE].
 | `sendAsset` | user | see type table in section 5 | [PY] |
 | `multiSig` | mixed | envelope around an inner action | [PY] |
 
+**Multi-sig in Shadowbook** (`crates/sb-server/src/exchange/multisig.rs`):
+- `convertToMultiSigUser` sets up to 10 authorized users, each an existing account, and a
+  threshold from 1 to their number.
+- Once converted, the account's own key and agents are refused. Every action goes through
+  `multiSig`: the inner action is signed by authorized users, and the whole by an authorized user
+  or its agent (the outer signer).
+- Only the outer signer's nonce is checked.
+- Signatures follow [PY] `sign_multi_sig_l1_action_payload` (L1 inner actions),
+  `sign_multi_sig_user_signed_action_payload` (user-signed ones, with `payloadMultiSigUser` and
+  `outerSigner` added after `hyperliquidChain`) and `sign_multi_sig_action` (the outer one).
+- `convertToMultiSigUser` sent through `multiSig` changes the set. `signers: "null"` or an empty
+  list makes the account a normal user again.
+- `userToMultiSigSigners` answers `{"authorizedUsers":[…],"threshold":N}` or `null`. That is the
+  shape testnet returned for a multi-sig user on 2026-12-16; its `userRole` stayed `user`.
+- Error strings are Shadowbook's own.
+- `tools/e2e_python_sdk.py` runs the flow with the unmodified SDK.
+
 L1 actions that [PY] always signs with `vaultAddress = None` even when a vault is configured:
 `setReferrer`, `createSubAccount`, `subAccountTransfer`, `subAccountSpotTransfer`, `vaultTransfer`,
 all `spotDeploy`/`perpDeploy` — but the *envelope* still carries the configured `vaultAddress`

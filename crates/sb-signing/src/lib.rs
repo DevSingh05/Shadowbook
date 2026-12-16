@@ -24,6 +24,7 @@ mod ecdsa;
 mod error;
 mod l1;
 mod msgpack;
+mod multisig;
 mod primitives;
 mod user_signed;
 
@@ -34,6 +35,7 @@ pub use l1::{
     l1_struct_hash, recover_l1_candidates, recover_l1_signer, sign_l1_action,
 };
 pub use msgpack::msgpack_encode;
+pub use multisig::{multi_sig_inner_l1_hash, multi_sig_user_signed_digest, send_multi_sig_digest};
 pub use primitives::{Address, Signature, Source, keccak256};
 pub use user_signed::{
     FieldType, Scheme, USER_SIGNED_TYPES, UserSignedDigest, UserSignedType, action_scheme,

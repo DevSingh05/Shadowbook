@@ -224,6 +224,10 @@ async fn extra(state: &AppState, ty: &str, body: &Value) -> Reply {
                 .await
                 .map_or_else(|_| Reply::null_500(), |v| Reply::json(&v))
         }
+        "userToMultiSigSigners" => Reply::json(&crate::exchange::multisig::signers_json(
+            state,
+            user.as_str(),
+        )),
         "userNonFundingLedgerUpdates"
         | "userVaultEquities"
         | "delegations"

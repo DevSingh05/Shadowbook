@@ -58,6 +58,19 @@ pub struct Registry {
     /// other candidate. A read naming that other candidate, or a later action recovering to it,
     /// moves the account there.
     pub provisional: BTreeMap<String, String>,
+    /// Multi-sig users (`convertToMultiSigUser`) by address.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub multi_sig: BTreeMap<String, MultiSigConfig>,
+}
+
+/// A multi-sig user's signers.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MultiSigConfig {
+    /// Authorized users, lower case and sorted.
+    pub authorized_users: Vec<String>,
+    /// Signatures needed.
+    pub threshold: u32,
 }
 
 /// Most [`PendingSigner`] entries kept.

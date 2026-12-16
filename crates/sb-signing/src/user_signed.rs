@@ -201,7 +201,7 @@ pub fn user_signed_domain_separator(chain_id: &[u8; 32]) -> [u8; 32] {
     keccak256(&data)
 }
 
-fn encode_field(
+pub(crate) fn encode_field(
     obj: &Map<String, Value>,
     action_type: &str,
     name: &str,

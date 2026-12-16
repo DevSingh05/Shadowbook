@@ -8,6 +8,9 @@ userFills and orderUpdates over the SDK's websocket manager, places a stop loss 
 profit on the open position and a normalTpsl bracket, reads them back with frontend_open_orders,
 cancels them, market-closes, then opens and closes a small isolated-margin position.
 
+It then converts a fresh account into a 2-of-2 multi-sig user, trades for it through multiSig
+with the SDK's own signing helpers and converts it back.
+
 With --hip3-coin it also sends USDC to that builder dex, market-opens and closes there and checks
 the per-dex state and the HIP-3 fee; with --spot-coin it moves USDC to spot, buys and sells the
 pair and checks balances and fee tokens. --skip-main leaves out the --coin flow, for a replay
@@ -38,6 +41,13 @@ import traceback
 from eth_account import Account
 from hyperliquid.exchange import Exchange
 from hyperliquid.info import Info
+from hyperliquid.utils.signing import (
+    CONVERT_TO_MULTI_SIG_USER_SIGN_TYPES,
+    float_to_wire,
+    get_timestamp_ms,
+    sign_multi_sig_l1_action_payload,
+    sign_multi_sig_user_signed_action_payload,
+)
 
 
 class Run:
@@ -434,8 +444,78 @@ def main():
     if args.spot_coin:
         spot_steps(run, info, exchange, address, args.spot_coin, args.spot_size)
 
+    if not args.skip_main:
+        multi_sig_steps(run, info, base_url, coin, args.size, perp_dexs)
+
     run.step("disconnect websocket", info.disconnect_websocket)
     return finish(run, ws_messages)
+
+
+def multi_sig_steps(run, info, base_url, coin, size, perp_dexs):
+    """A 2-of-2 multi-sig user: converted, refused on its own key, trading through multiSig with
+    the SDK's own signing helpers, then turned back into a normal user."""
+    m, a, b = (Account.from_key("0x" + secrets.token_hex(32)) for _ in range(3))
+    ex = {w.address: Exchange(w, base_url, perp_dexs=perp_dexs) for w in (m, a, b)}
+    for label, w in (("multi-sig user", m), ("signer A", a), ("signer B", b)):
+        run.step(f"exchange.schedule_cancel opens the {label}'s account",
+                 lambda w=w: ex[w.address].schedule_cancel(None), expect_ok)
+    run.step("exchange.convert_to_multi_sig_user (2 of A, B)",
+             lambda: ex[m.address].convert_to_multi_sig_user([a.address, b.address], 2), expect_ok)
+
+    def signers_set(r):
+        if not isinstance(r, dict) or r.get("threshold") != 2:
+            return f"expected threshold 2, got {r!r}"
+        if sorted(r.get("authorizedUsers", [])) != sorted([a.address.lower(), b.address.lower()]):
+            return f"unexpected authorizedUsers {r!r}"
+        return None
+
+    run.step("info.query_user_to_multi_sig_signers", lambda: info.query_user_to_multi_sig_signers(m.address),
+             signers_set)
+
+    mid = float(info.all_mids()[coin])
+    px = float(f"{mid * 0.9:.5g}")
+    action = {
+        "type": "order",
+        "orders": [{"a": info.name_to_asset(coin), "b": True, "p": float_to_wire(px), "s": float_to_wire(size),
+                    "r": False, "t": {"limit": {"tif": "Gtc"}}}],
+        "grouping": "na",
+    }
+
+    def refused(r):
+        if isinstance(r, dict) and r.get("status") == "err":
+            return None
+        return f"expected an error, got {r!r}"
+
+    run.step("exchange.order on the multi-sig user's own key (refused)",
+             lambda: ex[m.address].order(coin, True, size, px, {"limit": {"tif": "Gtc"}}), refused)
+
+    def sign_l1(wallets, ts):
+        return [sign_multi_sig_l1_action_payload(w, action, False, None, ts, None, m.address, a.address)
+                for w in wallets]
+
+    ts = get_timestamp_ms()
+    run.step("exchange.multi_sig order with 1 of 2 signatures (refused)",
+             lambda: ex[a.address].multi_sig(m.address, action, sign_l1([a], ts), ts), refused)
+    ts = get_timestamp_ms()
+    run.step("exchange.multi_sig order signed by A and B", lambda: ex[a.address].multi_sig(
+        m.address, action, sign_l1([a, b], ts), ts), expect_status("resting"))
+
+    def one_open(r):
+        return None if isinstance(r, list) and len(r) == 1 else f"expected 1 open order, got {r!r}"
+
+    run.step("info.open_orders of the multi-sig user", lambda: info.open_orders(m.address), one_open)
+
+    ts = get_timestamp_ms()
+    revert = {"type": "convertToMultiSigUser", "signatureChainId": "0x66eee", "hyperliquidChain": "Testnet",
+              "signers": "null", "nonce": ts}
+    sigs = [sign_multi_sig_user_signed_action_payload(
+        w, revert, False, CONVERT_TO_MULTI_SIG_USER_SIGN_TYPES, "HyperliquidTransaction:ConvertToMultiSigUser",
+        m.address, a.address) for w in (a, b)]
+    run.step("exchange.multi_sig convert back to a normal user",
+             lambda: ex[a.address].multi_sig(m.address, revert, sigs, ts), expect_ok)
+    run.step("info.query_user_to_multi_sig_signers (null again)",
+             lambda: info.query_user_to_multi_sig_signers(m.address),
+             lambda r: None if r is None else f"expected null, got {r!r}")
 
 
 def hip3_steps(run, info, exchange, address, coin, size):
