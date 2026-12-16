@@ -745,6 +745,10 @@ pages, read 2026-12-16); action shapes from [PY] and [TS].
   the vault's current equity (its account value on the first perp dex). A deposit can be withdrawn
   1 day after the holder's latest one ("User vaults have a lock-up period of 1 day" [DOCS]); the
   leader is not locked.
+- **Full withdrawal.** `isDeposit: false` with `usd: 0` takes everything the holder has, after the
+  profit share ("`usd: 0` as a full-withdrawal sentinel", matching the official UI, per
+  `nktkas/hyperliquid` issue 209). More than the holder's equity is refused with mainnet's
+  `Insufficient vault equity for withdrawal` (quoted from the L1 in the same issue).
 - **Profit share.** "Vault leaders receive a 10% profit share" [DOCS]; live user vaults report
   `leaderCommission` 0.1. On a withdrawal Shadowbook pays the holder exactly `usd` and takes 10% of
   the profit part of the value withdrawn on top of it, from the holder's shares; it stays in the
@@ -765,7 +769,13 @@ pages, read 2026-12-16); action shapes from [PY] and [TS].
 - **Reads.** `vaultDetails`, `userVaultEquities`, `leadingVaults` and `userRole` (`info.md`, 8).
   A real vault's `vaultDetails` is proxied to mainnet; depositing into a real vault (HLP) on paper is
   refused as `Vault not registered`.
-- **Error wording.** Everything other than the two strings above is Shadowbook's own (no capture).
+- **Addresses in the signed action.** The node lowercases embedded addresses before hashing: on
+  testnet a `vaultTransfer` or `subAccountTransfer` signed over a checksummed address recovers to
+  an unrelated signer (`hyperliquid-python-sdk` issue 339). Shadowbook hashes `vaultAddress` and
+  `subAccountUser` lowercase too, so such a request does not act for its signer on paper either
+  (mainnet answers `User or API Wallet 0x… does not exist`; Shadowbook opens the recovered
+  address as a new paper account, as for any first signed action).
+- **Error wording.** Everything other than the three strings above is Shadowbook's own (no capture).
 
 ---
 

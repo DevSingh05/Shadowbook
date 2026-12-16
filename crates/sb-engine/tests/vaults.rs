@@ -284,3 +284,48 @@ fn states_without_vaults_serialize_without_the_key_and_round_trip() {
     assert_eq!(back.vault(V).map(|v| v.total_shares), Some(dec!(600)));
     assert_eq!(serde_json::to_string(&back).unwrap(), text);
 }
+
+#[test]
+fn usd_zero_withdraws_everything() {
+    let mut h = H::new();
+    h.open(A, dec!(5000));
+    h.open(B, dec!(5000));
+    assert_eq!(create(&mut h, A, dec!(1000)), CommandOutcome::Default);
+    assert_eq!(
+        transfer(&mut h, B, true, dec!(1000)),
+        CommandOutcome::Default
+    );
+    // The vault gains: B is in profit, so the leader's share applies to the full withdrawal.
+    let buy = limit(BTC, Side::Bid, dec!(59119), dec!(0.1), Tif::Ioc);
+    assert!(matches!(h.place(V, buy).0, PlaceStatus::Filled { .. }));
+    at(&mut h, 1000 + DAY, dec!(60119));
+    let b =
+        h.e.vault_holders(V)
+            .into_iter()
+            .find(|v| v.user == B)
+            .unwrap();
+    let before = cash(&h, B);
+    assert_eq!(
+        transfer(&mut h, B, false, Decimal::ZERO),
+        CommandOutcome::Default
+    );
+    let paid = cash(&h, B) - before;
+    assert!(
+        (paid - b.max_withdrawable).abs() < dec!(0.000001),
+        "{paid} vs {}",
+        b.max_withdrawable
+    );
+    assert!(paid < b.equity, "the profit share was taken");
+    assert_eq!(value_of(&h, B), Decimal::ZERO);
+    assert_eq!(h.e.vault(V).unwrap().holders[B].last_withdrawal, paid);
+    // Nothing left to take.
+    assert_eq!(
+        error(transfer(&mut h, B, false, Decimal::ZERO)),
+        policy::ERR_VAULT_NO_SHARES
+    );
+    // A deposit of 0 is still refused.
+    assert_eq!(
+        error(transfer(&mut h, B, true, Decimal::ZERO)),
+        policy::ERR_INVALID_AMOUNT
+    );
+}

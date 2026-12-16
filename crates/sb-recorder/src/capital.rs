@@ -32,6 +32,10 @@ enum Flow {
         sub: String,
         amount: Decimal,
     },
+    /// A full vault withdrawal (`usd: 0`): the amount is known once it ran.
+    WithdrawAll {
+        vault: String,
+    },
     /// `vaultDistribute`: `amount` leaves the vault to its holders by share.
     Distribute {
         vault: String,
@@ -121,6 +125,13 @@ impl SessionCapital {
                     },
                     Command::VaultTransfer {
                         vault,
+                        is_deposit: false,
+                        amount,
+                    } if amount.is_zero() => Flow::WithdrawAll {
+                        vault: vault.clone(),
+                    },
+                    Command::VaultTransfer {
+                        vault,
                         is_deposit,
                         amount,
                     } => Flow::ToSubAccount {
@@ -183,6 +194,15 @@ impl SessionCapital {
                     entry.net -= amount;
                     // A sub-account opens empty, so it starts at zero.
                     self.accounts.entry(sub).or_default().net += amount;
+                    changed = true;
+                }
+                Some(Flow::WithdrawAll { vault }) if ok => {
+                    let paid = engine
+                        .vault(&vault)
+                        .and_then(|v| v.holders.get(account))
+                        .map_or(Decimal::ZERO, |h| h.last_withdrawal);
+                    entry.net += paid;
+                    self.accounts.entry(vault).or_default().net -= paid;
                     changed = true;
                 }
                 Some(Flow::Distribute { vault, amount }) if ok => {
@@ -263,8 +283,24 @@ mod tests {
                     amount: dec!(50),
                 },
             ),
+            // B takes everything it has left.
+            (
+                B,
+                Command::VaultTransfer {
+                    vault: S.into(),
+                    is_deposit: false,
+                    amount: Decimal::ZERO,
+                },
+            ),
         ];
         for (i, (account, command)) in steps.into_iter().enumerate() {
+            if i == 6 {
+                // Past B's one-day lockup.
+                let clock = Input::Event(sb_core::MarketEvent::Clock {
+                    time_ms: 86_400_001,
+                });
+                clock.apply(&mut engine);
+            }
             let input = Input::Execute(Submission {
                 request_id: i as u64 + 1,
                 account: account.into(),
@@ -291,10 +327,11 @@ mod tests {
         for x in [A, B, S] {
             assert_eq!(capital.get(x).pnl(equity(x)), Decimal::ZERO, "{x}");
         }
-        // A: -400 in, +40 distributed, +50 out; B: -600 in, +60 distributed.
+        // A: -400 in, +40 distributed, +50 out. B: -600 in, +60 distributed, then its whole
+        // remaining 540 out (no profit, so no leader's share).
         assert_eq!(capital.get(A).net, dec!(-310));
-        assert_eq!(capital.get(B).net, dec!(-540));
-        assert_eq!(capital.get(S).net, dec!(850));
+        assert_eq!(capital.get(B).net, dec!(0));
+        assert_eq!(capital.get(S).net, dec!(310));
     }
 
     #[test]

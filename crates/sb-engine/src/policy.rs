@@ -202,9 +202,9 @@ pub const ERR_VAULT_DEPOSITS_CLOSED: &str = "Vault is not accepting deposits.";
 pub const ERR_VAULT_NO_EQUITY: &str = "Vault has no equity.";
 /// Shadowbook's text (no capture).
 pub const ERR_VAULT_NO_SHARES: &str = "No vault equity to withdraw.";
-/// Shadowbook's text (no capture).
-pub const ERR_VAULT_WITHDRAW_TOO_MUCH: &str =
-    "Withdrawal exceeds vault equity after the leader's profit share.";
+/// A withdrawal above the holder's equity (after the leader's profit share). Mainnet's text, as
+/// a client quotes it from the L1 (nktkas/hyperliquid issue 209).
+pub const ERR_VAULT_WITHDRAW_TOO_MUCH: &str = "Insufficient vault equity for withdrawal";
 /// Shadowbook's text (no capture).
 pub const ERR_VAULT_LEADER_FLOOR: &str = "Vault leader must keep at least 5% of the vault.";
 /// Shadowbook's text: mainnet would close positions to free margin; Shadowbook refuses.

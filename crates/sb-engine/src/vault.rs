@@ -64,6 +64,9 @@ pub struct VaultHolding {
     pub entry_ms: TimeMs,
     /// No withdrawal before this time.
     pub lockup_until: TimeMs,
+    /// USDC paid by the latest withdrawal (what a full `usd: 0` withdrawal came to).
+    #[serde(default, skip_serializing_if = "Decimal::is_zero")]
+    pub last_withdrawal: Decimal,
 }
 
 /// A holder's position valued at the vault's current equity.
@@ -226,6 +229,7 @@ impl Engine {
                         realized: Decimal::ZERO,
                         entry_ms: now,
                         lockup_until: now,
+                        last_withdrawal: Decimal::ZERO,
                     },
                 )]),
             },
@@ -235,6 +239,8 @@ impl Engine {
     }
 
     /// `vaultTransfer` by `user`: deposit `amount` USDC into `vault`, or withdraw `amount`.
+    /// A withdrawal of 0 takes everything the holder has ("`usd: 0` as a full-withdrawal
+    /// sentinel", nktkas/hyperliquid issue 209, matching the official UI).
     pub(crate) fn vault_transfer(
         &mut self,
         user: &Address,
@@ -242,7 +248,8 @@ impl Engine {
         is_deposit: bool,
         amount: Decimal,
     ) -> CommandOutcome {
-        if amount <= Decimal::ZERO || amount > policy::MAX_MAGNITUDE {
+        let full = !is_deposit && amount.is_zero();
+        if (amount <= Decimal::ZERO && !full) || amount > policy::MAX_MAGNITUDE {
             return CommandOutcome::Error(policy::ERR_INVALID_AMOUNT.into());
         }
         let Some(v) = self.vaults.get(vault) else {
@@ -314,7 +321,11 @@ impl Engine {
                 commission_rate(value, h.basis)
             };
             // Gross value taken from the holder: the payout plus the leader's profit share.
-            let gross = amount / (Decimal::ONE - rate);
+            let (gross, amount) = if full {
+                (value, value * (Decimal::ONE - rate))
+            } else {
+                (amount / (Decimal::ONE - rate), amount)
+            };
             if gross > value {
                 return CommandOutcome::Error(policy::ERR_VAULT_WITHDRAW_TOO_MUCH.into());
             }
@@ -337,9 +348,12 @@ impl Engine {
             let h = v.holders.get_mut(user).expect("checked above");
             let fraction = (gross / value).min(Decimal::ONE);
             let basis_out = h.basis * fraction;
+            // A full withdrawal burns exactly what is held.
+            let burned = if full { h.shares } else { burned };
             h.shares = (h.shares - burned).max(Decimal::ZERO);
             h.basis -= basis_out;
             h.realized += amount - basis_out;
+            h.last_withdrawal = amount;
             v.total_shares -= burned - to_leader;
             if to_leader > Decimal::ZERO {
                 let now = self.now;

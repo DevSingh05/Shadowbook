@@ -734,6 +734,24 @@ impl L1Action {
                     *px = px.canonical();
                 }
             }
+            // The node lowercases embedded addresses before hashing: on testnet a
+            // `vaultTransfer` or `subAccountTransfer` signed over a checksummed address recovers
+            // to an unrelated signer (hyperliquid-python-sdk issue 339). Hashing the lowercase
+            // form here makes such a request fail on paper as it does live.
+            L1Action::VaultTransfer { vault_address, .. }
+            | L1Action::VaultModify { vault_address, .. }
+            | L1Action::VaultDistribute { vault_address, .. } => {
+                vault_address.make_ascii_lowercase();
+            }
+            L1Action::SubAccountTransfer {
+                sub_account_user, ..
+            }
+            | L1Action::SubAccountSpotTransfer {
+                sub_account_user, ..
+            }
+            | L1Action::SubAccountModify {
+                sub_account_user, ..
+            } => sub_account_user.make_ascii_lowercase(),
             _ => {}
         }
         a
@@ -1217,5 +1235,38 @@ mod grouping_tests {
         // The action hash re-serialises with msgpack: fixmap(1) "p" uint16 12345.
         let bytes = rmp_serde::to_vec_named(&Grouping::Priority(12345)).unwrap();
         assert_eq!(bytes, [0x81, 0xa1, b'p', 0xcd, 0x30, 0x39]);
+    }
+}
+
+#[cfg(test)]
+mod canonical_address_tests {
+    use super::*;
+
+    #[test]
+    fn embedded_addresses_are_hashed_lowercase() {
+        let a: L1Action = serde_json::from_value(serde_json::json!({
+            "type": "vaultTransfer",
+            "vaultAddress": "0xdFc24B077bc1425A03F8D9810F644F1CBFDfD5e5",
+            "isDeposit": true,
+            "usd": 5_000_000u64
+        }))
+        .unwrap();
+        let c = serde_json::to_value(a.canonical()).unwrap();
+        assert_eq!(
+            c["vaultAddress"],
+            "0xdfc24b077bc1425a03f8d9810f644f1cbfdfd5e5"
+        );
+        let s: L1Action = serde_json::from_value(serde_json::json!({
+            "type": "subAccountTransfer",
+            "subAccountUser": "0xABCDEFabcdef0000000000000000000000000001",
+            "isDeposit": true,
+            "usd": 1u64
+        }))
+        .unwrap();
+        let c = serde_json::to_value(s.canonical()).unwrap();
+        assert_eq!(
+            c["subAccountUser"],
+            "0xabcdefabcdef0000000000000000000000000001"
+        );
     }
 }

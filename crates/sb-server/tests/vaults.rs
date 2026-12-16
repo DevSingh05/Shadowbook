@@ -149,4 +149,20 @@ async fn create_deposit_trade_and_read_a_vault() {
         )
         .await;
     assert!(real.get("leaderCommission").is_none(), "{real}");
+
+    // Last, since it opens an extra paper account: signed over a mixed-case vault address,
+    // the hash the node checks (lowercase) is not the one signed, so the follower's own account
+    // is not touched (hyperliquid-python-sdk 339). Mainnet refuses the unknown wallet the
+    // signature recovers to; Shadowbook opens it as a fresh paper account.
+    let reopen = json!({"type": "vaultModify", "vaultAddress": vault, "allowDeposits": true, "alwaysCloseOnWithdraw": null});
+    assert_eq!(t.exchange(&leader.l1(reopen)).await, ok());
+    let mixed = format!("0x{}", vault[2..].to_uppercase());
+    let before = account_value(&t, &follower.address).await;
+    let deposit = json!({"type": "vaultTransfer", "vaultAddress": mixed, "isDeposit": true, "usd": 1_000_000u64});
+    t.exchange(&follower.l1(deposit)).await;
+    assert_eq!(account_value(&t, &follower.address).await, before);
+    let eq = t
+        .info(json!({"type": "userVaultEquities", "user": follower.address}))
+        .await;
+    assert_eq!(dec(&eq[0]["equity"]), Decimal::from(230), "{eq}"); // 250 less its 20 of the distribution
 }
