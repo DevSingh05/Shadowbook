@@ -2183,7 +2183,10 @@ impl Session {
             or_none(l.max_leverage.map(|d| d.to_string())),
             or_none(l.max_open_orders.map(|d| d.to_string())),
             or_none(l.price_band_bps.map(|d| d.to_string())),
-            or_none(l.coins.as_ref().map(|c| c.join(", "))),
+            // "none" here would read as "no coin is allowed".
+            l.coins
+                .as_ref()
+                .map_or_else(|| "any (no restriction)".to_string(), |c| c.join(", ")),
             self.halted.load(Ordering::Relaxed),
         )
     }

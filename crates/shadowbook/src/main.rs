@@ -89,7 +89,12 @@ enum Cmd {
         #[arg(long, value_name = "FILE", default_value = "~/.shadowbook/mcp-key")]
         key_file: String,
         /// Bearer token for the admin API, if the server has one.
-        #[arg(long, value_name = "TOKEN", env = "SHADOWBOOK_ADMIN_TOKEN")]
+        #[arg(
+            long,
+            value_name = "TOKEN",
+            env = "SHADOWBOOK_ADMIN_TOKEN",
+            hide_env_values = true
+        )]
         admin_token: Option<String>,
         /// Refuse any order whose size x price is over this many USDC.
         #[arg(long, value_name = "USDC")]
@@ -292,7 +297,7 @@ Config file (TOML), every key optional:
   ws_error_frame_rate = 0.05       # share of websocket posts preceded by a stray error frame
   [replay]
   recording = \"fixtures/ws/BTC.all.jsonl\"
-  pace = \"recorded\"               # recorded | fast
+  pace = \"recorded\"               # recorded | fast | strategy
 
 Admin API (loopback callers only, unless admin_token is set; then the token is required):
   GET  /shadowbook/health                      POST /shadowbook/accounts {address, balance?}
@@ -740,6 +745,9 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     let mut interrupt = signal(SignalKind::interrupt()).context("installing the SIGINT handler")?;
     let mut terminate =
         signal(SignalKind::terminate()).context("installing the SIGTERM handler")?;
+    if let Some(replay) = &cfg.replay {
+        check_replay(replay)?;
+    }
     // Binds first: a port clash fails here, before a recording session is created.
     let server = match Server::launch(cfg.clone()).await {
         Ok(s) => s,
@@ -795,7 +803,8 @@ async fn serve(args: ServeArgs) -> anyhow::Result<()> {
     if !loaded {
         eprintln!(
             "  warning: market metadata did not load from {}; orders are refused until it does.\n  \
-             Check your network, or run offline with --replay fixtures/ws/BTC.all.jsonl\n",
+             Check your network, or run offline on a recording with --replay \
+             (in a checkout: fixtures/ws/BTC.all.jsonl)\n",
             cfg.upstream_http
         );
     }
@@ -817,6 +826,49 @@ async fn stop(server: Server) -> anyhow::Result<()> {
     eprintln!("shutting down");
     server.shutdown().await?;
     Ok(())
+}
+
+/// Says what to do about a `--replay` path that cannot work, before anything starts. The
+/// README's `fixtures/ws/BTC.all.jsonl` exists only in a checkout, so a pip or binary install
+/// lands here first.
+fn check_replay(replay: &ReplayConfig) -> anyhow::Result<()> {
+    let recording = &replay.recording;
+    if !recording.exists() {
+        anyhow::bail!(
+            "the recording {} does not exist.\n\
+             `fixtures/ws/BTC.all.jsonl` is in a checkout of the repository. Installed with pip? \
+             The package carries the same recording:\n  \
+             shadowbook serve --replay \"$(python3 -c 'import shadowbook; print(shadowbook.recording())')\"\n\
+             Or record the market yourself: shadowbook record BTC --out data/markets",
+            recording.display()
+        );
+    }
+    let info = replay.info_fixtures.clone().unwrap_or_else(|| {
+        if recording.is_dir() {
+            recording.join("info")
+        } else {
+            sb_server::market::default_fixtures_dir(recording)
+        }
+    });
+    if info.is_dir() {
+        return Ok(());
+    }
+    if replay.info_fixtures.is_some() {
+        anyhow::bail!("--replay-info {} is not a directory", info.display());
+    }
+    if recording.is_dir() {
+        anyhow::bail!(
+            "{} is not a recording made by `shadowbook record`: it has no `info` directory.\n\
+             `shadowbook record --list {}` shows what a recording holds.",
+            recording.display(),
+            recording.display()
+        );
+    }
+    anyhow::bail!(
+        "a single-file recording needs the captured /info responses that go with it, and {} is \
+         not a directory.\nName them with --replay-info DIR (in a checkout: fixtures/info).",
+        info.display()
+    )
 }
 
 /// Turns the startup errors a new user is likely to hit into one actionable message.
@@ -924,12 +976,21 @@ enum McpClientsAction {
     /// Every named client (the default). Tokens are never shown.
     List,
     /// Adds a client to the clients file with a new random token, printed once.
-    Add { name: String },
+    Add {
+        /// The client's name: 1 to 64 letters, digits, `.`, `_` or `-`.
+        name: String,
+    },
     /// Gives a client a new token, printed once; the old one stops working.
-    Rotate { name: String },
+    Rotate {
+        /// The client's name, as `shadowbook mcp-clients` lists it.
+        name: String,
+    },
     /// Takes a client's token out of the clients file and moves its key and journal to
     /// `removed/` in the clients directory; the name gets a new account next time.
-    Remove { name: String },
+    Remove {
+        /// The client's name, as `shadowbook mcp-clients` lists it.
+        name: String,
+    },
 }
 
 fn expand_home(path: &str) -> PathBuf {
@@ -956,6 +1017,7 @@ async fn mcp(
     match http {
         Some(http) => {
             let mode = http.mode();
+            let listen = http.listen;
             if let Some(f) = http.clients_file.as_ref().filter(|f| f.too_open()) {
                 eprintln!(
                     "shadowbook mcp: warning: {} can be read by other users (chmod 600 it)",
@@ -977,10 +1039,24 @@ async fn mcp(
                 )
             })
             .await
-            .map_err(anyhow::Error::msg)
+            .map_err(|e| explain_mcp_http_error(e, listen))
         }
         None => sb_mcp::serve_stdio(cfg).await.map_err(anyhow::Error::msg),
     }
+}
+
+/// A port clash on `mcp --http` says which port and what to try, like `serve` does.
+fn explain_mcp_http_error(err: String, listen: SocketAddr) -> anyhow::Error {
+    // `serve_http` reports errors as text; the operating system's wording is the same on Linux
+    // and macOS.
+    if err.to_ascii_lowercase().contains("address already in use") {
+        let next = SocketAddr::new(listen.ip(), listen.port().wrapping_add(1));
+        return anyhow::anyhow!(
+            "{listen} is already in use (`shadowbook serve` itself listens on 127.0.0.1:3001).\n\
+             Serve MCP somewhere else: shadowbook mcp --http {next}"
+        );
+    }
+    anyhow::Error::msg(err)
 }
 
 fn report(session: Option<&str>, dir: &std::path::Path, json: bool) -> anyhow::Result<()> {

@@ -1372,6 +1372,8 @@ async fn resources_and_prompts_and_guardrails_that_say_what_fits() {
         .unwrap();
     let text = rules["result"]["contents"][0]["text"].as_str().unwrap();
     assert!(text.contains("max order notional (USDC): 100"), "{text}");
+    // No --coins limit must not read as "no coin is allowed".
+    assert!(text.contains("allowed coins: any"), "{text}");
     let account = s
         .handle(&rpc(
             4,
