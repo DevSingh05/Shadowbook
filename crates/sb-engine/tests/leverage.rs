@@ -923,7 +923,10 @@ fn a_book_that_cannot_absorb_the_liquidation_hands_it_to_the_backstop() {
     // The backstop takes the 0.1 at 49700 − 554.39645 = 49145.60355, rounded to 49145.6: the
     // closing loss overshoots the equity by 0.000355, which is written off.
     let f = fills_of(&fx).remove(0);
-    assert_eq!((f.px, f.dir.as_str()), (dec!(49145.6), "Liquidated Cross Long"));
+    assert_eq!(
+        (f.px, f.dir.as_str()),
+        (dec!(49145.6), "Liquidated Cross Long")
+    );
     assert!(!f.crossed);
     assert_eq!(ev.balance_adjustment, dec!(0.000355));
     let rejected = updates_of(&fx).into_iter().any(|o| {

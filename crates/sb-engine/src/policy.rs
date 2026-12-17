@@ -437,23 +437,43 @@ pub fn band_reference_px(mark: Option<Px>, oracle: Option<Px>, fallback: Option<
     mark.or(oracle).or(fallback)
 }
 
-/// True when `px` is outside the band around `reference`. Below the reference the band is 80% of
-/// it (exactly 80% passes). Above, "80% away" is measured from the order price: the node admits
-/// `px / reference - 1 <= 1 / (1 - 0.8) - 1`, i.e. up to 5x the reference (release #115 band gate,
-/// github.com/lalalune/hyperliquid-source `RE-004-order-band-gates-115`). Mainnet agrees: an
-/// open HYPE ask at 150.0 was placed when HYPE traded near 62.3 (2.4x) and a MELANIA ask at 0.37
-/// near 0.195 (1.9x), both refused by a symmetric 80% band (`frontendOpenOrders` and
-/// `candleSnapshot`, read 2026-12-16).
-pub fn outside_price_band(px: Px, reference: Px) -> bool {
+/// True when an order on `side` at `px` is outside the band around `reference`, which only bounds
+/// the aggressive direction: a buy above `5×` the reference (the node admits
+/// `px / reference − 1 <= 1 / (1 − 0.8) − 1`, so exactly 5x passes), a sell at or below `0.2×`
+/// (the node's lower edge `0.8 > |r|` is strict). Release #115 band gate, github.com/lalalune/
+/// hyperliquid-source `RE-004-order-band-gates-115`.
+///
+/// Passive orders are not bounded. [LIVE] (`frontendOpenOrders`, `historicalOrders` and
+/// `candleSnapshot`, 2026-12-16), from accounts that are neither exempt nor special (`userRole`
+/// `user`): SOL bids resting at 5.0 placed when SOL traded at 54.8–55.6 (0.09×), at 10.0 near
+/// 53.9 (0.186×) and at 10.1 near 54 (0.184–0.188×); an ONDO bid at 0.029 (0.12×); asks at
+/// 1.9–4.3× (MELANIA, HYPE). A resting order far on the passive side can only be seen this way;
+/// that the aggressive side is still refused rests on the gate and ccxt's error string, since a
+/// refused order leaves no trace in public data.
+pub fn outside_price_band(side: Side, px: Px, reference: Px) -> bool {
     if reference <= Decimal::ZERO {
         return false;
     }
-    if px >= reference {
-        px * (Decimal::ONE - PRICE_BAND) > reference
-    } else {
-        reference - px > reference * PRICE_BAND
+    match side {
+        Side::Bid => px * (Decimal::ONE - PRICE_BAND) > reference,
+        Side::Ask => reference - px >= reference * PRICE_BAND,
     }
 }
+
+/// Accounts the perp band gate admits without a check: the node's exemption test (binary
+/// `0x421a520`, called through GOT slot `0x64e5ae8` before the band) compares the user with these
+/// eight 20-byte constants. Their mainnet `userRole` (2026-12-16): HLP and its Strategy A and B
+/// children are vaults, two are plain users, three are unknown to `userRole` (`missing`).
+pub const PRICE_BAND_EXEMPT: [&str; 8] = [
+    "0x010461c14e146ac35fe42271bdc1134ee31c703a",
+    "0x31ca8395cf837de08b24da3f660e77761dfb974b",
+    "0x768484f7e2ebb675c57838366c02ae99ba2a9b08",
+    "0xc64cc00b46101bd40aa1c3121195e85c0b0918d8",
+    "0x07bed5c08306e026797e5ea93c293abc5673c2ad",
+    "0x93e2551d821dda1080a372f0b04b86468320333d",
+    "0xa15099a30bbf2e68942d6f4c43d70d04faeab0a0",
+    "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303",
+];
 
 /// The per-order oracle check (`Order price too far from oracle`, `oracleRejected`, section 4.1)
 /// is not applied: its threshold is not documented, and any threshold Shadowbook picked would

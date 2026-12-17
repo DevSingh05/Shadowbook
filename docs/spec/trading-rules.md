@@ -287,16 +287,34 @@ rule against mark covers every realistic client.
 **The band is not symmetric.** The node's band gate (release #115, reconstructed from the binary in
 github.com/lalalune/hyperliquid-source, `research/work-items/RE-004-order-band-gates-115`) admits
 `r = px / ref − 1` when `0.8 > |r|`, or when `r > 0` and `r ≤ 1 / (1 − 0.8) − 1 = 4`: "80% away"
-is measured from the order price above the reference, so an order may sit up to **5×** the
-reference, and down to 0.2× below it. Live evidence (`frontendOpenOrders` of leaderboard accounts
-and `candleSnapshot`, 2026-12-16): resting HYPE asks at 143.62–150.0 placed when HYPE traded near
-62.3 (2.3–2.4×), and a MELANIA ask at 0.37 placed when it traded at most 0.195 (1.9×). Shadowbook
-refuses above 5× and below 0.2× the reference.
+is measured from the order price above the reference, so the upper edge is **5×** (inclusive) and
+the lower edge 0.2× (strict).
 
-Unexplained: a SOL bid at 10.0 was placed (GTC, plain user) when SOL traded near 53.9, i.e. 0.186×,
-below the 0.2× edge. The node calls an exemption test before the band and the vote key is named
-`max_order_distance_from_anchor`, so the reference may be an anchor price rather than the mark, or
-some orders may be exempt; neither is modelled.
+**Only the aggressive side is bounded.** Live open orders (`frontendOpenOrders` of about 1,800
+leaderboard accounts, `historicalOrders`, and `candleSnapshot` at each order's timestamp,
+2026-12-16) show passive orders far past both edges, from accounts with `userRole` `user` that are
+not on the exemption list:
+
+| Account | Order | Price when placed | Ratio |
+| --- | --- | --- | --- |
+| `0x469e…58a5` | SOL bid 5.0 (ladder 5.0–11.15) | 54.8–55.6 (15 m candle) | 0.090–0.091× |
+| `0x469e…58a5` | SOL bid 10.0 | 53.82–53.98 (1 m) | 0.185–0.186× |
+| `0x601c…4f54` | SOL bid 10.1 | 53.8–54.8 (15 m) | 0.184–0.188× |
+| `0x601c…4f54` | ONDO bid 0.029 | 0.234–0.236 (15 m) | 0.123× |
+| several | asks at 1.9–4.3× (MELANIA, HYPE) | | inside 5× anyway |
+
+A resting order can only show the passive side (a buy far above the market fills at once), and a
+refused order leaves no public trace, so the aggressive edges rest on the gate and on ccxt's error
+string. Shadowbook refuses a buy above 5× the reference and a sell at or below 0.2× of it, and
+admits any passive price.
+
+**Exempt accounts.** Before the band the perp gate calls an exemption test (binary `0x421a520`,
+GOT slot `0x64e5ae8`) that compares the user with eight hard-coded addresses and admits a match
+without the band. Their mainnet `userRole`: HLP `0xdfc2…f303` and its children Strategy A
+`0x0104…703a` and Strategy B `0x31ca…974b` (vaults); `0x7684…9b08` and `0xc64c…18d8` (users);
+`0x07be…c2ad`, `0x93e2…333d`, `0xa150…a0b0` (`missing`). Shadowbook exempts the same eight
+(`policy::PRICE_BAND_EXEMPT`); a paper account can only be one of them by opening it at that
+address. Neither SOL bidder above is on the list, so the exemption does not explain them.
 
 ### 4.2 Maximum order value
 

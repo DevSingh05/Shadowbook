@@ -36,13 +36,22 @@ pub struct FeeRates {
 
 impl Engine {
     /// The whole-request error of trading-rules 4.1 when any order's limit price is more than 80%
-    /// away from its coin's reference price.
+    /// away from its coin's reference price on the aggressive side
+    /// ([`policy::outside_price_band`]). Perp orders of [`policy::PRICE_BAND_EXEMPT`] accounts
+    /// are not checked.
     pub(crate) fn price_band_error<'a>(
         &self,
+        account: &str,
         mut orders: impl Iterator<Item = &'a OrderRequest>,
     ) -> Option<CommandOutcome> {
+        let exempt = policy::PRICE_BAND_EXEMPT
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(account));
         orders
             .any(|o| {
+                if exempt && !self.is_spot(&o.coin) {
+                    return false;
+                }
                 let m = self.markets.get(&o.coin);
                 policy::band_reference_px(
                     m.and_then(|m| m.mark_px),
@@ -51,7 +60,7 @@ impl Engine {
                 )
                 // A price that is not positive is the per-order `Order has invalid price.`.
                 .is_some_and(|r| {
-                    o.limit_px > Decimal::ZERO && policy::outside_price_band(o.limit_px, r)
+                    o.limit_px > Decimal::ZERO && policy::outside_price_band(o.side, o.limit_px, r)
                 })
             })
             .then(|| CommandOutcome::Error(policy::ERR_PRICE_BAND.into()))

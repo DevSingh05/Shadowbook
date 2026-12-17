@@ -1230,7 +1230,7 @@ impl Engine {
                 if orders.is_empty() {
                     return CommandOutcome::Error(policy::ERR_ORDERS_EMPTY.into());
                 }
-                if let Some(e) = self.price_band_error(orders.iter()) {
+                if let Some(e) = self.price_band_error(&account, orders.iter()) {
                     return e;
                 }
                 self.place_batch(account, orders, grouping, builder, hash, fx)
@@ -1297,7 +1297,7 @@ impl Engine {
                 CommandOutcome::Cancel(out)
             }
             Command::Modify(m) => {
-                if let Some(e) = self.price_band_error(std::iter::once(&m.order)) {
+                if let Some(e) = self.price_band_error(&account, std::iter::once(&m.order)) {
                     return e;
                 }
                 CommandOutcome::Modify(vec![self.modify(account, m, hash, fx)])
@@ -1306,7 +1306,8 @@ impl Engine {
                 if modifies.is_empty() {
                     return CommandOutcome::Error(policy::ERR_EMPTY_BATCH.into());
                 }
-                if let Some(e) = self.price_band_error(modifies.iter().map(|m| &m.order)) {
+                if let Some(e) = self.price_band_error(&account, modifies.iter().map(|m| &m.order))
+                {
                     return e;
                 }
                 CommandOutcome::Modify(

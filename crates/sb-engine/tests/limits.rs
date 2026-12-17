@@ -61,18 +61,26 @@ fn modify(h: &mut H, target: OrderRef, order: OrderRequest, always_place: bool) 
 fn price_band_is_eighty_percent_of_the_mark_and_rejects_the_whole_request() {
     let mut h = H::new();
     h.open(A, dec!(10000));
-    // Edges inside the band rest (a sell far above the asks, a buy far below the bids).
+    // The passive side is not bounded: a sell far above the asks and a buy far below the bids
+    // rest (mainnet rests SOL bids at 0.09x).
     h.resting(
         A,
-        limit(BTC, Side::Ask, dec!(295595), dec!(0.001), Tif::Gtc),
+        limit(BTC, Side::Ask, dec!(600000), dec!(0.001), Tif::Gtc),
     );
-    h.resting(A, limit(BTC, Side::Bid, dec!(11824), dec!(0.001), Tif::Gtc));
-    for px in [dec!(295596), dec!(11823)] {
-        let side = if px > dec!(59119) {
-            Side::Ask
-        } else {
-            Side::Bid
-        };
+    h.resting(A, limit(BTC, Side::Bid, dec!(5000), dec!(0.002), Tif::Gtc));
+    // The aggressive side: a buy up to 5x the mark (59119) passes the band, above it is refused;
+    // a sell must stay strictly above 0.2x.
+    assert!(!policy::outside_price_band(
+        Side::Bid,
+        dec!(295595),
+        dec!(59119)
+    ));
+    assert!(!policy::outside_price_band(
+        Side::Ask,
+        dec!(11824),
+        dec!(59119)
+    ));
+    for (side, px) in [(Side::Bid, dec!(295596)), (Side::Ask, dec!(11823))] {
         let (o, fx) = h.cmd(
             A,
             order_cmd(vec![limit(BTC, side, px, dec!(0.001), Tif::Gtc)]),
@@ -89,7 +97,7 @@ fn price_band_is_eighty_percent_of_the_mark_and_rejects_the_whole_request() {
         A,
         order_cmd(vec![
             limit(BTC, Side::Bid, dec!(59000), dec!(0.001), Tif::Gtc),
-            limit(BTC, Side::Ask, dec!(300000), dec!(0.001), Tif::Gtc),
+            limit(BTC, Side::Ask, dec!(10000), dec!(0.001), Tif::Gtc),
         ]),
     );
     assert_eq!(o, CommandOutcome::Error(BAND.into()));
@@ -101,7 +109,7 @@ fn price_band_is_eighty_percent_of_the_mark_and_rejects_the_whole_request() {
         Command::BatchModify {
             modifies: vec![ModifyRequest {
                 target: OrderRef::Oid(oid),
-                order: limit(BTC, Side::Bid, dec!(11000), dec!(0.001), Tif::Gtc),
+                order: limit(BTC, Side::Bid, dec!(300000), dec!(0.001), Tif::Gtc),
                 always_place: false,
             }],
         },
@@ -120,13 +128,48 @@ fn price_band_reference_prefers_mark_then_oracle() {
         policy::band_reference_px(None, Some(dec!(2)), Some(dec!(3))),
         Some(dec!(2))
     );
-    // Above the reference: up to 5x. A symmetric band would refuse 180.01; mainnet rests asks
-    // at 2.4x the mark (policy::outside_price_band).
-    assert!(!policy::outside_price_band(dec!(180.01), dec!(100)));
-    assert!(!policy::outside_price_band(dec!(500), dec!(100)));
-    assert!(policy::outside_price_band(dec!(500.01), dec!(100)));
-    assert!(!policy::outside_price_band(dec!(20), dec!(100)));
-    assert!(policy::outside_price_band(dec!(19.99), dec!(100)));
+    // A buy: up to 5x inclusive. A sell: above 0.2x, strictly (the node's lower edge).
+    assert!(!policy::outside_price_band(Side::Bid, dec!(500), dec!(100)));
+    assert!(policy::outside_price_band(
+        Side::Bid,
+        dec!(500.01),
+        dec!(100)
+    ));
+    assert!(!policy::outside_price_band(
+        Side::Ask,
+        dec!(20.01),
+        dec!(100)
+    ));
+    assert!(policy::outside_price_band(Side::Ask, dec!(20), dec!(100)));
+    // The passive side is never outside.
+    assert!(!policy::outside_price_band(Side::Bid, dec!(1), dec!(100)));
+    assert!(!policy::outside_price_band(
+        Side::Ask,
+        dec!(100000),
+        dec!(100)
+    ));
+}
+
+/// The node's exemption test admits eight hard-coded accounts (HLP among them) without the band;
+/// everyone else is still checked.
+#[test]
+fn hard_coded_accounts_skip_the_perp_price_band() {
+    let mut h = H::new();
+    let hlp = "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303";
+    h.open(hlp, dec!(100000));
+    h.open(A, dec!(100000));
+    let far = || {
+        order_cmd(vec![limit(
+            BTC,
+            Side::Bid,
+            dec!(300000),
+            dec!(0.001),
+            Tif::Ioc,
+        )])
+    };
+    assert_eq!(h.cmd(A, far()).0, CommandOutcome::Error(BAND.into()));
+    assert_ne!(h.cmd(hlp, far()).0, CommandOutcome::Error(BAND.into()));
+    assert!(policy::PRICE_BAND_EXEMPT.contains(&hlp));
 }
 
 // =============================================================================================
