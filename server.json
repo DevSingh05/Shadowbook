@@ -44,8 +44,8 @@
     },
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/DevSingh05/Shadowbook/releases/download/v0.1.0/shadowbook-0.1.0.mcpb",
-      "fileSha256": "49b0a37572db3d988a766f79efd42a612e8f4b8248994f4ebce04540e965fe4e",
+      "identifier": "https://github.com/DevSingh05/Shadowbook/releases/download/v0.1.1/shadowbook-0.1.1.mcpb",
+      "fileSha256": "7bf34c4e1fc7d8019a2f96b2b5d4d3e913fa3ed747c3926e8761be5e157a0cd6",
       "transport": {
         "type": "stdio"
       }
