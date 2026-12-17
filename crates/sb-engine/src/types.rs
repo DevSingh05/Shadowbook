@@ -958,6 +958,14 @@ pub struct Fill {
     pub twap_id: Option<u64>,
 }
 
+impl Fill {
+    /// Everything the fill cost: the exchange fee plus the builder fee. Mainnet's fill `fee`
+    /// is this total, with the builder's share repeated in `builderFee`.
+    pub fn total_fee(&self) -> Usd {
+        self.fee + self.builder_fee.unwrap_or_default()
+    }
+}
+
 /// The `liquidation` object of a fill (trading-rules 11.3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FillLiquidation {

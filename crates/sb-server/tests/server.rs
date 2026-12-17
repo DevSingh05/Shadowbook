@@ -866,6 +866,53 @@ async fn builder_fields_are_accepted_unless_strict() {
         .info(json!({"type": "userFills", "user": w.address}))
         .await;
     assert!(fills[0]["builderFee"].is_string(), "{fills}");
+    // As on mainnet, `fee` is the whole charge: the 4.5 bp taker fee plus the builder's 5 bp
+    // (f is in tenths of a basis point), with `builderFee` repeating the builder's share.
+    let d = |v: &Value| {
+        v.as_str()
+            .unwrap()
+            .parse::<rust_decimal::Decimal>()
+            .unwrap()
+    };
+    let ntl = d(&fills[0]["px"]) * d(&fills[0]["sz"]);
+    let builder_fee = d(&fills[0]["builderFee"]);
+    assert_eq!(
+        builder_fee,
+        (ntl * "0.0005".parse::<rust_decimal::Decimal>().unwrap()).trunc_with_scale(6)
+    );
+    assert_eq!(
+        d(&fills[0]["fee"]),
+        (ntl * "0.00045".parse::<rust_decimal::Decimal>().unwrap()).trunc_with_scale(6)
+            + builder_fee,
+        "{fills}"
+    );
+    // Key order as on mainnet: `builderFee` right after `fee`.
+    let raw = t
+        .http
+        .post(format!("{}/info", t.base))
+        .json(&json!({"type": "userFills", "user": w.address}))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        raw.contains(r#"","builderFee":""#)
+            && raw.contains(r#"","tid":"#)
+            && raw.find("\"builderFee\"") < raw.find("\"tid\""),
+        "{raw}"
+    );
+    // The account paid exactly that.
+    let ch = t
+        .info(json!({"type": "clearinghouseState", "user": w.address}))
+        .await;
+    let upnl = d(&ch["assetPositions"][0]["position"]["unrealizedPnl"]);
+    assert_eq!(
+        d(&ch["marginSummary"]["accountValue"]),
+        rust_decimal::Decimal::from(10_000) + upnl - d(&fills[0]["fee"]),
+        "{ch}"
+    );
     assert_eq!(
         t.info(json!({"type": "maxBuilderFee", "user": w.address, "builder": builder}))
             .await,

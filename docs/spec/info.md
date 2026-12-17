@@ -528,13 +528,12 @@ Response: array, **newest first**, at most 2000 rows.
 ```
 { "coin": str, "px": str-num, "sz": str-num, "side": "B"|"A", "time": ms, "startPosition": str-num,
   "dir": str, "closedPnl": str-num, "hash": str (0x + 64 hex), "oid": int, "crossed": bool,
-  "fee": str-num, "tid": int,
+  "fee": str-num, "builderFee"?: str-num, "tid": int,
   "cloid"?: str, "liquidation"?: { "liquidatedUser": addr, "markPx": str-num, "method": "market"|... },
-  "builderFee"?: str-num,
   "feeToken": str, "twapId": int|null }
 ```
 
-- Key order matters for byte fidelity: optional `cloid` and `liquidation` sit between `tid` and `feeToken`. `cloid` is absent (not null) when the order had none. `builderFee` is absent when zero [DOCS; not seen live, position in the object UNVERIFIED].
+- Key order matters for byte fidelity: optional `cloid` and `liquidation` sit between `tid` and `feeToken`. `cloid` is absent (not null) when the order had none. `builderFee` is absent when zero and sits right after `fee`; `fee` is the whole charge, the builder fee included, and `builderFee` repeats the builder's share [LIVE 2026-12-16: five addresses' builder fills; 0xf8b5... paid `fee` 0.004869 = 0.001623 at its maker rate + `builderFee` 0.003246].
 - `dir` values seen: `Open Long`, `Close Long`, `Open Short`, `Close Short`, `Long > Short` (flip), `Buy`, `Sell` (spot), `Spot Dust Conversion`, `Net Child Vaults`. `Short > Long` is expected by symmetry (UNVERIFIED).
 - `crossed`: true = taker. `fee` is in `feeToken` (`USDC` for perps and spot sells; the base token for spot buys, e.g. `HYPE`, `PURR`). Maker fills can have `fee: "0.0"`; rebates are negative.
 - `startPosition` is the signed position before the fill; for spot it is the base balance.
@@ -808,6 +807,6 @@ No type is safe to proxy with the caller's address: a paper user's real mainnet 
 1. 429 response for the IP weight limit (body, headers, `Retry-After`): not provoked.
 2. `openOrders`: does a `cloid` key appear when the order has one, and are HIP-3 orders listed without `dex`?
 3. Isolated-position `leverage` object and a populated HIP-3 `clearinghouseState`: no live sample.
-4. Non-zero `maxBuilderFee` and `builderFee` on fills: docs only. A populated `subAccounts` body and `userRole` `subAccount` were seen live on testnet but are not saved as fixtures.
+4. Non-zero `maxBuilderFee`: docs only (`builderFee` on fills was seen live, 5.x `userFills`). A populated `subAccounts` body and `userRole` `subAccount` were seen live on testnet but are not saved as fixtures.
 5. `exchangeStatus.specialStatuses` when non-null.
 6. Whether rate-limit weights are enforced exactly as documented (not measured).
