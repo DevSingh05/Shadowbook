@@ -1,0 +1,27 @@
+ ◆ SHADOWBOOK  / BTC-PERP · paper exchange on a recording (offline)  ▶ REPLAY   recording finished · book frozen at its end                               account 0xababab…abab
+   Overview    Order book    Fills    Accounts    Leaderboard    Account detail    Health & chaos    Customize    Help
+ Window   Day    Week    Month    All time       0xabababababababababababababababababababab · 1 agent wallet
+ Equity paper USDC                           PnL all time                                Volume all time · USDC                      Rank of 4 by PnL
+ █▀█ █▀█   █▀█ █▀█ ▀▀█   ▀▀█ ▀▀█                    ▀▀▀▀██    ▀▀▀▀██ ▀▀▀▀██              ██▀▀▀▀ ██▀▀██ ▄▄██                          ▀▀▀▀██
+ █▀█ ▀▀█   ▀▀█ ▀▀█   █     █ ▀▀█             ▀▀▀▀▀▀ ██▀▀▀▀    ██▀▀▀▀     ██              ▀▀▀▀██ ▀▀▀▀██   ██                          ▀▀▀▀██
+ ▀▀▀ ▀▀▀ █ ▀▀▀ ▀▀▀   ▀ ▀   ▀ ▀▀▀                    ▀▀▀▀▀▀ ▀▀ ▀▀▀▀▀▀     ▀▀              ▀▀▀▀▀▀ ▀▀▀▀▀▀ ▀▀▀▀▀▀                        ▀▀▀▀▀▀
+ withdrawable 89,871.48 · margin 126.25      roi -0.0025% · deposits are not profit      1 fill · chart: fills per 10s               no display name
+  ▁▁▄▆▆███▇▇▅▂▂                 ▁▄▄▇▇███      ▁▁▄▆▆███▇▇▅▂▂                 ▁▄▄▇▇███     ████████████████████                        ███████▁▁▁▁▁▁▁▁▁▁▁▁▁
+ ▅█████████████▇▃▃           ▂▆▆████████▅    ▅█████████████▇▃▃           ▂▆▆████████▅    ████████████████████                        ████████████████████▆▆▆▆▆▆▆▆▆▆▆▆▆
+ ██████████████████▅▅▄▄▃▃▃▅▇▇████████████    ██████████████████▅▅▄▄▃▃▃▅▇▇████████████    ████████████████████▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃    █████████████████████████████████▃▃▃▃▃▃▃
+
+
+ Equity  all time · 2026-11-20 16:56 to 2026-11-20 22:56 UTC · high 90,049.39 · low 89,950.47                  Challenge rules   IN CHALLENGE
+               ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                                                                  ▀▀▀▀▀▀▀▀▀  max daily loss   ░░░░░░░░░░░░░░░░░░░░░░░░░        2.27 of 500.00
+      ▀▀▀▀█▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀█▀▀▀▀▀                                                ▀▀▀▀█▀▀▀▀▀▀▀▀▀▀▀▀█  max drawdown    █░░░░░░░░░░░░░░░░░░░░░░░░     42.27 of 1,000.00
+ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀█▀▀▀▀▀                                  █▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀█  profit target    ░░░░░░░░░░░░░░░░░░░░░░░░░        0.00 of 800.00
+ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀█▀▀▀▀             ▀▀▀▀▀▀▀▀▀█▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀  equity 89,997.73 · start 90,000.00 · peak 90,040.00
+ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀  day start 90,000.00 · pnl -2.27
+ PnL  26 samples · one every 15 minutes of exchange time, and now                                              since 2026-11-20 16:56
+ ▁▁▁▁▁▃▃▃▃▅▅▅▅▅▇▇▇▇█████████▇▇▇▇▇▆▆▆▆▄▄▄▄▄▂▂▂▂                                        ▁▁▁▁▁▄▄▄▄▆▆▆▆▆▇▇▇▇████▁
+ ██████████████████████████████████████████████████▅▅▅▅▄▄▄▄▂▂▂▂▂▂▂▂▂▂▂▂▂▂▃▃▃▃▅▅▅▅▅▇▇▇▇███████████████████████
+
+ Positions · 1  all coins                                  Open orders · 2  all coins                                Recent fills  1 on all coins · newest first
+ coin        size     entry      uPnL      liq  lev        coin      side        size       price  type              time     coin    direction         size  closed PnL
+ ETH          0.5    2510.4     +7.30   1702.2  10x        BTC       buy         0.01     59122.0  Limit             22:56:31 BTC     Close Short       0.01       -2.00
+                                                           ETH       sell         0.5      2450.0  Stop Market

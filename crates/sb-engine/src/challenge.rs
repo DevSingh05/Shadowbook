@@ -140,29 +140,7 @@ pub const ERR_CHALLENGE_LIMIT: &str = "Shadowbook: challenge limits must be posi
 impl Engine {
     /// Challenge equity of an account (see the module documentation).
     pub(crate) fn challenge_equity_of(&self, acct: &Account) -> Usd {
-        let mut equity = self.totals_in(acct, "").account_value();
-        for (token, b) in &acct.spot {
-            if b.total.is_zero() {
-                continue;
-            }
-            if token == "USDC" {
-                equity += b.total;
-                continue;
-            }
-            let px = self
-                .assets
-                .iter()
-                .find(|(_, m)| {
-                    m.spot
-                        .as_ref()
-                        .is_some_and(|p| p.base.name == *token && p.quote.name == "USDC")
-                })
-                .and_then(|(coin, _)| self.reference_px(coin));
-            if let Some(px) = px {
-                equity += b.total * px;
-            }
-        }
-        equity
+        self.totals_in(acct, "").account_value() + self.spot_value_of(acct)
     }
 
     /// Challenge equity of `address`, `None` for an unknown account.

@@ -1485,8 +1485,11 @@ async fn admin_api() {
 
 #[tokio::test]
 async fn state_survives_a_restart() {
-    let dir =
-        std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("snapshot-{}", nonce()));
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "snapshot-{}-{}",
+        std::process::id(),
+        nonce()
+    ));
     let mut cfg = config();
     cfg.data_dir = Some(dir.clone());
     let w = Wallet::new(16, Source::Testnet);

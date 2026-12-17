@@ -1,5 +1,5 @@
  ◆ SHADOWBOOK  / BTC-PERP · paper exchange on a recording (offline)  ▶ REPLAY   recording finished · book frozen at its end                               account 0xababab…abab
-   Overview    Order book    Fills    Accounts    Health & chaos    Customize    Help
+   Overview    Order book    Fills    Accounts    Leaderboard    Account detail    Health & chaos    Customize    Help
    BTC
  How your BTC fills happened  0 waited in the queue (maker) · 1 walked the book (taker)
   █████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████████

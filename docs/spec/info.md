@@ -620,6 +620,44 @@ No activity: same 8 periods, each with 11 evenly spaced points of `"0.0"` and `"
 
 Weight 20. Fixtures: `portfolio`, `portfolio__empty`.
 
+What the numbers are, measured on mainnet on 2026-12-16 (`portfolio` of 30 public addresses,
+the leaderboard file `stats-data.hyperliquid.xyz/Mainnet/leaderboard` and `userFillsByTime`,
+fetched within minutes; two are kept in `fixtures/portfolio`) [LIVE]:
+
+- The plain windows value the whole account: every perp dex, spot (USDC and each token at its
+  price) and vault shares. An address with no perp, 0.32 spot USDC and 317971.66 in HLP shows
+  337899.83 (spot tokens make up the rest). The `perp*` windows value every perp dex: a
+  first-dex value of 15000.794492 and an `xyz` value of 0.009352 show as 15000.803844.
+  Sub-accounts are not included.
+- Each window's `pnlHistory` starts at `"0.0"` at its first point and `accountValue - pnl` moves
+  only with deposits, withdrawals and transfers; PnL of the window = last point's PnL.
+- `vlm` is the sum over the account's fills since the window's first point, taker and maker, of
+  `px × sz` rounded down to the cent: 147 fills of one week give 694478.06, the `vlm` shown, where
+  the unrounded sum is 694478.73. For 13 of 14 active addresses the `day` `vlm` equals the fills
+  since the window's first point; for two of them that is not the fills of the last 24 hours and
+  for three not the fills of the UTC days the window touches. `perp*` windows count perp fills
+  only (builder dexes included).
+
+The leaderboard row of an address (`windowPerformances` per window) [LIVE]:
+
+- `accountValue` is the plain (whole-account) value, with every sub-account's added: a master
+  whose own `portfolio` value is 2.07M has 57.7M on the leaderboard, and none of its 50
+  sub-accounts has a row. Vaults have rows (HLP does).
+- `pnl` is the window PnL of whichever series, plain or `perp`, made more. Of five addresses
+  without sub-accounts (20 windows), every row follows the series with the larger PnL; its
+  implied capital (`pnl / roi`) equals that series' peak capital to the cent in 11 windows, the
+  PnL and ROI are 0 in 3, the price moved between the two fetches in 2, and for one address the
+  capital is exactly 100.0 above in all four windows.
+- `roi` is that PnL over the most capital the series had at work in the window,
+  `roi = pnl / max over its points of (accountValue - pnl)`, rounded to 10 decimals. 0x57cf...
+  had an all-time perp PnL of -137527.91 and a peak of 148010.89 of capital, so -0.9291742655,
+  where the value now (0) less the PnL would give -1.0. Where no withdrawal happened the peak is
+  the capital now, `accountValue - pnl` (7776 of 46742 all-time rows).
+- `vlm` is the plain series' volume (spot fills included) whichever series the PnL came from.
+- `roi` is `"0.0"` when the PnL is 0 or rounds to 0 at 10 decimals.
+
+Shadowbook reproduces these from its samples ([`sb_server::portfolio`], `docs/configuration.md`).
+
 ### 5.13 `extraAgents`
 
 Request: `{"type":"extraAgents","user":addr}`.
@@ -730,7 +768,7 @@ Everything not listed in a per-type table follows 1.4 mechanically. Confirmed li
 | `userFunding` | b | Stored rows; the rate applied when the row is created comes from upstream funding. |
 | `userFees` | c | `dailyUserVlm[].exchange` and `feeSchedule` from upstream; user volumes and rates from paper state. |
 | `userRateLimit` | b | `10000 + floor(paper cumVlm)`. |
-| `portfolio` | b | First perp dex value and session PnL (value less start less net deposits), sampled every 15 min of exchange time, thinned to 2 h after a day, 12 h after a week, daily after a month, plus the current point. Each window starts at its last sample at or before the window start, and its PnL is measured from there. When the account's history begins inside the window (and always for `allTime`), the PnL is measured from the account's start. `perp*` windows repeat the same series. History restarts with the session. |
+| `portfolio` | b | Two series as on mainnet: the plain windows value perps, spot (tokens at their USDC pair's price, HIP-4 shares included) and vault shares, the `perp*` windows every perp dex. PnL is value less start less net flows, kept per series by the session ledger (a move between the account's own balances is no flow for the plain series; spot and vault moves are flows for `perp*`). Volume: every fill since the window's first point at `px × sz` rounded down to the cent, perp fills only for `perp*`. Sampled every 15 min of exchange time, thinned to 2 h after a day, 12 h after a week, daily after a month, plus the current point. Each window starts at its last sample at or before the window start, and its PnL and volume are measured from there. When the account's history begins inside the window (and always for `allTime`), they are measured from the account's start. History restarts with the session. |
 | `extraAgents` | b | Paper agent registry (`approveAgent`). |
 | `userRole` | b | `missing` / `user` / `agent` / `subAccount` / `vault` from paper registry. |
 | `maxBuilderFee` | b | Paper approvals (`approveBuilderFee`); `0` by default. |

@@ -1,0 +1,13 @@
+# Only the sources the build needs; keeps the context small and the layer cache stable.
+target/
+data/
+archive/
+.git/
+.github/
+.research/
+**/node_modules/
+**/__pycache__/
+*.log
+.env
+.env.*
+tools/compat/rust-sdk/target/

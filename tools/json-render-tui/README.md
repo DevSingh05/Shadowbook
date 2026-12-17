@@ -1,7 +1,8 @@
 # Terminal dashboard
 
 A live terminal view of a running Shadowbook server: the mirrored order book, the account, its
-orders with their place in the queue, and its fills. Built with
+orders with their place in the queue, and its fills; and, for a server with many bots or agents
+on it, a leaderboard of every account and a detail page for any one of them. Built with
 [`@json-render/tui`](https://github.com/vercel-labs/json-render): every second the app reads the
 server and rebuilds the whole screen as a JSON spec, which json-render draws.
 
@@ -23,11 +24,16 @@ npm start
 | `SB_USER` | the newest account | Start on this address |
 | `SB_COINS` | `BTC,ETH,SOL` | Coins offered by the switcher |
 | `SB_COIN` | the first of `SB_COINS` | Coin shown at start |
+| `SB_WINDOW` | `allTime` | Leaderboard and Account detail window: `day`, `week`, `month` or `allTime` |
+| `SB_SORT` | `pnl` | Leaderboard order: `pnl`, `roi`, `vlm` or `accountValue` |
 
 Use a wide terminal: it is laid out for about 160 columns. Colours need a true-colour terminal.
 
 `npm run frame` (or `node app.ts --headless [tab]`) prints one frame as text and exits, which is
-how the layout is checked without a terminal. `KEYS=tab,right` presses keys first.
+how the layout is checked without a terminal. `KEYS=tab,right` presses keys first. `npm run html
+-- [tab]` prints the frame as an HTML page with its colours, each cell a fixed box, for a browser
+to screenshot; `docs/img/dashboard-leaderboard.png` and `dashboard-account.png` were made that way
+from the test fixtures.
 
 ## What is on screen
 
@@ -37,12 +43,24 @@ how the layout is checked without a terminal. `KEYS=tab,right` presses keys firs
 | Order book | 20 levels a side, a depth chart, bid/ask imbalance, spread history |
 | Fills | Queue fills against book-walk fills, the trade tape, every fill with fee and closed PnL |
 | Accounts | Every paper account; selecting one moves the whole dashboard to it. Buttons add paper USDC |
-| Health & chaos | Feed status, gaps, the recording, and buttons that inject faults. The page turns red while chaos is on |
+| Leaderboard | Every account ranked by PnL, ROI, volume or account value over a day, a week, a month or all time, from `GET /shadowbook/leaderboard`. Tiles for the account count (how many are up and down), total PnL, total volume and the leader; a bar per account either side of zero, or the best and the worst when they do not all fit. Selecting a row moves the whole dashboard to that account |
+| Account detail | The selected account in the same window: equity, window PnL, volume and rank; equity and PnL curves from `/info` `portfolio`; positions, open orders and recent fills on every coin, not only the one on screen; its agent wallets; and its challenge rules from `GET /shadowbook/accounts/<addr>/rules`, each limit as a gauge of how much is used, with the breach message when the account is locked |
+| Health & chaos | Feed status, the primary and standby upstream connections, gaps, the recording, every fault injection setting with how often it fired, and buttons that inject faults. The page turns red while any chaos is on |
 | Customize | Tick which of 18 metrics the Overview shows |
 | Help | What each part of Shadowbook does |
 
 Keys: `←` `→` switch tabs, `Tab` moves to the next control (the coin switcher is the first one
-after the tabs), `↑` `↓` move in lists, `Space` or `Enter` presses, `Ctrl+C` quits.
+after the tabs; on Leaderboard the window, then the sort, then the table), `↑` `↓` move in lists,
+`Space` or `Enter` presses or picks the highlighted row, `Ctrl+C` quits.
+
+## Many bots on one server
+
+The leaderboard is one request a second however many accounts there are: each row carries every
+window's PnL, ROI and volume, so changing the window or the sort redraws at once without asking
+the server again. The order is the server's: highest first, ties by address. For the selected
+account each poll adds two requests, `portfolio` and `rules`. Against a server
+from before these routes the leaderboard ranks `GET /shadowbook/accounts` by session PnL and says
+so, and the challenge panel says it needs a newer server.
 
 ## The queue bar
 
@@ -67,6 +85,8 @@ The shaded band spans the optimistic and pessimistic bounds. The vertical
 marker shows the point estimate. Session PnL comes from the server and
 excludes deposits and transfers into or out of the default perp balance.
 
-Run `node test/frames.mjs` after installing dependencies to compare seven
+Run `node test/frames.mjs` after installing dependencies to compare nine
 offline frames, keyboard paths and the web dashboard with a funded account.
+It also checks every leaderboard window and sort, 64 accounts, a locked
+challenge and a server without the leaderboard and rules routes.
 Use `node test/frames.mjs --update` to capture intentional layout changes.

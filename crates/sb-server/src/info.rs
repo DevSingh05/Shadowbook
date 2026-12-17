@@ -743,24 +743,9 @@ async fn account_request(state: &AppState, request: InfoRequest) -> Reply {
             let answer = state
                 .rt
                 .view_capital_portfolio(move |e, capital, history| {
-                    let a = e.account(&user)?;
-                    let value = e.clearinghouse_state(&user).margin_summary.account_value;
-                    let now = crate::portfolio::Sample {
-                        t: e.now().max(1),
-                        value,
-                        pnl: capital.get(&user).pnl(value),
-                    };
-                    let day_vlm = a
-                        .daily_vlm
-                        .iter()
-                        .map(|(day, (taker, maker))| (*day, *taker + *maker))
-                        .collect();
-                    Some(crate::portfolio::windows(
-                        history.samples(&user),
-                        now,
-                        &day_vlm,
-                        a.cum_vlm,
-                    ))
+                    e.account(&user)?;
+                    let now = crate::portfolio::Sample::of(e, capital, &user, e.now().max(1));
+                    Some(crate::portfolio::windows(history.samples(&user), now))
                 })
                 .await;
             match answer {

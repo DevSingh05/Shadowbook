@@ -135,15 +135,22 @@ impl MarketCache {
             .unwrap_or_default()
     }
 
-    /// The mid price: the context's `midPx`, else the middle of the cached best bid and ask.
+    /// The mid price: the context's `midPx`, else the middle of the cached best bid and ask,
+    /// else the middle of the book's touch. A recording with only book frames has neither a
+    /// context nor a `bbo`, and its mids must still follow the book the engine fills against.
     pub fn mid(&self, coin: &str) -> Option<Decimal> {
         let g = self.read();
         let c = g.pick(coin)?;
         if let Some(mid) = c.ctx.as_ref().and_then(|x| x.mid_px) {
             return Some(mid.get());
         }
-        let [bid, ask] = &c.bbo.as_ref()?.bbo;
-        Some((bid.as_ref()?.px.get() + ask.as_ref()?.px.get()) / Decimal::TWO)
+        if let Some(b) = c.bbo.as_ref()
+            && let [Some(bid), Some(ask)] = &b.bbo
+        {
+            return Some((bid.px.get() + ask.px.get()) / Decimal::TWO);
+        }
+        let [bids, asks] = &c.book.as_ref()?.levels;
+        Some((bids.first()?.px.get() + asks.first()?.px.get()) / Decimal::TWO)
     }
 
     /// The last `allPerpMetas` response (position = perp dex index). Empty until loaded.
