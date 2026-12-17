@@ -508,7 +508,7 @@ ordinary fees; "there is no clearance fee on liquidations" [DOCS].
 | Case | Effect [DOCS "Fees"] |
 | --- | --- |
 | Spot | Separate rate columns (table above). Spot volume counts double toward the tier. Fee is charged in the asset received: buyer pays in base token, seller in quote (hence `feeToken`). |
-| Spot pair of two quote assets ("stable pair") | 80% lower taker fee, maker rebate and volume contribution (× 0.2). |
+| Spot pair of two quote assets ("stable pair") | 80% lower taker fee, maker rebate and volume contribution (× 0.2). [LIVE] fills on `@150` USDE/USDC and `@166` USDT0/USDC (2026-12-16): base-tier taker paid 0.00014 (0.0007 × 0.2; 0.0001344 with the referral discount), maker 0.00008 (0.0004 × 0.2), a −0.00001 rebate −0.000002: the positive maker fee is scaled too. Shadowbook scales the spot rate by 0.2 on a pair whose base is the quote of a listed pair; the volume factor is not modelled. |
 | Aligned quote asset | Taker × 0.8, maker rebate × 1.5, +20% volume contribution. |
 | HIP-3 perp | Rate × `scaleIfHip3`, where `deployerFeeScale` comes from `meta` (dex) `universe[i].deployerFeeScale`: `< 1` → `× (1 + scale)`; `≥ 1` → `× (2 × scale)`. With the common `"1.0"` the fee is **2×** the main-dex rate. Rebates are not scaled. |
 | HIP-3 growth mode (`growthMode: "enabled"`) | Fees, rebates and volume contribution × 0.1. All-in baseline taker 0.0045% – 0.009%. |

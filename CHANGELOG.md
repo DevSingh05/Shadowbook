@@ -2,6 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
+- Spot pairs between two quote tokens (USDT0/USDC, USDE/USDC, USDH/USDC) charge a fifth of the spot fee, maker and taker, as mainnet fills show; they paid the full rate before.
 - The price band bounds only the aggressive side: a buy above 5x the reference or a sell at or below 0.2x is refused, and passive orders rest at any price, as mainnet shows (SOL bids resting at 0.09x and 0.186x, an ONDO bid at 0.12x, from ordinary accounts). The node's eight hard-coded exempt accounts (HLP and its two strategy vaults among them) skip the perp band.
 - Liquidations follow what mainnet fills show: a book liquidation sends every position of the account in one pass, by asset id (it used to send the largest first and stop once healthy), bounds its orders at 20% of the mark (was 10%), and its fills read `Close Long` / `Close Short` with the taker fee (they read `Liquidated Cross Long`). Backstop fills keep the `Liquidated …` direction, are `crossed: false` on the liquidated side, and are priced at the mark moved against the trader by the share of notional the equity covers, so the trader's equity goes in the closes instead of a balance adjustment.
 - Replays charge funding: for hours the recording has no settlement for, the engine samples the premium every 5 s from the replayed book's impact prices and settles `(P + clamp(0.0001 − P, ±0.0005)) / 8`, capped at 0.5%/h, a minute after the hour (`replay_funding`, on by default in replays; `--no-replay-funding`). Before, a replay over websocket recordings paid no funding at all.

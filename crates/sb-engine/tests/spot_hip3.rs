@@ -894,3 +894,38 @@ fn a_token_without_a_usdc_pair_is_valued_through_its_quote() {
     assert_eq!(sthype_px, h.e.reference_px("@297").unwrap() * usdh_px);
     assert_eq!(h.e.token_px("NOPE"), None);
 }
+
+/// A pair of two quote tokens pays a fifth of the spot rates (trading-rules 7.4; mainnet fills on
+/// USDT0/USDC charge 0.00014 to a base-tier taker).
+#[test]
+fn a_stable_pair_pays_a_fifth_of_the_spot_fee() {
+    let mut v = assets();
+    let usdt0 = token("USDT0", 268, 2, 8);
+    v.push(spot("@166", 166, usdt0.clone()));
+    let mut rubt = asset("@273", 10273, 2, 1, &[]);
+    rubt.spot = Some(SpotPairMeta {
+        base: token("RUBT", 500, 2, 8),
+        quote: usdt0,
+    });
+    v.push(rubt);
+    let mut h = H::new();
+    h.ev(MarketEvent::Meta {
+        time_ms: 1000,
+        assets: v,
+    });
+    h.ev(book(
+        "@166",
+        1000,
+        &[(dec!(0.9988), dec!(100000))],
+        &[(dec!(0.9989), dec!(100000))],
+    ));
+    h.open(A, dec!(10000));
+    transfer(&mut h, perp(""), Pool::Spot, dec!(2000));
+    let (_, fx) = h.place(
+        A,
+        limit("@166", Side::Bid, dec!(0.9989), dec!(1000), Tif::Ioc),
+    );
+    let f = fills_of(&fx).remove(0);
+    // 1000 USDT0 bought as taker: 1000 × 0.0007 × 0.2 = 0.14 USDT0.
+    assert_eq!((f.fee, f.fee_token.as_str()), (dec!(0.14), "USDT0"));
+}

@@ -383,6 +383,11 @@ pub fn hip3_fee_scale(deployer_fee_scale: Decimal) -> Decimal {
 pub const SPOT_TAKER_FEE_RATE: Decimal = dec!(0.0007);
 /// Base-tier spot maker rate (section 7.1 `spotAdd`).
 pub const SPOT_MAKER_FEE_RATE: Decimal = dec!(0.0004);
+/// Fee scale of a spot pair whose base is itself a quote token (section 7.4 "stable pair": "80%
+/// lower taker fees, maker rebates"). [LIVE] fills on `@150` (USDE/USDC) and `@166` (USDT0/USDC),
+/// 2026-12-16: base-tier taker 0.0007 paid 0.00014, maker 0.0004 paid 0.00008, a -0.00001 rebate
+/// got -0.000002, i.e. every rate × 0.2, maker fees included.
+pub const STABLE_PAIR_FEE_SCALE: Decimal = dec!(0.2);
 
 /// The fee rate of a fill on a perp market given the account's rate: a builder-dex perp scales a
 /// fee (not a rebate) by [`hip3_fee_scale`], and growth mode scales fees and rebates by

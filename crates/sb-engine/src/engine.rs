@@ -3065,7 +3065,10 @@ impl Engine {
         let Some(pair) = self.assets.get(&coin).and_then(|m| m.spot.clone()) else {
             return;
         };
-        let rate = self.spot_fee_rate(&account, crossed, time);
+        let mut rate = self.spot_fee_rate(&account, crossed, time);
+        if self.is_stable_pair(&pair) {
+            rate *= policy::STABLE_PAIR_FEE_SCALE;
+        }
         let scale = self.assets.get(&coin).and_then(|m| m.deployer_fee_scale);
         let Some(acct) = self.accounts.get_mut(&account) else {
             return;
@@ -3161,6 +3164,15 @@ impl Engine {
         if done {
             self.finish(oid, OrderStatus::Filled, fx);
         }
+    }
+
+    /// A spot pair between two quote tokens (USDT0/USDC, USDE/USDC, USDH/USDC on mainnet): its
+    /// base is the quote of some listed pair.
+    fn is_stable_pair(&self, pair: &sb_core::SpotPairMeta) -> bool {
+        self.assets
+            .values()
+            .filter_map(|m| m.spot.as_ref())
+            .any(|p| p.quote.name == pair.base.name)
     }
 
     /// The spot fee rate of an account (trading-rules 7.1 base tier: `spotCross` / `spotAdd`).
