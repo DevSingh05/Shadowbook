@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-17)
 
 - MCP: resource subscriptions. `shadowbook://account`, `journal`, and the new `orders` and `fills` resources can be subscribed to; the server follows the account's `orderUpdates` and `userFills` and sends `notifications/resources/updated` when a fill lands or an order changes state. Tool replies are compact by default (27% fewer bytes over every tool on the bundled recording, about half for order and fill reads), with `verbose: true` for the full reply; `tools/demo/mcp_reply_sizes.py` measures them. `tools/demo/agent_eval.py` runs scripted agent scenarios over MCP offline, in CI. Fixed: a market order's take-profit was checked against its 5% slippage limit instead of the mid, so a target under 5% away was refused.
 - README: the 30-second path is at the top (`cargo install --git`, `shadowbook serve`, three lines of Python) with a demo GIF of a fill landing in the dashboard (`docs/img/demo.gif`, made offline by `tools/demo/gif.sh` with vhs), an MCP transcript of "buy $100 of ETH with a 2% stop" (`tools/demo/mcp_transcript.py`), and a 1280x640 social preview (`docs/img/social-preview.png`, `tools/demo/social-preview.sh`).
