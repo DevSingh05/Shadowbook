@@ -342,8 +342,11 @@ async fn in_gap(t: &TestServer, account: &str, oid: u64) -> Option<bool> {
 
 #[tokio::test]
 async fn resting_orders_are_marked_across_a_restart() {
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("snapshot-gap-{}", nonce()));
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "snapshot-gap-{}-{}",
+        std::process::id(),
+        nonce()
+    ));
     let mut cfg = config();
     cfg.data_dir = Some(dir.clone());
     let w = Wallet::new(102, Source::Testnet);
@@ -468,8 +471,11 @@ async fn websocket_l2_channels_and_active_asset_data() {
 #[tokio::test]
 async fn the_trades_snapshot_is_seeded_from_upstream_when_nothing_printed_yet() {
     // A recording without trades and a captured recentTrades answer standing in for upstream.
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("no-trades-{}", nonce()));
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "no-trades-{}-{}",
+        std::process::id(),
+        nonce()
+    ));
     let info = dir.join("info");
     std::fs::create_dir_all(&info).unwrap();
     for entry in std::fs::read_dir(repo().join("fixtures/info")).unwrap() {
