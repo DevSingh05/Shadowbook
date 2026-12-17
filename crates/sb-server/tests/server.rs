@@ -355,6 +355,17 @@ async fn round_trip(source: Source, seed: u8, seen_first: bool, fund_on_read: bo
         .info(json!({"type": "clearinghouseState", "user": user}))
         .await;
     assert_eq!(cs["marginSummary"]["accountValue"], "10000.0");
+    // An asset id nothing is listed under: mainnet's whole-request text (ccxt issue 28004).
+    for action in [
+        json!({"type": "updateLeverage", "asset": 91000000, "isCross": true, "leverage": 5}),
+        json!({"type": "updateIsolatedMargin", "asset": 91000000, "isBuy": true, "ntli": 1000000}),
+    ] {
+        let r = t.exchange(&w.l1(action)).await;
+        assert_eq!(
+            r,
+            json!({"status": "err", "response": "Asset 91000000 is out of range."})
+        );
+    }
 
     // Market-style IOC: fills against the replayed book.
     let book = t.info(json!({"type": "l2Book", "coin": "BTC"})).await;
@@ -559,6 +570,28 @@ async fn agent_wallet_trades_for_its_master() {
     let r = t.exchange(&agent.user_signed(approve, n)).await;
     assert_eq!(r["status"], "err");
 
+    // The node's refusals for a 17-character name and for the master itself.
+    for (address, name, want) in [
+        (
+            Wallet::new(9, Source::Testnet).address,
+            "seventeen-chars-x",
+            "Extra agent name must be between 1 and 16 characters long.",
+        ),
+        (
+            master.address.clone(),
+            "self",
+            "Cannot use existing user address as agent",
+        ),
+    ] {
+        let n = nonce();
+        let approve = json!({
+            "type": "approveAgent", "hyperliquidChain": "Testnet", "signatureChainId": "0x66eee",
+            "agentAddress": address, "agentName": name, "nonce": n,
+        });
+        let r = t.exchange(&master.user_signed(approve, n)).await;
+        assert_eq!(r, json!({"status": "err", "response": want}));
+    }
+
     // An agent registered through the admin API works the same way.
     let other = Wallet::new(8, Source::Mainnet);
     let r = t
@@ -741,6 +774,80 @@ async fn exchange_rejections_and_paper_mode_answers() {
     assert_eq!(referral["referredBy"]["code"], "CCXT1");
 }
 
+/// Referral codes, referrers, rewards and display names answer with the node's texts
+/// (`exchange.md` 11.13).
+#[tokio::test]
+async fn referral_codes_need_volume_and_refuse_repeats() {
+    let t = start().await;
+    let w = Wallet::new(81, Source::Testnet);
+    let friend = Wallet::new(82, Source::Testnet);
+    let e = |s: &str| json!({"status": "err", "response": s});
+    let ok = json!({"status": "ok", "response": {"type": "default"}});
+    let register = |code: &str| json!({"type": "registerReferrer", "code": code});
+
+    assert_eq!(
+        t.exchange(&w.l1(register("PAPERW"))).await,
+        e("Cannot generate referral code until enough volume traded")
+    );
+    let referral = t.info(json!({"type": "referral", "user": w.address})).await;
+    assert_eq!(referral["referrerState"]["stage"], "needToTrade");
+    // $11,800 of volume: 0.1 BTC bought and sold at about 59,000.
+    for buy in [true, false] {
+        let px = if buy { "65000" } else { "53000" };
+        let r = t
+            .exchange(&w.l1(order_action(vec![limit(0, buy, px, "0.1", "Ioc")])))
+            .await;
+        assert!(statuses(&r)[0]["filled"].is_object(), "{r}");
+    }
+    let referral = t.info(json!({"type": "referral", "user": w.address})).await;
+    assert_eq!(
+        referral["referrerState"],
+        json!({"stage": "needToCreateCode"})
+    );
+    assert_ne!(referral["cumVlm"], "0.0");
+    assert_eq!(
+        t.exchange(&w.l1(register("ABCDEFGHIJKLMNOPQRSTU"))).await,
+        e("Referral code too long")
+    );
+    assert_eq!(t.exchange(&w.l1(register("PAPERW"))).await, ok);
+    assert_eq!(
+        t.exchange(&w.l1(register("PAPERW2"))).await,
+        e("Referral code already registered for this user")
+    );
+    assert_eq!(
+        t.exchange(&w.l1(json!({"type": "setReferrer", "code": "PAPERW"})))
+            .await,
+        e("Cannot self-refer")
+    );
+    let r = t
+        .exchange(&friend.l1(json!({"type": "setReferrer", "code": "PAPERW"})))
+        .await;
+    assert_eq!(r, ok);
+    assert_eq!(
+        t.exchange(&friend.l1(json!({"type": "setReferrer", "code": "OTHER"})))
+            .await,
+        e("Referrer already set")
+    );
+    let referral = t
+        .info(json!({"type": "referral", "user": friend.address}))
+        .await;
+    assert_eq!(referral["referredBy"]["referrer"], w.address);
+    let referral = t.info(json!({"type": "referral", "user": w.address})).await;
+    assert_eq!(referral["referrerState"]["stage"], "ready");
+    assert_eq!(referral["referrerState"]["data"]["code"], "PAPERW");
+    assert_eq!(referral["referrerState"]["data"]["nReferrals"], 1);
+
+    assert_eq!(
+        t.exchange(&w.l1(json!({"type": "claimRewards"}))).await,
+        e("No rewards to claim")
+    );
+    assert_eq!(
+        t.exchange(&w.l1(json!({"type": "setDisplayName", "displayName": "a".repeat(21)})))
+            .await,
+        e("User display name too long")
+    );
+}
+
 #[tokio::test]
 async fn builder_fields_are_accepted_unless_strict() {
     let builder = "0x891dc6f05ad47a3c1a05da55e7a7517971faaf0d";
@@ -796,6 +903,37 @@ async fn builder_fields_are_accepted_unless_strict() {
     );
     let r = t.exchange(&w.l1(with_builder())).await;
     assert!(statuses(&r)[0]["filled"].is_object(), "{r}");
+
+    // Above the 1% spot cap, and an eleventh active builder (docs: "a maximum of 10 active
+    // builder code approvals"); a max fee of 0 removes one (the node's texts).
+    let approve = |rate: &str, b: String| {
+        let n = nonce();
+        let a = json!({"type": "approveBuilderFee", "hyperliquidChain": "Testnet",
+            "signatureChainId": "0x66eee", "maxFeeRate": rate, "builder": b, "nonce": n});
+        w.user_signed(a, n)
+    };
+    let e = |s: &str| json!({"status": "err", "response": s});
+    let ok = json!({"status": "ok", "response": {"type": "default"}});
+    assert_eq!(
+        t.exchange(&approve("1.001%", builder.into())).await,
+        e("Builder fee is too high.")
+    );
+    let others: Vec<String> = (1..=10).map(|i| format!("0x{i:040x}")).collect();
+    for b in &others[..9] {
+        assert_eq!(t.exchange(&approve("0.01%", b.clone())).await, ok);
+    }
+    assert_eq!(
+        t.exchange(&approve("0.01%", others[9].clone())).await,
+        e("Too many builders approved. Remove a builder by calling approve with max fee of 0.")
+    );
+    assert_eq!(t.exchange(&approve("0%", others[0].clone())).await, ok);
+    assert_eq!(t.exchange(&approve("0.01%", others[9].clone())).await, ok);
+    // An order's fee above the 0.1% perp cap, though the user approved 1% (the spot cap).
+    assert_eq!(t.exchange(&approve("1%", builder.into())).await, ok);
+    let mut a = with_builder();
+    a["builder"]["f"] = json!(101);
+    let r = t.exchange(&w.l1(a)).await;
+    assert_eq!(statuses(&r)[0]["error"], "Builder fee is too high.", "{r}");
 }
 
 #[tokio::test]
@@ -1599,7 +1737,8 @@ async fn trigger_orders_brackets_isolated_margin_and_liquidation() {
     assert_eq!(cs["crossMarginSummary"]["totalMarginUsed"], "0.0");
     let liq: f64 = pos["liquidationPx"].as_str().unwrap().parse().unwrap();
     assert!(liq > 45000.0, "{liq}");
-    // topUpIsolatedOnlyMargin: a bad leverage, then a top-up to 5x of the notional at the mark.
+    // topUpIsolatedOnlyMargin: a bad leverage; BTC is not strict isolated, so the node refuses
+    // it (the engine's leverage tests cover a top-up on a strict-isolated asset).
     let r = t
         .exchange(&v.l1(json!({"type": "topUpIsolatedOnlyMargin", "asset": 0, "leverage": "x"})))
         .await;
@@ -1610,25 +1749,9 @@ async fn trigger_orders_brackets_isolated_margin_and_liquidation() {
     let r = t
         .exchange(&v.l1(json!({"type": "topUpIsolatedOnlyMargin", "asset": 0, "leverage": 5})))
         .await;
-    assert_eq!(r, json!({"status": "ok", "response": {"type": "default"}}));
-    let cs = t
-        .info(json!({"type": "clearinghouseState", "user": v.address}))
-        .await;
-    let pos = &cs["assetPositions"][0]["position"];
-    let used: f64 = pos["marginUsed"].as_str().unwrap().parse().unwrap();
-    let ntl: f64 = pos["positionValue"].as_str().unwrap().parse().unwrap();
-    assert!((used - ntl / 5.0).abs() < 1e-5, "{used} vs {ntl}");
-    // A target already met adds nothing.
-    let r = t
-        .exchange(&v.l1(json!({"type": "topUpIsolatedOnlyMargin", "asset": 0, "leverage": "10"})))
-        .await;
-    assert_eq!(r, json!({"status": "ok", "response": {"type": "default"}}));
-    let again = t
-        .info(json!({"type": "clearinghouseState", "user": v.address}))
-        .await;
     assert_eq!(
-        again["assetPositions"][0]["position"]["marginUsed"],
-        pos["marginUsed"]
+        r,
+        json!({"status": "err", "response": eng::policy::ERR_NOT_STRICT_ISOLATED})
     );
     // The liquidation below cancels this resting order: a `nonUserCancel` on `userEvents`.
     let mut ws = t.ws().await;
@@ -1814,4 +1937,31 @@ async fn web_data2_composes_paper_state_and_contexts() {
         d["meta"]["universe"].as_array().map(Vec::len),
         d["assetCtxs"].as_array().map(Vec::len)
     );
+}
+
+#[tokio::test]
+async fn admin_post_only_window() {
+    let t = start().await;
+    let w = Wallet::new(83, Source::Testnet);
+    let (status, body) = t.post("/shadowbook/post-only", &json!({"secs": 30})).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body["untilMs"].is_u64(), "{body}");
+    let r = t
+        .exchange(&w.l1(order_action(vec![
+            limit(0, true, "50000", "0.001", "Gtc"),
+            limit(0, true, "50000", "0.001", "Alo"),
+        ])))
+        .await;
+    let st = statuses(&r);
+    assert_eq!(
+        st[0]["error"],
+        "Only post-only orders allowed immediately after a network upgrade"
+    );
+    assert!(st[1]["resting"].is_object(), "{r}");
+    let (status, body) = t.post("/shadowbook/post-only", &json!({"secs": 0})).await;
+    assert_eq!((status, body), (200, json!({"untilMs": null})));
+    let r = t
+        .exchange(&w.l1(order_action(vec![limit(0, true, "50000", "0.001", "Gtc")])))
+        .await;
+    assert!(statuses(&r)[0]["resting"].is_object(), "{r}");
 }

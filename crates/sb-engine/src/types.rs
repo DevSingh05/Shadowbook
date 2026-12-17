@@ -226,6 +226,14 @@ pub enum Command {
         /// Target leverage, `1..=maxLeverage`; not necessarily an integer.
         leverage: Decimal,
     },
+    /// `reserveRequestWeight`: buy `weight` extra requests at [`policy::RESERVE_REQUEST_COST`]
+    /// each from the perp balance, for the signer or for `destination`.
+    ReserveRequestWeight {
+        /// Requests to reserve.
+        weight: u64,
+        /// The account credited; `None` is the signer.
+        destination: Option<Address>,
+    },
     /// Cancel all open orders at `time`, or remove the schedule with `None`.
     ScheduleCancel {
         /// When to cancel everything.
@@ -249,6 +257,12 @@ pub enum Command {
     SetOpenInterestCapped {
         /// Coin names.
         coins: Vec<Coin>,
+    },
+    /// Admin, not tied to the account it is sent for: accept only ALO orders for the next `ms`
+    /// milliseconds, as mainnet does "immediately after a network upgrade". `0` ends the window.
+    SetPostOnlyWindow {
+        /// Length of the window from now.
+        ms: u64,
     },
     /// Admin: add USDC to the account (creating it empty first if needed).
     Fund {
@@ -422,6 +436,7 @@ pub enum OrderStatus {
     OpenInterestCapCanceled,
     DelistedCanceled,
     SiblingFilledCanceled,
+    VaultWithdrawalCanceled,
     TickRejected,
     MinTradeNtlRejected,
     PerpMarginRejected,
@@ -454,6 +469,7 @@ impl OrderStatus {
             Self::LiquidatedCanceled => "liquidatedCanceled",
             Self::OpenInterestCapCanceled => "openInterestCapCanceled",
             Self::DelistedCanceled => "delistedCanceled",
+            Self::VaultWithdrawalCanceled => "vaultWithdrawalCanceled",
             Self::SiblingFilledCanceled => "siblingFilledCanceled",
             Self::TickRejected => "tickRejected",
             Self::MinTradeNtlRejected => "minTradeNtlRejected",
@@ -504,6 +520,10 @@ pub enum RejectReason {
     DuplicateCloid,
     TooManyOpenOrders,
     BuilderFee,
+    /// A builder fee above the venue's cap.
+    BuilderFeeTooHigh,
+    /// A non-ALO order during a post-only window.
+    PostOnlyWindow,
     /// A trigger order whose condition already holds at the current mark price.
     BadTriggerPx,
     /// A server-side market order (triggered TP/SL) found no liquidity within its bound.
@@ -528,6 +548,8 @@ pub enum RejectReason {
     ModifyNeedsAlwaysPlace,
     /// A vault ordering anything but a validator-operated perp.
     VaultMarket,
+    /// A reduce-only order on a spot pair.
+    SpotReduceOnly,
 }
 
 impl RejectReason {
@@ -553,9 +575,12 @@ impl RejectReason {
             Self::InvalidPrice => policy::ERR_INVALID_PRICE.into(),
             Self::UnknownAsset => policy::ERR_UNKNOWN_ASSET.into(),
             Self::VaultMarket => policy::ERR_VAULT_MARKET.into(),
+            Self::SpotReduceOnly => policy::ERR_SPOT_REDUCE_ONLY.into(),
             Self::DuplicateCloid => policy::ERR_DUPLICATE_CLOID.into(),
             Self::TooManyOpenOrders => policy::ERR_TOO_MANY_OPEN_ORDERS.into(),
             Self::BuilderFee => policy::ERR_BUILDER_FEE.into(),
+            Self::BuilderFeeTooHigh => policy::ERR_BUILDER_FEE_TOO_HIGH.into(),
+            Self::PostOnlyWindow => policy::ERR_POST_ONLY_WINDOW.into(),
             Self::BadTriggerPx => "Invalid TP/SL price.".into(),
             Self::MarketOrderNoLiquidity => "No liquidity available for market order.".into(),
             Self::ParentNotPlaced => policy::ERR_PARENT_NOT_PLACED.into(),

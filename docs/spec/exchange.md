@@ -575,6 +575,19 @@ after the current time. Once the time comes, all open orders will be canceled an
 will be incremented. The max number of triggers per day is 10. This trigger count is reset at 00:00
 UTC." [DOCS]
 
+Refusals (whole-request `err`):
+
+| Case | String | Source |
+| --- | --- | --- |
+| Account traded less than $1,000,000 (set **or** clear) | `Cannot set scheduled cancel time until enough volume traded. Required: $1000000. Traded: $373.47205.` | mainnet reply quoted in ccxt `hyperliquid.ts`; nktkas SDK testnet test asserts the prefix for both forms |
+| `time` under 5 s ahead | `Scheduled cancel time too early, must be at least 5 seconds from now.` | node error table [NODE] |
+| A `time` after 10 triggers this UTC day | `Too many scheduled cancels triggered for the day. Limit is 10.` | [NODE]; that it is checked when a time is set is Shadowbook's reading |
+
+[NODE] is the node's error-message table as reconstructed from the release #115 binary in
+github.com/lalalune/hyperliquid-source (`src/action-wire/src/error_display/messages.rs`, read
+2026-12-16). The volume gate is off by default (`schedule_cancel_volume_requirement`,
+`configuration.md`) because a fresh paper account has no volume.
+
 ### 11.7 `updateLeverage`
 
 ```json
@@ -582,6 +595,17 @@ UTC." [DOCS]
 ```
 
 Key order `type, asset, isCross, leverage` [PY][RS]. `leverage` is an integer.
+
+Refusals (whole-request `err`, texts from the node's error table [NODE], 11.6):
+
+| Case | String |
+| --- | --- |
+| `leverage` 0 or above `maxLeverage` | `Invalid leverage value` (no period) |
+| `isCross: true` on an isolated-only asset | `Cross margin is not allowed for this asset.` |
+| Switching cross/isolated with an open position | `Cannot switch leverage type with open position.` |
+| Open position in a margin tier whose max leverage is below `leverage` | `Max leverage at current position size is {n}x. To increase leverage, reduce position size.` |
+| Lower cross leverage the account's margin cannot carry | `Cross position does not have sufficient margin available to decrease leverage. To decrease leverage, deposit more collateral.` |
+| Lower isolated leverage the position's margin cannot carry | `Isolated position does not have sufficient margin available to decrease leverage. To decrease leverage, add margin to the position.` |
 
 ### 11.8 `updateIsolatedMargin`
 
@@ -592,7 +616,20 @@ Key order `type, asset, isCross, leverage` [PY][RS]. `leverage` is an integer.
 `ntli`: signed integer, USD × 1e6; negative removes margin. `isBuy`: "this parameter won't have any
 effect until hedge mode is introduced" [DOCS]; [PY] always sends `true`. Alternate action named in
 the docs: `{"type":"topUpIsolatedOnlyMargin","asset":…,"leverage":…}` (targets a leverage instead of
-a USD amount; value types UNVERIFIED).
+a USD amount). The nktkas SDK's testnet test sends `"leverage": "0.5"` (a string, below 1) on the
+strict-isolated ANIME and gets `ok`; Shadowbook takes any leverage above 0 up to `maxLeverage`.
+
+Refusals [NODE]:
+
+| Case | String |
+| --- | --- |
+| `ntli: 0` | `Update to isolated margin cannot be zero.` |
+| No position in the asset | `Cannot update margin for empty position.` |
+| The position is cross | `Position does not use isolated margin.` |
+| Adding more than the cross account can transfer | `Account does not have sufficient margin available for increase.` |
+| Removing below the transfer requirement (trading-rules 10.1) | `Position does not have sufficient margin for reduction.` |
+| Removing from a strict-isolated position | `Cannot remove isolated margin for this asset. To remove margin, reduce the position.` |
+| `topUpIsolatedOnlyMargin` on an asset that is not strict isolated | `Asset not strict isolated` |
 
 ### 11.9 `usdClassTransfer` (user-signed)
 
@@ -620,6 +657,11 @@ a USD amount; value types UNVERIFIED).
 `agentAddress` is sent **checksummed** by [PY] (it is typed `address`, so casing does not matter for
 the signature). `agentName` spellings: see 7.3. Rules: 7.3.
 
+Refusals [NODE] (13.3): a name over 16 characters answers
+`Extra agent name must be between 1 and 16 characters long.`; the signer's own address answers
+`Cannot use existing user address as agent`. Shadowbook does not refuse other addresses that hold a
+paper account, since it opens accounts for unknown signers more readily than mainnet does.
+
 ### 11.11 `approveBuilderFee` (user-signed)
 
 ```json
@@ -633,6 +675,14 @@ the builder needs ≥ 100 USDC perps account value, max 10 active approvals per 
 spot cap 1%. `/info {"type":"maxBuilderFee","user","builder"}` returns a bare JSON number in tenths
 of a basis point — `0` when not approved [LIVE].
 
+Shadowbook enforces (texts [NODE], 13.3): a `maxFeeRate` above 1% answers
+`Builder fee is too high.`; an eleventh active approval answers
+`Too many builders approved. Remove a builder by calling approve with max fee of 0.`, and a max
+fee of `0%` removes one. An order whose `f` is above the venue cap (100 on perps, 1000 on spot)
+is rejected per order with `Builder fee is too high.` (it was `Builder fee has not been
+approved.`). The builder's 100 USDC is not checked: builders are mainnet addresses with no paper
+account.
+
 ### 11.12 Other actions (shape only; not required for v1)
 
 | `type` | Scheme | Shape | Source |
@@ -641,14 +691,14 @@ of a basis point — `0` when not approved [LIVE].
 | `twapOrder` | L1 | `{"type":"twapOrder","twap":{"a":N,"b":B,"s":"…","r":B,"m":minutes,"t":randomize}}` | [DOCS] |
 | `twapCancel` | L1 | `{"type":"twapCancel","a":asset,"t":twapId}` | [DOCS] |
 | `trailingStop` | L1 | `{"type":"trailingStop","asset":N,"isBuy":B,"sz":"…","reduceOnly":B,"retracement":{"pct":"1.234%"}\|{"px":"…"},"activationPx":"…"\|null}` | [DOCS] |
-| `reserveRequestWeight` | L1 | `{"type":"reserveRequestWeight","weight":N}` plus optional `"destination"` (skipped in hashing when unset) | [DOCS] |
+| `reserveRequestWeight` | L1 | `{"type":"reserveRequestWeight","weight":N}` plus optional `"destination"` (skipped in hashing when unset); implemented, `trading-rules.md` 13.2 | [DOCS] |
 | `setReferrer` | L1 | `{"type":"setReferrer","code":"…"}` | [PY][RS] |
 | `createSubAccount` | L1 | `{"type":"createSubAccount","name":"…"}` | [PY] |
 | `subAccountTransfer` | L1 | `{"type":"subAccountTransfer","subAccountUser":"0x…","isDeposit":B,"usd":N}` | [PY] |
 | `subAccountSpotTransfer` | L1 | `{"type":"subAccountSpotTransfer","subAccountUser","isDeposit","token","amount":"…"}` | [PY] |
 | `subAccountModify` | L1 | `{"type":"subAccountModify","subAccountUser":"0x…","name":"…"}` | [TS] only |
 | `vaultTransfer` | L1 | `{"type":"vaultTransfer","vaultAddress":"0x…","isDeposit":B,"usd":N}` | [PY][RS] |
-| `claimRewards` | L1 | `{"type":"claimRewards"}` | [DOCS][RS] |
+| `claimRewards` | L1 | `{"type":"claimRewards"}` (answers `No rewards to claim` on paper) | [DOCS][RS] |
 | `evmUserModify` | L1 | `{"type":"evmUserModify","usingBigBlocks":B}` | [PY][RS] |
 | `usdSend` | user | `{"destination","amount","time","type":"usdSend", …chain fields}` | [PY] |
 | `spotSend` | user | `{"destination","amount","token","time","type":"spotSend", …}` | [PY] |
@@ -662,8 +712,29 @@ of a basis point — `0` when not approved [LIVE].
 
 In Shadowbook, `agentSetAbstraction` and `agentSendAsset` act for the signing agent's master, as
 `userSetAbstraction` and `sendAsset` act for their signer ("p" is refused, as portfolio margin is
-for `userSetAbstraction`). `setDisplayName` and `registerReferrer` are accepted, and nothing on
-paper shows them. Mainnet action types that Shadowbook does not model answer
+for `userSetAbstraction`). `setDisplayName` is shown on `GET /shadowbook/leaderboard`.
+
+Referrals (texts from the node's error table, 13.3; the $10,000 is the `required` every fresh
+account's `referral` reply carries and the referrals docs' "$10,000 in volume"):
+
+| Case | String |
+| --- | --- |
+| `registerReferrer` before the account traded $10,000 | `Cannot generate referral code until enough volume traded` |
+| `registerReferrer` with a code over 20 characters (an empty code stays a 422) | `Referral code too long` |
+| `registerReferrer` by an account that already has a code | `Referral code already registered for this user` |
+| `registerReferrer` with another account's code | `Referral code already registered by another user` |
+| `setReferrer` with the signer's own code | `Cannot self-refer` |
+| `setReferrer` once a referrer is set | `Referrer already set` |
+| `claimRewards` (paper accounts accrue no rewards) | `No rewards to claim` |
+| `setDisplayName` over 20 characters | `User display name too long` |
+
+A `setReferrer` code nobody registered on paper is accepted, since it may be a mainnet code (ccxt
+sends `CCXT1` at start-up and ignores the answer). The `referral` reply carries the account's
+`cumVlm`, `referredBy.referrer` = the code's owner when the code was registered on paper (else the
+zero address), and `referrerState` `needToTrade` → `needToCreateCode` (after $10,000) → `ready`
+with `code` and `nReferrals`, the three stages captured in `fixtures/info/referral*`.
+
+Mainnet action types that Shadowbook does not model answer
 `{"status":"err","response":"<what> is not supported by Shadowbook yet."}`, so a bot can log what
 is missing; a type mainnet does not know stays a 422. They are:
 - staking: `tokenDelegate`, `cDeposit`, `cWithdraw`, `linkStakingUser`, `stakingLinkDisableTradingUser`;
@@ -729,7 +800,8 @@ The official docs describe sub-accounts only in prose (Trading → Sub-accounts,
   `Invalid sub-account transfer from` [TS]; Shadowbook sends
   `Invalid sub-account transfer from <source> to <destination>` (the tail is its own).
 - **Rename.** `subAccountModify` [TS only]. A sub-account the signer does not own: testnet's message
-  starts `Sub-account 0x… is not registered to` [TS]; Shadowbook appends the signer's address.
+  starts `Sub-account 0x… is not registered to` [TS]; Shadowbook sends the node table's
+  `Sub-account <sub> is not registered to <signer>.` (13.3).
 - **Class transfer inside a sub-account.** `usdClassTransfer` with `amount` `"<x> subaccount:0x…"`
   (11.9) moves USDC between the sub-account's own spot and perp balances.
 - **Acting for a sub-account.** Any L1 action signed by the master or one of its agents with
@@ -737,8 +809,12 @@ The official docs describe sub-accounts only in prose (Trading → Sub-accounts,
   and so on. "A master account can approve API wallets to sign on behalf of the master account or
   any of the sub-accounts." [DOCS]. Nonces stay per signer (section 8). Any other signer gets
   `Vault not registered: 0x…` (wording UNVERIFIED, 13.2). A user-signed action does not sign
-  `vaultAddress`, so it acts for its signer (a `vaultAddress` that is not one of the signer's
-  sub-accounts is still refused).
+  `vaultAddress`, but when the envelope carries one the action would act for the sub-account or
+  vault, which cannot sign: `{"status":"err","response":"Vault may not perform this action."}`
+  (mainnet `usdClassTransfer` for a sub-account, ccxt issue 27010; testnet `approveBuilderFee` for
+  a vault, nautilus_trader issue 3762). The Python SDK leaves `vaultAddress` out of
+  `usdClassTransfer` and `sendAsset` for this reason. A `vaultAddress` that is not one of the
+  signer's sub-accounts or vaults gets `Vault not registered` first.
 - **Not modelled.** Fee tiers shared with the master ("Sub-account volume counts toward the master
   account" [DOCS]: each paper sub-account has its own volume and tier); the extra API wallets per
   sub-account; `sendAsset` with `fromSubAccount`.
@@ -773,12 +849,14 @@ pages, read 2026-12-16); action shapes from [PY] and [TS].
   mainnet treats `usd` as gross or net is not documented.)
 - **Leader floor.** "You must maintain ≥5% of the vault at all times" [DOCS]: a leader withdrawal
   that would leave less is refused.
-- **Free margin.** Mainnet closes positions to free margin for a withdrawal [DOCS]; Shadowbook
-  refuses a withdrawal larger than the vault's transferable USDC and the leader must reduce first.
-  `alwaysCloseOnWithdraw` is stored and reported only.
+- **Free margin.** Mainnet closes positions to free margin for a withdrawal [DOCS]. Shadowbook
+  first cancels the vault's open orders with status `vaultWithdrawalCanceled` ("Vaults only.
+  Canceled due to a user's withdrawal from vault", info-endpoint docs; also a `nonUserCancel`),
+  then refuses a withdrawal still larger than the vault's transferable USDC: the leader must
+  reduce positions. `alwaysCloseOnWithdraw` is stored and reported only.
 - **Settings and payouts.** `vaultModify {vaultAddress, allowDeposits, alwaysCloseOnWithdraw}`
   (`null` keeps a setting) and `vaultDistribute {vaultAddress, usd}` [TS], leader only (`Only leader
-  can perform this vault action`, asserted by [TS]'s test). A distribution pays every holder in
+  can perform this vault action.`: [TS]'s test asserts the text, the node table adds the period). A distribution pays every holder in
   proportion to their shares, with no profit share.
 - **Trading.** The leader or its agents act on the vault with `vaultAddress` (7.2), like a
   sub-account. Vaults "cannot trade spot or HIP-3 perps" [DOCS]: such orders are rejected with
@@ -792,7 +870,11 @@ pages, read 2026-12-16); action shapes from [PY] and [TS].
   `subAccountUser` lowercase too, so such a request does not act for its signer on paper either
   (mainnet answers `User or API Wallet 0x… does not exist`; Shadowbook opens the recovered
   address as a new paper account, as for any first signed action).
-- **Error wording.** Everything other than the three strings above is Shadowbook's own (no capture).
+- **Error wording.** The vault and sub-account refusals use the node's texts where its table has
+  one (13.3); `Vaults can only trade validator-operated perps.` and the free-margin refusal remain
+  Shadowbook's own.
+- **Deposit minimum.** A `vaultTransfer` deposit under $5 is refused with
+  `Vault deposits must be at least $5.`: the node's text states the rule; the docs do not.
 
 ---
 
@@ -977,15 +1059,69 @@ Recalled, **UNVERIFIED** — listed so the implementer knows which cases need a 
 | Situation | Recalled string |
 | --- | --- |
 | Address-based rate limit hit | `Too many cumulative requests sent (<used> > <cap>) for cumulative volume traded $<vlm>. Place taker orders to free up 1 request per USDC traded.` |
-| Limit price outside the reference band | `Order price cannot be more than 80% away from the reference price` |
+| Limit price outside the reference band (below 0.2× or above 5× the reference, `trading-rules.md` 4.1) | `Order price cannot be more than 80% away from the reference price` |
 | Order with zero / malformed size or price | `Order has zero size.` / `Order has invalid size.` / `Order has invalid price.` |
-| TP/SL trigger order that is not reduce-only in a tpsl grouping | (unknown wording) |
+| TP/SL trigger order that is not reduce-only in a tpsl grouping | `Trigger order is not reduce only.` (13.3) |
 | Builder fee not approved, or above the approved maximum | `Builder fee has not been approved.` |
 | Nonce reused / too low / outside the time window | (unknown wording) |
 | `expiresAfter` in the past | (unknown wording) |
 | `vaultAddress` not a vault/sub-account of the signer | (unknown wording; recalled `Vault not registered: 0x…`) |
-| Leverage above the asset maximum, or reducing leverage below what open positions need | (unknown wording) |
+| Leverage above the asset maximum, or reducing leverage below what open positions need | 13.3 and 11.7 |
 | Agent signing a user-signed action | (unknown wording) |
+
+Captured from mainnet by client reports:
+
+| Situation | String |
+| --- | --- |
+| `updateLeverage` (and Shadowbook's other single-asset actions) with an asset id nothing is listed under | `Asset 91000000 is out of range.` (ccxt issue 28004) |
+| A user-signed action sent with `vaultAddress` | `Vault may not perform this action.` (ccxt issue 27010, nautilus_trader issue 3762) |
+
+### 13.3 Strings from the node's error table
+
+github.com/lalalune/hyperliquid-source reconstructs the node binary of release #115; its
+`src/action-wire/src/error_display/messages.rs` lists the Display texts of the action errors
+(read 2026-12-16). The table gives texts, not which case raises which, so the mapping below is
+Shadowbook's reading of each text. Where a text was also seen in a client report it is noted.
+
+| Case | String |
+| --- | --- |
+| `order` with an empty `orders` list | `Orders are empty.` |
+| Order above the max order value of `trading-rules.md` 4.2 (per order) | `Order value too large. Max is $<cap>.` |
+| Reduce-only order on a spot pair (per order, status `rejected`) | `Reduce-only is invalid for spot trading.` |
+| `normalTpsl` whose first order is a trigger | `Main order cannot be trigger order.` |
+| TP/SL grouping with no leg, or more than two | `Unexpected number of trigger orders.` |
+| A TP/SL leg that is not a trigger order | `Trigger order has unexpected type.` |
+| A TP/SL leg in another asset than the main order | `Trigger order asset does not match main order.` |
+| A `normalTpsl` leg on the main order's side | `Trigger order has unexpected side.` |
+| A TP/SL leg that is not reduce-only | `Trigger order is not reduce only.` |
+| Priority grouping rate above 100% (`p` > 100000000) | `Invalid priority` |
+| Priority order on a HIP-4 outcome asset | `Invalid asset for priority order` |
+| Priority order that is not IOC or a non-reduce-only ALO | `Priority order must be IOC or ALO` |
+| Priority grouping mixing IOC and ALO | `Priority orders must be all IOC or all ALO` |
+| `twapOrder` under $100 at the mark | `TWAP order value too small. Min is $100.` |
+| Reduce-only `twapOrder` with no position, or on the position's side | `Reduce-only TWAP order would increase position.` |
+| `trailingStop` with an invalid retracement | `Trailing stop retracement is invalid.` |
+| Any order but ALO right after a network upgrade (per order; Shadowbook: `POST /shadowbook/post-only`) | `Only post-only orders allowed immediately after a network upgrade` (node: `Only post-only orders allowed {}`; the filling from hummingbot issues 6730 and 6800) |
+| `createVault` name under 3 / over 50 characters | `Vault name is shorter than 3 characters.` / `Vault name is longer than 50 characters.` |
+| `createVault` description under 10 / over 250 characters | `Vault description is shorter than 10 characters.` / `Vault description is longer than 250 characters.` |
+| `createVault` with `initialUsd` under $100 | `Initial deposit in vault is less than $100.` |
+| A vault creating or depositing into vaults; a user-signed action with `vaultAddress` | `Vault may not perform this action.` |
+| Deposit into a vault that has deposits off | `This vault does not accept deposits.` |
+| Deposit under $5 | `Vault deposits must be at least $5.` |
+| Withdrawal with no shares | `Cannot withdraw with zero balance in vault.` |
+| Withdrawal within a day of the last deposit | `Cannot withdraw during lockup period after depositing.` |
+| Leader withdrawal that leaves the leader under 5% | `Leader must provide at least 5% of liquidity in the vault.` |
+| `vaultModify` / `vaultDistribute` by someone other than the leader | `Only leader can perform this vault action.` |
+| `createSubAccount` by a sub-account | `Sub-account may not perform this action.` |
+| `createSubAccount` beyond the allowance | `Too many sub-accounts.` |
+| Sub-account name empty or over 16 characters | `Sub-account name must be between 1 and 16 characters long.` |
+| Sub-account name the master already uses | `Sub-account name already taken.` |
+| `createSubAccount` under $100,000 traded (when configured) | `Cannot create sub-accounts until enough volume traded. Required: $100000. Traded: $<cumVlm>.` |
+| `subAccountModify` of someone else's sub-account | `Sub-account <sub> is not registered to <signer>.` |
+
+Leverage and isolated margin: 11.7 and 11.8. `scheduleCancel`: 11.6. All of these are whole-request
+`err` replies except the two marked per order. Empty `cancel` / `batchModify` lists keep
+Shadowbook's own `Empty batch.`; the table has no text for them.
 
 ---
 

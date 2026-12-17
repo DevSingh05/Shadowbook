@@ -93,7 +93,7 @@ async fn create_list_transfer_and_role() {
         .await;
     assert_eq!(
         r,
-        json!({"status": "err", "response": "Sub-account name already in use."})
+        json!({"status": "err", "response": "Sub-account name already taken."})
     );
 
     let listed = t
@@ -207,7 +207,7 @@ async fn create_list_transfer_and_role() {
     assert_eq!(
         r,
         json!({"status": "err",
-            "response": format!("Sub-account {sub} is not registered to {}", other.address)})
+            "response": format!("Sub-account {sub} is not registered to {}.", other.address)})
     );
     assert_eq!(t.exchange(&master.l1(rename)).await, ok());
     let listed = t
@@ -279,6 +279,36 @@ async fn master_and_its_agents_trade_for_a_sub_account_with_vault_address() {
         .exchange(&master.l1_vault(order(), "0x00000000000000000000000000000000000000ee"))
         .await;
     assert_eq!(r["status"], "err", "{r}");
+}
+
+/// ccxt issue 27010: a `usdClassTransfer` sent with `vaultAddress` set to a sub-account is
+/// refused on mainnet with `Vault may not perform this action.` (the transfer for a
+/// sub-account goes through the ` subaccount:` suffix instead). Before, Shadowbook ignored the
+/// key and moved the master's own USDC.
+#[tokio::test]
+async fn user_signed_actions_with_vault_address_are_refused() {
+    let t = start().await;
+    let master = Wallet::new(153, Source::Testnet);
+    let sub = master_with_sub(&t, &master, "1", "vaultkey").await;
+    let before = balances(&t, &master.address).await;
+    let mut body = user_signed(
+        &master,
+        json!({"type": "usdClassTransfer", "amount": "5", "toPerp": false}),
+    );
+    body["vaultAddress"] = json!(sub);
+    let r = t.exchange(&body).await;
+    assert_eq!(
+        r,
+        json!({"status": "err", "response": "Vault may not perform this action."})
+    );
+    assert_eq!(balances(&t, &master.address).await, before, "nothing moved");
+    assert_eq!(balances(&t, &sub).await, (Decimal::ZERO, Decimal::ZERO));
+    // The same transfer without `vaultAddress` goes through.
+    let body = user_signed(
+        &master,
+        json!({"type": "usdClassTransfer", "amount": "5", "toPerp": false}),
+    );
+    assert_eq!(t.exchange(&body).await, ok());
 }
 
 #[tokio::test]

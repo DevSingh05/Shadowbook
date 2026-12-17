@@ -593,12 +593,10 @@ async fn agents_set_abstraction_and_send_assets_for_their_master() {
         .await;
     assert_eq!(xyz["marginSummary"]["accountValue"], "250.0", "{xyz}");
 
-    for action in [
-        json!({"type": "setDisplayName", "displayName": "paper bot"}),
-        json!({"type": "registerReferrer", "code": "PAPER"}),
-    ] {
-        assert_eq!(t.exchange(&master.l1(action)).await, ok);
-    }
+    let r = t
+        .exchange(&master.l1(json!({"type": "setDisplayName", "displayName": "paper bot"})))
+        .await;
+    assert_eq!(r, ok);
     for (ty, what) in [
         ("tokenDelegate", "Staking (tokenDelegate)"),
         ("borrowLend", "Borrow and lend (borrowLend)"),

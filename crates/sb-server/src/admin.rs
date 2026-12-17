@@ -58,6 +58,7 @@ pub fn router(state: Shared) -> Router<Shared> {
             get(challenge_get).post(challenge_set),
         )
         .route("/oi-cap", post(oi_cap))
+        .route("/post-only", get(post_only_get).post(post_only_set))
         .route("/accounts/{address}/reset", post(reset))
         .route("/agents", post(register_agent))
         .route("/agents/{agent}", delete(remove_agent))
@@ -610,6 +611,39 @@ async fn oi_cap(State(state): State<Shared>, Json(body): Json<Value>) -> Respons
         return *r;
     }
     Json(json!({ "coins": coins })).into_response()
+}
+
+/// `GET /shadowbook/post-only`: `{"untilMs": <engine time> | null}`.
+async fn post_only_get(State(state): State<Shared>) -> Response {
+    match state.rt.view(|e| e.post_only_until()).await {
+        Ok(until) => Json(json!({ "untilMs": until })).into_response(),
+        Err(e) => unavailable(e),
+    }
+}
+
+/// `POST /shadowbook/post-only {"secs": 60}`: for that long only ALO orders are accepted; any
+/// other order is rejected with mainnet's `Only post-only orders allowed immediately after a
+/// network upgrade`. `{"secs": 0}` ends the window. Answers like the `GET`.
+async fn post_only_set(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
+    let Some(secs) = body
+        .get("secs")
+        .and_then(Value::as_f64)
+        .filter(|s| s.is_finite() && *s >= 0.0)
+    else {
+        return bad("\"secs\" must be a non-negative number");
+    };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let ms = (secs * 1000.0).round() as u64;
+    if let Err(r) = run(
+        &state,
+        crate::state::OI_CAP_ACCOUNT,
+        Command::SetPostOnlyWindow { ms },
+    )
+    .await
+    {
+        return *r;
+    }
+    post_only_get(State(state)).await
 }
 
 async fn reset(

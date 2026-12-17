@@ -98,6 +98,15 @@ pub struct EngineConfig {
     /// lets a fresh paper account open a vault.
     #[serde(default, skip_serializing_if = "Decimal::is_zero")]
     pub vault_create_fee: Usd,
+    /// Traded volume (`cumVlm`) an account needs before `scheduleCancel` succeeds. Mainnet asks
+    /// for 1000000 USDC ([`policy::SCHEDULE_CANCEL_VOLUME`]); zero (the default, and what older
+    /// states load with) lets a fresh paper account use the dead man's switch.
+    #[serde(default, skip_serializing_if = "Decimal::is_zero")]
+    pub schedule_cancel_min_volume: Usd,
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
 }
 
 fn is_false(b: &bool) -> bool {
@@ -147,17 +156,14 @@ fn address_limit(a: &mut Account, cancels: bool, now: TimeMs) -> Option<String> 
     } else {
         cap
     };
-    if a.n_requests <= limit {
+    let used = a.n_requests.saturating_sub(a.reserved_requests);
+    if used <= limit {
         return None;
     }
     if a.throttled_at
         .is_some_and(|t| now < t.saturating_add(policy::RATE_LIMIT_THROTTLED_INTERVAL_MS))
     {
-        return Some(policy::err_too_many_requests(
-            a.n_requests,
-            limit,
-            a.cum_vlm,
-        ));
+        return Some(policy::err_too_many_requests(used, limit, a.cum_vlm));
     }
     a.throttled_at = Some(now);
     None
@@ -200,6 +206,7 @@ impl Default for EngineConfig {
             address_rate_limit: true,
             sub_account_min_volume: Decimal::ZERO,
             vault_create_fee: Decimal::ZERO,
+            schedule_cancel_min_volume: Decimal::ZERO,
         }
     }
 }
@@ -295,6 +302,9 @@ pub struct Account {
     pub daily_vlm: BTreeMap<u64, (Usd, Usd)>,
     /// Requests counted for `userRateLimit`.
     pub n_requests: u64,
+    /// Requests bought with `reserveRequestWeight`: they offset `n_requests`.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub reserved_requests: u64,
     /// When a request last went through on the one-per-10-seconds allowance of an exhausted
     /// address rate limit (trading-rules 13.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -469,6 +479,9 @@ pub struct Engine {
     /// Coins at their open-interest cap (trading-rules 4.3), mirrored from mainnet.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) oi_capped: BTreeSet<Coin>,
+    /// End of a post-only window ([`Command::SetPostOnlyWindow`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) post_only_until: Option<TimeMs>,
     /// Order-level books of coins fed by an order-level source (issue #48). Paper orders placed
     /// while one is present count their queue from it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -511,6 +524,7 @@ impl Engine {
             next_lid: 1,
             twap_slice: None,
             oi_capped: BTreeSet::new(),
+            post_only_until: None,
             l4: BTreeMap::new(),
             sub_accounts: BTreeMap::new(),
             vaults: BTreeMap::new(),
@@ -1045,6 +1059,16 @@ impl Engine {
         if sz * mark < policy::TWAP_MIN_NTL {
             return CommandOutcome::Twap(Err(policy::ERR_TWAP_MIN_NTL.into()));
         }
+        if reduce_only {
+            let szi = self
+                .accounts
+                .get(account)
+                .and_then(|a| a.positions.get(&coin))
+                .map_or(Decimal::ZERO, |p| p.szi);
+            if szi.is_zero() || (szi > Decimal::ZERO) == side.is_buy() {
+                return CommandOutcome::Twap(Err(policy::ERR_TWAP_REDUCE_ONLY.into()));
+            }
+        }
         let id = self.next_oid;
         self.next_oid += 1;
         let twap = Twap {
@@ -1134,6 +1158,10 @@ impl Engine {
                 self.set_open_interest_capped(coins, fx);
                 return CommandOutcome::Default;
             }
+            Command::SetPostOnlyWindow { ms } => {
+                self.post_only_until = (ms > 0).then(|| self.now.saturating_add(ms));
+                return CommandOutcome::Default;
+            }
             _ => {}
         }
         if !self.accounts.contains_key(account) {
@@ -1165,7 +1193,11 @@ impl Engine {
             if self.config.address_rate_limit
                 && !matches!(
                     command,
-                    Command::SetFeeDiscounts { .. } | Command::SetChallengeRules { .. }
+                    Command::SetFeeDiscounts { .. }
+                        | Command::SetChallengeRules { .. }
+                        // Buying requests is how a throttled address gets out (docs: "Instead
+                        // of trading to increase the address based rate limits").
+                        | Command::ReserveRequestWeight { .. }
                 )
             {
                 let cancels = matches!(
@@ -1187,7 +1219,7 @@ impl Engine {
                 builder,
             } => {
                 if orders.is_empty() {
-                    return CommandOutcome::Error(policy::ERR_EMPTY_BATCH.into());
+                    return CommandOutcome::Error(policy::ERR_ORDERS_EMPTY.into());
                 }
                 if let Some(e) = self.price_band_error(orders.iter()) {
                     return e;
@@ -1281,7 +1313,7 @@ impl Engine {
                 leverage,
             } => match self.update_leverage(account, &coin, is_cross, leverage) {
                 Ok(()) => CommandOutcome::Default,
-                Err(e) => CommandOutcome::Error(e.into()),
+                Err(e) => CommandOutcome::Error(e),
             },
             Command::UpdateIsolatedMargin { coin, amount } => {
                 match self.update_isolated_margin(account, &coin, amount) {
@@ -1295,7 +1327,28 @@ impl Engine {
                     Err(e) => CommandOutcome::Error(e.into()),
                 }
             }
+            Command::ReserveRequestWeight {
+                weight,
+                destination,
+            } => self.reserve_request_weight(account, weight, destination),
             Command::ScheduleCancel { time } => {
+                let min = self.config.schedule_cancel_min_volume;
+                if let Some(a) = self.accounts.get(account)
+                    && a.cum_vlm < min
+                {
+                    return CommandOutcome::Error(policy::err_schedule_cancel_volume(
+                        min, a.cum_vlm,
+                    ));
+                }
+                let day = self.now / MS_PER_DAY;
+                if time.is_some()
+                    && self.accounts.get(account).is_some_and(|a| {
+                        a.schedule_triggers.0 == day
+                            && a.schedule_triggers.1 >= policy::SCHEDULE_CANCEL_MAX_PER_DAY
+                    })
+                {
+                    return CommandOutcome::Error(policy::err_schedule_cancel_daily_limit());
+                }
                 if time.is_some_and(|t| {
                     t < self
                         .now
@@ -1357,7 +1410,7 @@ impl Engine {
                 vault,
                 is_deposit,
                 amount,
-            } => self.vault_transfer(account, &vault, is_deposit, amount),
+            } => self.vault_transfer(account, &vault, is_deposit, amount, fx),
             Command::VaultModify {
                 vault,
                 allow_deposits,
@@ -1385,7 +1438,8 @@ impl Engine {
             }
             Command::CreateAccount { .. }
             | Command::Fund { .. }
-            | Command::SetOpenInterestCapped { .. } => CommandOutcome::Default,
+            | Command::SetOpenInterestCapped { .. }
+            | Command::SetPostOnlyWindow { .. } => CommandOutcome::Default,
         }
     }
 
@@ -1399,8 +1453,29 @@ impl Engine {
         hash: &str,
         fx: &mut Vec<Effect>,
     ) -> CommandOutcome {
-        let tpsl_leg =
-            |o: &OrderRequest| matches!(o.kind, OrderKind::Trigger { .. }) && o.reduce_only;
+        // A TP/SL grouping's legs: one or two reduce-only triggers in one asset, closing the main
+        // order's side when there is one.
+        let tpsl_legs = |legs: &[OrderRequest], main: Option<&OrderRequest>| {
+            if legs.is_empty() || legs.len() > 2 {
+                return Some(policy::ERR_TPSL_COUNT);
+            }
+            let coin = main.map_or(&legs[0].coin, |m| &m.coin);
+            for o in legs {
+                if !matches!(o.kind, OrderKind::Trigger { .. }) {
+                    return Some(policy::ERR_TPSL_LEG_TYPE);
+                }
+                if &o.coin != coin {
+                    return Some(policy::ERR_TPSL_LEG_ASSET);
+                }
+                if main.is_some_and(|m| m.side == o.side) {
+                    return Some(policy::ERR_TPSL_LEG_SIDE);
+                }
+                if !o.reduce_only {
+                    return Some(policy::ERR_TPSL_GROUPING);
+                }
+            }
+            None
+        };
         match grouping {
             Grouping::Na => CommandOutcome::Order(
                 orders
@@ -1413,11 +1488,23 @@ impl Engine {
                     OrderKind::Limit { tif } => Some(tif),
                     OrderKind::Trigger { .. } => None,
                 };
+                if p > 100_000_000 {
+                    return CommandOutcome::Error(policy::ERR_PRIORITY_RATE.into());
+                }
+                if orders.iter().any(|o| o.coin.starts_with('#')) {
+                    return CommandOutcome::Error(policy::ERR_PRIORITY_ASSET.into());
+                }
+                let eligible = |o: &OrderRequest| match tif(o) {
+                    Some(Tif::Ioc) => true,
+                    Some(Tif::Alo) => !o.reduce_only,
+                    _ => false,
+                };
+                if !orders.iter().all(eligible) {
+                    return CommandOutcome::Error(policy::ERR_PRIORITY_TIF.into());
+                }
                 let all_ioc = orders.iter().all(|o| tif(o) == Some(Tif::Ioc));
-                let all_alo = orders
-                    .iter()
-                    .all(|o| tif(o) == Some(Tif::Alo) && !o.reduce_only);
-                if p > 100_000_000 || !(all_ioc || all_alo) {
+                let all_alo = orders.iter().all(|o| tif(o) == Some(Tif::Alo));
+                if !(all_ioc || all_alo) {
                     return CommandOutcome::Error(policy::ERR_PRIORITY_GROUPING.into());
                 }
                 let link = Link {
@@ -1432,8 +1519,8 @@ impl Engine {
                 )
             }
             Grouping::PositionTpsl => {
-                if !orders.iter().all(tpsl_leg) {
-                    return CommandOutcome::Error(policy::ERR_TPSL_GROUPING.into());
+                if let Some(e) = tpsl_legs(&orders, None) {
+                    return CommandOutcome::Error(e.into());
                 }
                 let link = Link {
                     position_tpsl: true,
@@ -1447,8 +1534,11 @@ impl Engine {
                 )
             }
             Grouping::NormalTpsl => {
-                if orders.len() < 2 || !orders[1..].iter().all(tpsl_leg) {
-                    return CommandOutcome::Error(policy::ERR_TPSL_GROUPING.into());
+                if matches!(orders[0].kind, OrderKind::Trigger { .. }) {
+                    return CommandOutcome::Error(policy::ERR_TPSL_MAIN_TRIGGER.into());
+                }
+                if let Some(e) = tpsl_legs(&orders[1..], Some(&orders[0])) {
+                    return CommandOutcome::Error(e.into());
                 }
                 let mut legs = orders.into_iter();
                 let mut out = Vec::new();
@@ -1590,7 +1680,7 @@ impl Engine {
                 return Err(RejectReason::MinTradeSpotNtl(pair.quote.name.clone()));
             }
             if builder.is_some_and(|b| b.fee > policy::MAX_BUILDER_FEE_SPOT) {
-                return Err(RejectReason::BuilderFee);
+                return Err(RejectReason::BuilderFeeTooHigh);
             }
             return Ok(());
         }
@@ -1614,7 +1704,7 @@ impl Engine {
             return Err(RejectReason::MaxOrderValue { cap });
         }
         if builder.is_some_and(|b| b.fee > policy::MAX_BUILDER_FEE_PERP) {
-            return Err(RejectReason::BuilderFee);
+            return Err(RejectReason::BuilderFeeTooHigh);
         }
         Ok(())
     }
@@ -1648,7 +1738,12 @@ impl Engine {
             let cap = policy::OPEN_ORDER_BASE_CAP
                 .saturating_add(extra)
                 .min(policy::OPEN_ORDER_HARD_CAP);
-            if open >= cap || (open >= policy::OPEN_ORDER_BASE_CAP && req.reduce_only) {
+            // "When an order is placed with at least 1000 other open orders by the same user, it
+            // will be rejected if it is reduce-only or a trigger order" (rate-limits docs).
+            let is_trigger = matches!(req.kind, OrderKind::Trigger { .. });
+            if open >= cap
+                || (open >= policy::OPEN_ORDER_BASE_CAP && (req.reduce_only || is_trigger))
+            {
                 return Err(RejectReason::TooManyOpenOrders);
             }
         }
@@ -1768,7 +1863,7 @@ impl Engine {
         pair: &sb_core::SpotPairMeta,
     ) -> Result<(), RejectReason> {
         if req.reduce_only && policy::SPOT_REDUCE_ONLY_REJECTED {
-            return Err(RejectReason::ReduceOnly);
+            return Err(RejectReason::SpotReduceOnly);
         }
         let market = self.markets.get(&req.coin);
         if tif == Tif::Alo && !matches!(req.kind, OrderKind::Trigger { .. }) {
@@ -1915,8 +2010,17 @@ impl Engine {
         };
         let priority = link.priority;
         let requested = req.sz;
-        let checked = self
-            .check_static(&req, builder.as_ref(), link.position_tpsl)
+        // A TWAP slice is the venue's own order; anything a user sends must be ALO.
+        let post_only = self.twap_slice.is_none()
+            && self.post_only_until.is_some_and(|u| self.now < u)
+            && !matches!(req.kind, OrderKind::Limit { tif: Tif::Alo });
+        let checked = if post_only {
+            Err(RejectReason::PostOnlyWindow)
+        } else {
+            Ok(())
+        };
+        let checked = checked
+            .and_then(|()| self.check_static(&req, builder.as_ref(), link.position_tpsl))
             .and_then(|()| self.check_vault_market(account, &req.coin))
             .and_then(|()| self.check_dynamic(account, &mut req, tif, link.waiting));
         let mut order = self.new_order(account, &req, tif, builder, link);
@@ -2244,25 +2348,33 @@ impl Engine {
         coin: &str,
         is_cross: bool,
         leverage: u32,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), String> {
         let meta = self.assets.get(coin).ok_or(policy::ERR_UNKNOWN_ASSET)?;
         let (max, only_isolated) = (meta.max_leverage, meta.only_isolated);
         if is_cross && only_isolated {
-            return Err(policy::ERR_CROSS_NOT_ALLOWED);
+            return Err(policy::ERR_CROSS_NOT_ALLOWED.into());
         }
         if leverage == 0 || leverage > max {
-            return Err(policy::ERR_INVALID_LEVERAGE);
+            return Err(policy::ERR_INVALID_LEVERAGE.into());
         }
         let Some(acct) = self.accounts.get(account) else {
-            return Err(policy::ERR_LEVERAGE_MARGIN);
+            return Err(policy::ERR_LEVERAGE_MARGIN.into());
         };
         let was_isolated = self.isolated_in(acct, coin);
         let old = acct.positions.get(coin).cloned().unwrap_or_default();
         if was_isolated == is_cross && !old.szi.is_zero() {
-            return Err(policy::ERR_MARGIN_MODE_SWITCH);
+            return Err(policy::ERR_MARGIN_MODE_SWITCH.into());
         }
         let old_leverage = self.leverage_in(acct, coin);
         let mark = self.reference_px(coin).unwrap_or_else(|| old.entry_px());
+        // A position already in a margin tier whose max leverage is below the request (the
+        // node's "Max leverage at current position size is {}x").
+        if !old.szi.is_zero() {
+            let tier_max = rules::tier_for(meta, old.szi.abs() * mark).max_leverage;
+            if leverage > tier_max {
+                return Err(policy::err_tier_leverage(tier_max));
+            }
+        }
         if let Some(a) = self.accounts.get_mut(account) {
             let p = a.positions.entry(coin.to_string()).or_default();
             p.leverage = Some(leverage);
@@ -2286,7 +2398,12 @@ impl Engine {
                     p.leverage = old.leverage;
                     p.isolated = old.isolated;
                 }
-                return Err(policy::ERR_LEVERAGE_MARGIN);
+                return Err(if isolated_short {
+                    policy::ERR_LEVERAGE_MARGIN_ISOLATED
+                } else {
+                    policy::ERR_LEVERAGE_MARGIN
+                }
+                .into());
             }
         }
         Ok(())
@@ -2305,6 +2422,9 @@ impl Engine {
         if amount.abs() > policy::MAX_MAGNITUDE {
             return Err(policy::ERR_INVALID_AMOUNT);
         }
+        if amount.is_zero() {
+            return Err(policy::ERR_ISOLATED_ZERO);
+        }
         let acct = self
             .accounts
             .get(account)
@@ -2312,10 +2432,10 @@ impl Engine {
         let pos = acct
             .positions
             .get(coin)
-            .filter(|p| !p.szi.is_zero() && self.isolated_in(acct, coin))
+            .filter(|p| !p.szi.is_zero())
             .ok_or(policy::ERR_NO_ISOLATED_POSITION)?;
-        if amount.is_zero() {
-            return Ok(());
+        if !self.isolated_in(acct, coin) {
+            return Err(policy::ERR_NOT_ISOLATED);
         }
         if amount > Decimal::ZERO {
             if amount > self.totals_in(acct, coin_dex(coin)).cross_transferable() {
@@ -2330,7 +2450,7 @@ impl Engine {
             let leverage = Decimal::from(self.leverage_in(acct, coin));
             let need = (ntl / leverage).max(ntl / Decimal::TEN);
             if pos.iso_raw_usd + pos.szi * mark + amount < need {
-                return Err(policy::ERR_ISOLATED_MARGIN);
+                return Err(policy::ERR_ISOLATED_MARGIN_REMOVE);
             }
         }
         if let Some(a) = self.accounts.get_mut(account)
@@ -2393,7 +2513,12 @@ impl Engine {
         leverage: Decimal,
     ) -> Result<(), &'static str> {
         let meta = self.assets.get(coin).ok_or(policy::ERR_UNKNOWN_ASSET)?;
-        if leverage < Decimal::ONE || leverage > Decimal::from(meta.max_leverage) {
+        if !policy::strict_isolated(meta.only_isolated) {
+            return Err(policy::ERR_NOT_STRICT_ISOLATED);
+        }
+        // Fractional leverage below 1 is a margin above the notional: the nktkas SDK's testnet
+        // test sends "0.5" and gets `ok`.
+        if leverage <= Decimal::ZERO || leverage > Decimal::from(meta.max_leverage) {
             return Err(policy::ERR_INVALID_LEVERAGE);
         }
         let acct = self
@@ -3801,17 +3926,54 @@ impl Engine {
         }
     }
 
-    /// Request counters (`userRateLimit`): `nRequestsCap = 10000 + floor(cumVlm)`.
+    /// End of the post-only window, when one is open.
+    pub fn post_only_until(&self) -> Option<TimeMs> {
+        self.post_only_until.filter(|u| self.now < *u)
+    }
+
+    /// Request counters (`userRateLimit`): `nRequestsCap = 10000 + floor(cumVlm)`; reserved
+    /// requests offset the count ("nRequestsUsed: max(0, cumulative_used minus reserved)",
+    /// "nRequestsSurplus: max(0, reserved minus cumulative_used)", info-endpoint docs).
     pub fn rate_limit(&self, address: &str) -> RateLimitView {
-        let (cum_vlm, used) = self
+        let (cum_vlm, used, reserved) = self
             .accounts
             .get(address)
-            .map_or((Decimal::ZERO, 0), |a| (a.cum_vlm, a.n_requests));
+            .map_or((Decimal::ZERO, 0, 0), |a| {
+                (a.cum_vlm, a.n_requests, a.reserved_requests)
+            });
         RateLimitView {
             cum_vlm,
-            n_requests_used: used,
+            n_requests_used: used.saturating_sub(reserved),
             n_requests_cap: policy::request_cap(cum_vlm),
-            n_requests_surplus: 0,
+            n_requests_surplus: reserved.saturating_sub(used),
         }
+    }
+
+    /// `reserveRequestWeight`: the cost leaves the signer's cross perp balance (first dex) and
+    /// the requests go to `destination`, which must already exist (exchange-endpoint docs).
+    fn reserve_request_weight(
+        &mut self,
+        account: &Address,
+        weight: u64,
+        destination: Option<Address>,
+    ) -> CommandOutcome {
+        let to = destination.unwrap_or_else(|| account.clone());
+        if !self.accounts.contains_key(&to) {
+            return CommandOutcome::Error(policy::err_reserve_destination(&to));
+        }
+        let cost = Decimal::from(weight) * policy::RESERVE_REQUEST_COST;
+        let available = self.accounts.get(account).map_or(Decimal::ZERO, |a| {
+            self.totals_in(a, "").cross_transferable()
+        });
+        if weight == 0 || cost > available {
+            return CommandOutcome::Error(policy::ERR_RESERVE_BALANCE.into());
+        }
+        if let Some(a) = self.accounts.get_mut(account) {
+            *a.cash_mut("") -= cost;
+        }
+        if let Some(a) = self.accounts.get_mut(&to) {
+            a.reserved_requests = a.reserved_requests.saturating_add(weight);
+        }
+        CommandOutcome::Default
     }
 }
