@@ -1348,7 +1348,7 @@ async fn l1_action(
                 Err(e) => return err(format!("Shadowbook: {e}")),
             };
             let Some(coin) = coin else {
-                return err(eng::policy::ERR_UNKNOWN_ASSET);
+                return err(eng::policy::err_asset_out_of_range(asset));
             };
             let command = eng::Command::UpdateLeverage {
                 coin,
@@ -1385,7 +1385,7 @@ async fn l1_action(
                 Err(e) => return err(format!("Shadowbook: {e}")),
             };
             let Some(coin) = coin else {
-                return err(eng::policy::ERR_UNKNOWN_ASSET);
+                return err(eng::policy::err_asset_out_of_range(asset));
             };
             // `ntli` is USD x 1e6 (`exchange.md` 11.8).
             let amount = Decimal::from(ntli) / Decimal::from(1_000_000);
@@ -1407,7 +1407,7 @@ async fn l1_action(
                 Err(e) => return err(format!("Shadowbook: {e}")),
             };
             let Some(coin) = coin else {
-                return err(eng::policy::ERR_UNKNOWN_ASSET);
+                return err(eng::policy::err_asset_out_of_range(asset));
             };
             let command = eng::Command::TopUpIsolatedOnlyMargin { coin, leverage };
             respond(state.rt.submit(account, command, tx_hash, timeout).await)
@@ -1418,7 +1418,7 @@ async fn l1_action(
                 Err(e) => return err(format!("Shadowbook: {e}")),
             };
             let Some(coin) = coin else {
-                return err(eng::policy::ERR_UNKNOWN_ASSET);
+                return err(eng::policy::err_asset_out_of_range(twap.a));
             };
             if let Err(m) = ensure_tradable(state, &BTreeSet::from([coin.clone()])).await {
                 return err(m);
@@ -1467,7 +1467,7 @@ async fn l1_action(
                 Err(e) => return err(format!("Shadowbook: {e}")),
             };
             let Some(coin) = coin else {
-                return err(eng::policy::ERR_UNKNOWN_ASSET);
+                return err(eng::policy::err_asset_out_of_range(a));
             };
             let command = eng::Command::TwapCancel { coin, twap_id: t };
             respond_twap(
@@ -1488,7 +1488,7 @@ async fn l1_action(
                 Err(e) => return err(format!("Shadowbook: {e}")),
             };
             let Some(coin) = coin else {
-                return err(eng::policy::ERR_UNKNOWN_ASSET);
+                return err(eng::policy::err_asset_out_of_range(asset));
             };
             if let Err(m) = ensure_tradable(state, &BTreeSet::from([coin.clone()])).await {
                 return err(m);

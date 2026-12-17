@@ -2,6 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
+- Fix: `updateLeverage`, `updateIsolatedMargin`, `topUpIsolatedOnlyMargin`, `twapOrder`, `twapCancel` and `trailingStop` naming an unlisted asset id answer mainnet's `Asset <id> is out of range.` (ccxt issue 28004) instead of `Invalid asset.`.
 - Fix: a user-signed action (`usdClassTransfer`, `approveBuilderFee`, ...) sent with `vaultAddress` is refused with mainnet's `Vault may not perform this action.` instead of acting for the signer (ccxt issue 27010, nautilus_trader issue 3762).
 - Fix: at 1000 open orders a trigger order is refused like a reduce-only one, as the rate-limit docs say; only reduce-only orders were.
 - Support sub-accounts: `createSubAccount` (deterministic addresses, mainnet's 10 to 80 allowance, optional $100k volume rule), `subAccountModify`, `subAccountTransfer` (micro-USD), `subAccountSpotTransfer`, `usdClassTransfer` with ` subaccount:`, trading for a sub-account through `vaultAddress` by its master or the master's agents, and the `subAccounts` and `userRole` reads.

@@ -44,6 +44,15 @@ pub const ERR_INVALID_SIZE: &str = "Order has invalid size.";
 pub const ERR_INVALID_PRICE: &str = "Order has invalid price.";
 /// The coin is not in the mirrored `meta` or is delisted. Wording is Shadowbook's own.
 pub const ERR_UNKNOWN_ASSET: &str = "Invalid asset.";
+
+/// Whole-request error for an action naming an asset id that does not exist: mainnet's text for
+/// `updateLeverage` (ccxt issue 28004: `Asset 91000000 is out of range.`), also used for the other
+/// single-asset actions (`updateIsolatedMargin`, `topUpIsolatedOnlyMargin`, `twapOrder`,
+/// `twapCancel`, `trailingStop`). An order in an unknown asset is still the per-order
+/// [`ERR_UNKNOWN_ASSET`].
+pub fn err_asset_out_of_range(asset: u32) -> String {
+    format!("Asset {asset} is out of range.")
+}
 /// The cloid belongs to an order that is still open. Wording is Shadowbook's own.
 pub const ERR_DUPLICATE_CLOID: &str = "Client order id is already in use by an open order.";
 /// Open-order cap reached (section 5: string unverified). Wording is Shadowbook's own.

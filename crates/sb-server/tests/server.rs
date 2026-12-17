@@ -355,6 +355,17 @@ async fn round_trip(source: Source, seed: u8, seen_first: bool, fund_on_read: bo
         .info(json!({"type": "clearinghouseState", "user": user}))
         .await;
     assert_eq!(cs["marginSummary"]["accountValue"], "10000.0");
+    // An asset id nothing is listed under: mainnet's whole-request text (ccxt issue 28004).
+    for action in [
+        json!({"type": "updateLeverage", "asset": 91000000, "isCross": true, "leverage": 5}),
+        json!({"type": "updateIsolatedMargin", "asset": 91000000, "isBuy": true, "ntli": 1000000}),
+    ] {
+        let r = t.exchange(&w.l1(action)).await;
+        assert_eq!(
+            r,
+            json!({"status": "err", "response": "Asset 91000000 is out of range."})
+        );
+    }
 
     // Market-style IOC: fills against the replayed book.
     let book = t.info(json!({"type": "l2Book", "coin": "BTC"})).await;

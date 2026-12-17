@@ -991,6 +991,13 @@ Recalled, **UNVERIFIED** — listed so the implementer knows which cases need a 
 | Leverage above the asset maximum, or reducing leverage below what open positions need | (unknown wording) |
 | Agent signing a user-signed action | (unknown wording) |
 
+Captured from mainnet by client reports:
+
+| Situation | String |
+| --- | --- |
+| `updateLeverage` (and Shadowbook's other single-asset actions) with an asset id nothing is listed under | `Asset 91000000 is out of range.` (ccxt issue 28004) |
+| A user-signed action sent with `vaultAddress` | `Vault may not perform this action.` (ccxt issue 27010, nautilus_trader issue 3762) |
+
 ---
 
 ## 14. Implementation checklist for Shadowbook
