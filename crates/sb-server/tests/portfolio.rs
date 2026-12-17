@@ -229,3 +229,66 @@ async fn leaderboard_ranks_by_window_pnl_and_shows_display_names() {
         .status();
     assert_eq!(s.as_u16(), 400);
 }
+
+/// As on mainnet, `allTime` and the other windows without the `perp` prefix value the whole
+/// account (spot too), the `perp*` windows the perp clearinghouse, and the leaderboard ranks the
+/// whole account. Moving USDC to spot is no PnL in either.
+#[tokio::test]
+async fn spot_counts_in_the_account_windows_and_the_leaderboard() {
+    let t = stepped().await;
+    let w = Wallet::new(173, Source::Testnet);
+    let r = send(
+        &t,
+        &w,
+        order_action(vec![limit(0, true, "60100", "0.01", "Ioc")]),
+    )
+    .await;
+    assert!(statuses(&r)[0]["filled"].is_object(), "{r}");
+    let n = now(&t).await + SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let r = t
+        .exchange(&w.user_signed(
+            json!({"type": "usdClassTransfer", "amount": "1000", "toPerp": false,
+                   "nonce": n, "hyperliquidChain": "Testnet", "signatureChainId": "0x66eee"}),
+            n,
+        ))
+        .await;
+    assert_eq!(r["status"], "ok", "{r}");
+    advance(&t, HOUR).await;
+
+    let p = t
+        .info(json!({"type": "portfolio", "user": w.address}))
+        .await;
+    let last = |name: &str, key: &str| {
+        dec(window(&p, name)[key]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .get(1)
+            .unwrap())
+    };
+    // The whole account still holds about 10000; the perp clearinghouse 1000 less.
+    let total = last("allTime", "accountValueHistory");
+    let perp = last("perpAllTime", "accountValueHistory");
+    assert!(
+        (total - Decimal::from(10_000)).abs() < Decimal::from(5),
+        "{p}"
+    );
+    assert_eq!(total - perp, Decimal::from(1000), "{p}");
+    // Neither counts the move as PnL: both are the fee and the spread on 0.01 BTC.
+    let pnl = last("allTime", "pnlHistory");
+    let perp_pnl = last("perpAllTime", "pnlHistory");
+    assert_eq!(pnl, perp_pnl, "{p}");
+    assert!(pnl < Decimal::ZERO && pnl > Decimal::from(-5), "{p}");
+
+    let board = t.get("/shadowbook/leaderboard").await;
+    let row = board["leaderboardRows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["ethAddress"] == json!(w.address))
+        .unwrap_or_else(|| panic!("{board}"));
+    assert_eq!(dec(&row["accountValue"]), total, "{board}");
+    assert_eq!(dec(&row["windowPerformances"][3][1]["pnl"]), pnl, "{board}");
+    t.server.shutdown().await.unwrap();
+}

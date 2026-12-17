@@ -300,12 +300,8 @@ async fn leaderboard(
                 .into_iter()
                 .filter_map(|a| {
                     let acct = e.account(a)?;
-                    let value = e.clearinghouse_state(a).margin_summary.account_value;
-                    let now = crate::portfolio::Sample {
-                        t: e.now().max(1),
-                        value,
-                        pnl: capital.get(a).pnl(value),
-                    };
+                    let now = crate::portfolio::Sample::of(e, capital, a, e.now().max(1));
+                    let value = now.total;
                     let day_vlm = acct
                         .daily_vlm
                         .iter()

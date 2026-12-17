@@ -186,6 +186,13 @@ impl Engine {
             .map(|a| self.challenge_equity_of(a))
     }
 
+    /// The whole account's value: every perp dex plus spot USDC and USDC-quoted spot tokens at
+    /// their price (the challenge equity). `None` for an unknown account. Mainnet's `portfolio`
+    /// windows without the `perp` prefix, and its leaderboard, count the same.
+    pub fn total_equity(&self, address: &str) -> Option<Usd> {
+        self.challenge_equity(address)
+    }
+
     /// The account's challenge, if rules are set.
     pub fn challenge(&self, address: &str) -> Option<&Challenge> {
         self.accounts.get(address)?.challenge.as_ref()
