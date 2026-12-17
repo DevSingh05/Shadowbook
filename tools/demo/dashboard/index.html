@@ -114,7 +114,8 @@ const fmt = (v, d = 2) => v == null || isNaN(v) ? "–" : Number(v).toLocaleStri
 const info = body => fetch(API + "/info", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then(r => r.json());
 const admin = path => fetch(API + "/shadowbook/" + path).then(r => r.json());
 
-let user = new URLSearchParams(location.search).get("user");
+// The admin API lists addresses in lower case; a checksummed ?user= must still match.
+let user = new URLSearchParams(location.search).get("user")?.toLowerCase() || null;
 const COINS = ["BTC", "ETH", "SOL"];
 let coin = new URLSearchParams(location.search).get("coin") || "BTC";
 let pd = 0;           // price decimals of the selected coin, read from its book
