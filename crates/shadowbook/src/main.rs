@@ -1,5 +1,6 @@
 //! The `shadowbook` command line.
 
+mod mcp_clients;
 mod record;
 
 use std::net::SocketAddr;
@@ -116,6 +117,40 @@ enum Cmd {
             hide_env_values = true
         )]
         http_token: Option<String>,
+        /// Clients with their own tokens over HTTP (TOML, `[clients.<name>]` with `token` and
+        /// optional limits). Each gets its own paper account.
+        #[arg(long, value_name = "FILE")]
+        http_clients: Option<PathBuf>,
+        /// Named clients kept in memory at once over HTTP; a new one past this is refused until
+        /// one has been idle for 30 minutes.
+        #[arg(long, value_name = "N", default_value_t = 256)]
+        max_clients: usize,
+    },
+
+    /// The named clients of `shadowbook mcp --http`: list them (account, last seen, account
+    /// value) or remove one.
+    McpClients {
+        #[command(subcommand)]
+        action: Option<McpClientsAction>,
+        /// The endpoint's key file; named clients live in `<key file>.clients`.
+        #[arg(
+            long,
+            value_name = "FILE",
+            default_value = "~/.shadowbook/mcp-key",
+            global = true
+        )]
+        key_file: String,
+        /// Base URL of the running server (for account values).
+        #[arg(
+            long,
+            value_name = "URL",
+            default_value = "http://127.0.0.1:3001",
+            global = true
+        )]
+        url: String,
+        /// Print JSON.
+        #[arg(long, global = true)]
+        json: bool,
     },
 
     /// List the recorded sessions in a directory.
@@ -789,6 +824,8 @@ async fn main() -> anyhow::Result<()> {
             price_band_bps,
             http,
             http_token,
+            http_clients,
+            max_clients,
         } => {
             let limits = sb_mcp::RiskLimits {
                 max_order_notional,
@@ -798,11 +835,35 @@ async fn main() -> anyhow::Result<()> {
                 max_open_orders,
                 price_band_bps,
             };
+            let key_path = expand_home(&key_file);
+            let clients = match &http_clients {
+                Some(path) => mcp_clients::load(path, &limits)?,
+                None => Vec::new(),
+            };
             let http = http.map(|listen| sb_mcp::http::HttpConfig {
-                listen,
                 token: http_token,
+                clients,
+                clients_dir: Some(
+                    sb_mcp::clients::Store::beside(&key_path)
+                        .dir()
+                        .to_path_buf(),
+                ),
+                max_clients,
+                ..sb_mcp::http::HttpConfig::new(listen)
             });
-            mcp(url, &key_file, admin_token, limits, http).await
+            mcp(url, &key_path, admin_token, limits, http).await
+        }
+        Cmd::McpClients {
+            action,
+            key_file,
+            url,
+            json,
+        } => {
+            let store = sb_mcp::clients::Store::beside(&expand_home(&key_file));
+            match action {
+                None | Some(McpClientsAction::List) => mcp_clients::list(&store, &url, json).await,
+                Some(McpClientsAction::Remove { name }) => mcp_clients::remove(&store, &name),
+            }
         }
     }
 }
@@ -812,20 +873,34 @@ Examples:
   shadowbook serve &                       # the exchange the agent trades on
   claude mcp add shadowbook -- shadowbook mcp
   shadowbook mcp --key-file ./agent-a.key  # a second agent, a second paper account
-  shadowbook mcp --http 127.0.0.1:3010     # Streamable HTTP at http://127.0.0.1:3010/mcp";
+  shadowbook mcp --http 127.0.0.1:3010     # Streamable HTTP at http://127.0.0.1:3010/mcp
+  shadowbook mcp --http 0.0.0.0:3010 --http-clients clients.toml   # one account per token
+  shadowbook mcp-clients                   # who has an account, last seen, account value";
+
+#[derive(Subcommand)]
+enum McpClientsAction {
+    /// Every named client (the default).
+    List,
+    /// Moves a client's key and journal to `removed/` in the clients directory; the name gets a
+    /// new account next time.
+    Remove { name: String },
+}
+
+fn expand_home(path: &str) -> PathBuf {
+    match path.strip_prefix("~/") {
+        Some(rest) => PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(rest),
+        None => PathBuf::from(path),
+    }
+}
 
 async fn mcp(
     url: String,
-    key_file: &str,
+    path: &std::path::Path,
     admin_token: Option<String>,
     limits: sb_mcp::RiskLimits,
     http: Option<sb_mcp::http::HttpConfig>,
 ) -> anyhow::Result<()> {
-    let path = match key_file.strip_prefix("~/") {
-        Some(rest) => PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(rest),
-        None => PathBuf::from(key_file),
-    };
-    let key = sb_mcp::load_or_create_key(&path).map_err(anyhow::Error::msg)?;
+    let key = sb_mcp::load_or_create_key(path).map_err(anyhow::Error::msg)?;
     let cfg = sb_mcp::McpConfig {
         url,
         key,

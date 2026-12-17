@@ -4,7 +4,7 @@
 //!
 //! Two ways in, one websocket:
 //! - handshake revisions (2025-11-25 and earlier): `resources/subscribe` adds a URI to the
-//!   session's set, and updates go to the session's sink untagged;
+//!   connection's set (stdio's one, or an HTTP session's), and updates go to its sink untagged;
 //! - 2026-07-28: each `subscriptions/listen` stream names its URIs and has its own sink, and
 //!   every update on it carries the stream's id in `_meta` (`io.modelcontextprotocol/subscriptionId`).
 //!
@@ -28,49 +28,62 @@ const SETTLE: Duration = Duration::from_millis(60);
 /// The server closes a websocket that has been quiet for a minute.
 const PING_EVERY: Duration = Duration::from_secs(20);
 
-/// One `subscriptions/listen` stream.
+/// The connection stdio's handshake-era subscriptions belong to.
+pub const STDIO: u64 = 0;
+
+/// One subscriber: a handshake-era connection's set (`tag` is `None`, updates untagged), or a
+/// `subscriptions/listen` stream (`tag` is the listen request's id, stamped on every update).
 struct Listener {
     token: u64,
-    /// The listen request's JSON-RPC id, stamped on every update.
-    tag: Value,
+    tag: Option<Value>,
     uris: BTreeSet<String>,
     sink: UnboundedSender<Value>,
 }
 
 #[derive(Default)]
 struct State {
-    /// Handshake-era subscriptions and where their updates go.
-    subs: BTreeSet<String>,
-    sink: Option<UnboundedSender<Value>>,
     listeners: Vec<Listener>,
     next_token: u64,
 }
 
 impl State {
     fn active(&self) -> bool {
-        (!self.subs.is_empty() && self.sink.is_some())
-            || self
-                .listeners
-                .iter()
-                .any(|l| !l.uris.is_empty() && !l.sink.is_closed())
+        self.listeners
+            .iter()
+            .any(|l| !l.uris.is_empty() && !l.sink.is_closed())
     }
 
-    /// Tells every subscriber of a changed resource; forgets streams whose reader is gone.
+    fn add(
+        &mut self,
+        tag: Option<Value>,
+        uris: BTreeSet<String>,
+        sink: UnboundedSender<Value>,
+    ) -> u64 {
+        self.next_token += 1;
+        let token = self.next_token;
+        self.listeners.push(Listener {
+            token,
+            tag,
+            uris,
+            sink,
+        });
+        token
+    }
+
+    /// Tells every subscriber of a changed resource. A listen stream whose reader is gone is
+    /// forgotten; a handshake connection's set stays until its session ends.
     fn notify(&mut self, changed: &BTreeSet<&str>) {
-        if let Some(sink) = &self.sink {
-            for uri in changed.iter().filter(|u| self.subs.contains(**u)) {
-                let _ = sink.send(json!({"jsonrpc": "2.0",
-                                         "method": "notifications/resources/updated",
-                                         "params": {"uri": uri}}));
-            }
-        }
-        self.listeners.retain(|l| !l.sink.is_closed());
+        self.listeners
+            .retain(|l| l.tag.is_none() || !l.sink.is_closed());
         for l in &self.listeners {
             for uri in changed.iter().filter(|u| l.uris.contains(**u)) {
+                let mut params = json!({"uri": uri});
+                if let Some(tag) = &l.tag {
+                    params["_meta"] = json!({META_SUBSCRIPTION: tag});
+                }
                 let _ = l.sink.send(json!({"jsonrpc": "2.0",
                                            "method": "notifications/resources/updated",
-                                           "params": {"_meta": {META_SUBSCRIPTION: l.tag},
-                                                      "uri": uri}}));
+                                           "params": params}));
             }
         }
     }
@@ -88,19 +101,37 @@ impl Watch {
         self.state.lock().expect("watch state")
     }
 
-    /// Where handshake-era notifications go (the stdio writer, or an HTTP session's stream).
+    /// Where stdio's handshake-era notifications go: the writer, as connection [`STDIO`].
     pub fn set_sink(&self, sink: UnboundedSender<Value>) {
-        self.state().sink = Some(sink);
+        let mut state = self.state();
+        state.listeners.retain(|l| l.token != STDIO);
+        state.listeners.push(Listener {
+            token: STDIO,
+            tag: None,
+            uris: BTreeSet::new(),
+            sink,
+        });
     }
 
-    pub fn subscribe(&self, uri: &str) {
-        self.state().subs.insert(uri.to_string());
+    /// A handshake-era connection (an HTTP session) with its own subscriptions, sent to `sink`.
+    /// Several connections can share one session's state; each keeps its own set.
+    pub fn attach(&self, sink: UnboundedSender<Value>) -> u64 {
+        self.state().add(None, BTreeSet::new(), sink)
     }
 
-    pub fn unsubscribe(&self, uri: &str) {
+    pub fn subscribe(&self, conn: u64, uri: &str) {
+        let mut state = self.state();
+        if let Some(l) = state.listeners.iter_mut().find(|l| l.token == conn) {
+            l.uris.insert(uri.to_string());
+        }
+    }
+
+    pub fn unsubscribe(&self, conn: u64, uri: &str) {
         let active = {
             let mut state = self.state();
-            state.subs.remove(uri);
+            if let Some(l) = state.listeners.iter_mut().find(|l| l.token == conn) {
+                l.uris.remove(uri);
+            }
             state.active()
         };
         if !active {
@@ -110,16 +141,7 @@ impl Watch {
 
     /// Adds a listen stream. The caller has already sent its acknowledgment to `sink`.
     pub fn listen(&self, tag: Value, uris: BTreeSet<String>, sink: UnboundedSender<Value>) -> u64 {
-        let mut state = self.state();
-        state.next_token += 1;
-        let token = state.next_token;
-        state.listeners.push(Listener {
-            token,
-            tag,
-            uris,
-            sink,
-        });
-        token
+        self.state().add(Some(tag), uris, sink)
     }
 
     #[cfg(test)]
@@ -127,14 +149,15 @@ impl Watch {
         self.state().listeners.len()
     }
 
-    /// Ends a listen stream (its HTTP response closed).
+    /// Ends a listen stream (its HTTP response closed) or a handshake connection's set (its
+    /// session ended).
     pub fn unlisten(&self, token: u64) {
         self.drop_listeners(|l| l.token == token);
     }
 
     /// Ends the listen stream a `notifications/cancelled` names (stdio).
     pub fn cancel(&self, request_id: &Value) {
-        self.drop_listeners(|l| l.tag == *request_id);
+        self.drop_listeners(|l| l.tag.as_ref() == Some(request_id));
     }
 
     fn drop_listeners(&self, which: impl Fn(&Listener) -> bool) {

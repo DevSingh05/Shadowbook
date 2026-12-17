@@ -284,10 +284,7 @@ async fn stdio_speaks_2026_07_28_next_to_the_handshake() {
 /// Starts the HTTP transport on a free loopback port; returns its /mcp URL.
 async fn start(cfg: McpConfig) -> String {
     let (tx, rx) = tokio::sync::oneshot::channel::<SocketAddr>();
-    let http = HttpConfig {
-        listen: "127.0.0.1:0".parse().unwrap(),
-        token: None,
-    };
+    let http = HttpConfig::new("127.0.0.1:0".parse().unwrap());
     tokio::spawn(async move {
         serve_http(cfg, http, move |addr| {
             let _ = tx.send(addr);

@@ -22,6 +22,7 @@ use sb_signing::Source;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
+pub mod clients;
 pub mod http;
 pub mod outcomes;
 mod slim;
@@ -331,12 +332,16 @@ pub struct Session {
     cfg: McpConfig,
     http: reqwest::Client,
     address: String,
-    last_nonce: AtomicU64,
+    /// The last nonce signed with this key, shared by every session in the process that signs
+    /// with it: two sessions of one account must not sign the same millisecond twice.
+    last_nonce: std::sync::Arc<AtomicU64>,
     halted: AtomicBool,
     /// The sub-account the tools act on (`use_account`), or `None` for the master account.
     active: Mutex<Option<SubAccount>>,
     /// Every note this session wrote (`session_annotate`), with the orders each explains.
     notes: Mutex<Vec<Note>>,
+    /// Where the notes are kept between runs, for a named client; `None` keeps them in memory.
+    journal: Option<std::path::PathBuf>,
     /// The last `meta` answer of each perp dex (`""` the first) and when it was read: every
     /// order and market tool needs the asset index, and `meta` weighs 20 of the 1200 a minute
     /// the server allows per IP.
@@ -357,6 +362,17 @@ struct SubAccount {
     address: String,
 }
 
+/// The nonce counter of one signing address, shared within the process.
+fn nonce_for(address: &str) -> std::sync::Arc<AtomicU64> {
+    static NONCES: Mutex<Option<std::collections::HashMap<String, std::sync::Arc<AtomicU64>>>> =
+        Mutex::new(None);
+    let mut map = NONCES.lock().expect("nonces");
+    map.get_or_insert_with(Default::default)
+        .entry(address.to_string())
+        .or_default()
+        .clone()
+}
+
 /// One note in the session journal.
 #[derive(Clone, Debug)]
 struct Note {
@@ -371,7 +387,66 @@ struct Note {
     pending: bool,
 }
 
+impl Note {
+    fn to_json(&self) -> Value {
+        json!({"time": self.time, "account": self.account, "kind": self.kind, "text": self.text,
+               "tags": self.tags, "oids": self.oids, "pending": self.pending})
+    }
+
+    fn from_json(v: &Value) -> Option<Note> {
+        Some(Note {
+            time: v["time"].as_u64()?,
+            account: v["account"].as_str()?.to_string(),
+            kind: v["kind"].as_str()?.to_string(),
+            text: v["text"].as_str()?.to_string(),
+            tags: v["tags"]
+                .as_array()?
+                .iter()
+                .filter_map(|t| t.as_str().map(str::to_string))
+                .collect(),
+            oids: v["oids"]
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_u64)
+                .collect(),
+            pending: v["pending"].as_bool()?,
+        })
+    }
+}
+
 impl Session {
+    /// Keeps the journal in `path` (a JSON array of notes), loading what is there: a client
+    /// that comes back finds its notes.
+    pub fn with_journal(mut self, path: std::path::PathBuf) -> Result<Self, String> {
+        if path.exists() {
+            let text =
+                std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let list: Value =
+                serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+            let notes = list
+                .as_array()
+                .ok_or_else(|| format!("{}: not a list of notes", path.display()))?
+                .iter()
+                .filter_map(Note::from_json)
+                .collect();
+            *self.notes.get_mut().map_err(|_| "journal lock")? = notes;
+        }
+        self.journal = Some(path);
+        Ok(self)
+    }
+
+    /// Writes the journal to its file, if it has one (a temporary file, then a rename).
+    fn save_journal(&self, notes: &[Note]) {
+        let Some(path) = &self.journal else {
+            return;
+        };
+        let text = Value::Array(notes.iter().map(Note::to_json).collect()).to_string();
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
+    }
+
     /// Derives the address and builds the HTTP client.
     pub fn new(cfg: McpConfig) -> Result<Self, String> {
         let address = sb_signing::address_from_private_key(&cfg.key)
@@ -383,11 +458,12 @@ impl Session {
                 ..cfg
             },
             http: reqwest::Client::new(),
+            last_nonce: nonce_for(&address),
             address,
-            last_nonce: AtomicU64::new(0),
             halted: AtomicBool::new(false),
             active: Mutex::new(None),
             notes: Mutex::new(Vec::new()),
+            journal: None,
             meta: Mutex::new(Default::default()),
             tapes: Default::default(),
             watch: Default::default(),
@@ -429,6 +505,12 @@ impl Session {
     /// server's identity and caching hints. Anything else follows the `initialize` handshake
     /// revisions, so clients written for 2025-11-25 and earlier see no change.
     pub async fn handle(&self, msg: &Value) -> Option<Value> {
+        self.handle_on(msg, watch::STDIO).await
+    }
+
+    /// [`Session::handle`] for one handshake-era connection: `resources/subscribe` adds to
+    /// `conn`'s set (from [`Session::attach`]). Several connections can share this session.
+    pub(crate) async fn handle_on(&self, msg: &Value, conn: u64) -> Option<Value> {
         let method = msg.get("method").and_then(Value::as_str);
         let Some(id) = msg.get("id").filter(|id| !id.is_null()) else {
             // Notifications (`notifications/initialized`, `notifications/cancelled`, ...) and
@@ -446,7 +528,7 @@ impl Session {
         };
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
         if !is_modern(msg) {
-            return Some(match self.dispatch(method, &params, false).await {
+            return Some(match self.dispatch(method, &params, false, conn).await {
                 Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
                 Err(e) => e.reply(id),
             });
@@ -454,7 +536,7 @@ impl Session {
         let outcome = match modern_version(msg) {
             Err(e) => Err(e),
             Ok(v) if !MODERN_VERSIONS.contains(&v) => Err(unsupported_version(v)),
-            Ok(_) => self.dispatch(method, &params, true).await,
+            Ok(_) => self.dispatch(method, &params, true, conn).await,
         };
         Some(match outcome {
             Ok(mut result) => {
@@ -515,7 +597,18 @@ impl Session {
         Ok(token)
     }
 
-    /// Ends a listen stream opened with [`Session::listen`].
+    /// Stops following the account (the client left memory).
+    pub(crate) fn stop(&self) {
+        self.watch.stop();
+    }
+
+    /// A handshake-era connection to this session whose subscription updates go to `sink`.
+    pub(crate) fn attach(&self, sink: tokio::sync::mpsc::UnboundedSender<Value>) -> u64 {
+        self.watch.attach(sink)
+    }
+
+    /// Ends a listen stream opened with [`Session::listen`], or a connection from
+    /// [`Session::attach`].
     pub(crate) fn unlisten(&self, token: u64) {
         self.watch.unlisten(token);
     }
@@ -528,6 +621,7 @@ impl Session {
         method: &str,
         params: &Value,
         modern: bool,
+        conn: u64,
     ) -> Result<Value, RpcError> {
         let not_found = |uri: &str| {
             RpcError::new(
@@ -598,10 +692,10 @@ impl Session {
                     return Err(not_found(uri));
                 }
                 if method == "resources/subscribe" {
-                    self.watch.subscribe(uri);
+                    self.watch.subscribe(conn, uri);
                     self.watch.follow(&self.ws_url(), &self.user());
                 } else {
-                    self.watch.unsubscribe(uri);
+                    self.watch.unsubscribe(conn, uri);
                 }
                 json!({})
             }
@@ -1419,6 +1513,7 @@ impl Session {
                 oids: oid.into_iter().collect(),
                 pending: oid.is_none() && link,
             });
+            self.save_journal(&notes);
         }
         let links_to = match (oid, link) {
             (Some(o), _) => format!("order {o}"),
@@ -1451,6 +1546,9 @@ impl Session {
             note.oids.extend_from_slice(oids);
             note.pending = false;
             n += 1;
+        }
+        if n > 0 {
+            self.save_journal(&notes);
         }
         n
     }
