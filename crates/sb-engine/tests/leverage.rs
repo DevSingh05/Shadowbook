@@ -1449,6 +1449,6 @@ fn a_liquidation_price_in_the_next_tier_uses_its_deduction() {
     let szi = dec!(-943340);
     let mark = dec!(178253.5264) / dec!(943340);
     let avail = dec!(4634981.0808159998) - dec!(1217980.666646);
-    let px = sb_engine::rules::liquidation_px(&jup, szi, mark, avail).unwrap();
+    let px = rules::liquidation_px(&jup, szi, mark, avail).unwrap();
     assert_eq!(px.round_dp(10), dec!(3.6178670921));
 }
