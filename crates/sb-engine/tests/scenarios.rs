@@ -1734,3 +1734,59 @@ fn a_post_only_window_rejects_every_order_but_alo() {
         PlaceStatus::Resting { .. }
     ));
 }
+
+/// Replays of recordings without settlements compute funding themselves (trading-rules 8.1):
+/// premium sampled every 5 s from the impact prices against the oracle, the 8-hour rate
+/// `P + clamp(0.0001 − P, ±0.0005)` paid hourly at one eighth, a minute after the hour unless a
+/// mirrored settlement arrived.
+#[test]
+fn synthetic_funding_samples_the_premium_and_yields_to_a_mirrored_settlement() {
+    const HOUR: u64 = 3_600_000;
+    let run = |mirrored: bool| {
+        let mut h = H::with(EngineConfig {
+            synthetic_funding: true,
+            ..EngineConfig::default()
+        });
+        h.ev(book(
+            "ENA",
+            2000,
+            &[(dec!(1.01), dec!(100000))],
+            &[(dec!(1.02), dec!(100000))],
+        ));
+        h.ev(ctx("ENA", 2000, dec!(1.0), dec!(1.0)));
+        h.open(A, dec!(1000));
+        h.place(A, limit("ENA", Side::Bid, dec!(1.02), dec!(100), Tif::Ioc));
+        for t in [10_000, 20_000, 30_000] {
+            h.ev(MarketEvent::Clock { time_ms: t });
+        }
+        if mirrored {
+            h.ev(MarketEvent::FundingSettlement {
+                coin: "ENA".into(),
+                time_ms: HOUR + 20,
+                rate: dec!(0.00002),
+                oracle_px: dec!(1.0),
+            });
+        }
+        h.ev(MarketEvent::Clock {
+            time_ms: HOUR + 59_999,
+        });
+        assert!(h.e.account(A).unwrap().funding.len() <= usize::from(mirrored));
+        h.ev(MarketEvent::Clock {
+            time_ms: HOUR + 60_000,
+        });
+        h.e.account(A).unwrap().funding.clone()
+    };
+    // Impact bid 1.01 against oracle 1.0: premium 0.01 in every sample, so the 8-hour rate is
+    // 0.01 − 0.0005 and the hourly one 0.0011875; the long of 100 pays 0.11875.
+    let paid = run(false);
+    assert_eq!(paid.len(), 1);
+    assert_eq!(paid[0].time, HOUR);
+    assert_eq!(paid[0].funding_rate, dec!(0.0011875));
+    assert_eq!(paid[0].usdc, dec!(-0.11875));
+    assert_eq!(policy::hourly_funding_rate(dec!(0)), dec!(0.0000125));
+    assert_eq!(policy::hourly_funding_rate(dec!(-1)), dec!(-0.005));
+    // A mirrored settlement for the hour wins; the synthetic one is skipped.
+    let paid = run(true);
+    assert_eq!(paid.len(), 1);
+    assert_eq!(paid[0].funding_rate, dec!(0.00002));
+}

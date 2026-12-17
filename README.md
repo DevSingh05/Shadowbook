@@ -121,28 +121,28 @@ docker compose -f compose.yaml -f docker/compose.replay.yaml up --build --abort-
 | [ccxt](https://github.com/ccxt/ccxt) (Python) | Set `urls.api.public`, `urls.api.private` and, for ccxt.pro, `urls.api.ws`; no sandbox mode | `--default-source mainnet` | [quickstart](docs/quickstart/ccxt.md), [compat](docs/compat/ccxt.md) | 4.5.93, 34/34 REST and websocket steps |
 | [Hummingbot](https://github.com/hummingbot/hummingbot) | 4-line patch so the connector reads `HYPERLIQUID_PERPETUAL_BASE_URL` / `_WS_URL` (or set the two constants in code) | `--default-source mainnet` | [quickstart](docs/quickstart/hummingbot.md), [compat](docs/compat/hummingbot.md) | `3351ada`, connector 12/12 steps; CLI not tested |
 | [nofx](https://github.com/NoFxAiOS/nofx) | 3-line patch to read `NOFX_HYPERLIQUID_API_URL`, plus two nofx database flags | none | [quickstart](docs/quickstart/nofx.md), [compat](docs/compat/nofx.md) | `65e9037b`, about 2 h, TP, SL and manual close |
-| LLM agents over [MCP](https://modelcontextprotocol.io) (Claude Code, Claude Desktop, any MCP client) | None: run `shadowbook mcp` as the server command | none | [quickstart](docs/quickstart/mcp.md) | 54 tools plus resources and prompts, with operator risk limits, perps, spot, builder dexes and HIP-4 prediction markets, batch orders, sub-accounts, vaults, order flow, indicators, an equity curve, a trade journal, read-only challenge status and a leaderboard; `crates/sb-mcp/tests`, and ETH and SOL round trips against the live feed |
+| LLM agents over [MCP](https://modelcontextprotocol.io) (Claude Code, Claude Desktop, any MCP client) | None: run `shadowbook mcp` as the server command | none | [quickstart](docs/quickstart/mcp.md) | 54 tools plus subscribable resources (pushed fill and order updates) and prompts, compact replies, with operator risk limits, perps, spot, builder dexes and HIP-4 prediction markets, batch orders, sub-accounts, vaults, order flow, indicators, an equity curve, a trade journal, read-only challenge status and a leaderboard; `crates/sb-mcp/tests`, `tools/demo/agent_eval.py` scenarios in CI, and ETH and SOL round trips against the live feed |
 
 The signing flag matters because a client pointed at a custom URL decides by itself whether to sign as mainnet or testnet, and Shadowbook has to know which to expect from a new address. Client internals: [docs/spec/client-compat.md](docs/spec/client-compat.md).
 
 ### An LLM agent over MCP
 
-Add `shadowbook mcp` to Claude Code, Claude Desktop or any MCP client ([quickstart](docs/quickstart/mcp.md)) and ask in plain words. These are the tool calls behind one request and the server's real replies (long ones trimmed), on the bundled ETH recording:
+Add `shadowbook mcp` to Claude Code, Claude Desktop or any MCP client ([quickstart](docs/quickstart/mcp.md)) and ask in plain words. These are the tool calls behind one request and the server's real replies (the market read trimmed), on the bundled ETH recording:
 
 ```text
 > buy $100 of ETH with a 2% stop
 
 → get_market {"coin": "ETH"}
-← {"coin": "ETH", "markPx": "1622.7", "bestBid": "1626.4", "bestAsk": "1626.5", "szDecimals": 4, "...": "funding, open interest, 5 levels a side"}
+← {"coin": "ETH", "markPx": "1622.7", "bestBid": "1626.3", "bestAsk": "1626.4", "szDecimals": 4, "...": "funding, open interest, 5 levels a side"}
 
-→ place_order {"coin": "ETH", "side": "buy", "size_usd": 100, "stop_loss": "1594.0"}
-← {"response": {"status": "ok", "response": {"type": "order", "data": {"statuses": [{"filled": {"totalSz": "0.0614", "avgPx": "1626.5", "oid": 1}}, {"resting": {"oid": 2}}]}}}, "sentPx": "1707.8", "paper": true}
+→ place_order {"coin": "ETH", "side": "buy", "size_usd": 100, "stop_loss": "1593.9"}
+← {"response": {"status": "ok", "response": {"type": "order", "data": {"statuses": [{"filled": {"totalSz": "0.0614", "avgPx": "1626.4", "oid": 1}}, {"resting": {"oid": 2}}]}}}, "sentPx": "1707.7", "paper": true}
 
 → get_open_orders {}
-← {"orders": [{"coin": "ETH", "side": "A", "limitPx": "1594.0", "sz": "0.0614", "oid": 2, "triggerCondition": "Price below 1594", "isTrigger": true, "triggerPx": "1594.0", "reduceOnly": true, "orderType": "Stop Market", ...}], "paper": true}
+← {"orders": [{"oid": 2, "coin": "ETH", "side": "sell", "type": "Stop Market", "px": "1593.9", "sz": "0.0614", "triggerPx": "1593.9", "trigger": "Price below 1593.9", "reduceOnly": true, "time": 1795215810048}], "paper": true}
 ```
 
-The buy filled at 1626.5 for 0.0614 ETH ($99.87: `size_usd` rounds down to the coin's size step), and the stop-loss leg waits 2% lower as a reduce-only stop market order. The agent can only do what the operator's limits allow (`--max-order-notional`, `--coins`, `--max-leverage` and more). `python3 tools/demo/mcp_transcript.py` prints this transcript against any running server.
+The buy filled at 1626.4 for 0.0614 ETH ($99.86: `size_usd` rounds down to the coin's size step), and the stop-loss leg waits 2% lower as a reduce-only stop market order. The agent can only do what the operator's limits allow (`--max-order-notional`, `--coins`, `--max-leverage` and more). `python3 tools/demo/mcp_transcript.py` prints this transcript against any running server.
 
 ## Why this exists
 
@@ -344,7 +344,7 @@ The demo above: the bot asks a model, buys 0.3 BTC as taker, rests a stop below 
 - **Built for bots that decide in seconds or minutes.** Sub-100ms market making and arbitrage cannot be simulated honestly from public data, so Shadowbook does not try.
 - **Queue position is an estimate on the public feed.** Hyperliquid's public feed shows total size per price level, not individual orders. Shadowbook infers the queue; see [Accuracy](#accuracy) for how far off it is. With `--order-level-url` pointed at a node's `order_book_server`, it counts the real orders ahead instead. That mode was measured on a public node dataset, not yet against a live node.
 - **Your orders do not move the market.** Paper takers share the remaining depth at each price. An unchanged book or best quote cannot refill it. Growth adds new size, and shrinkage (including trade prints) retires simulated consumption first. A price leaving the visible book or a feed gap clears that memory. Nobody reacts to a paper order. Large orders still raise a warning.
-- **A replay knows only its recording.** `candleSnapshot` and `fundingHistory` are built from what has been replayed so far, on the replay clock, so history starts where the recording does. Websocket recordings have no funding settlements, and no recording keeps the funding premium (it reads `0.0`). See [configuration](docs/configuration.md#replay-table).
+- **A replay knows only its recording.** `candleSnapshot` and `fundingHistory` are built from what has been replayed so far, on the replay clock, so history starts where the recording does. Websocket recordings have no funding settlements: the engine computes hourly funding from the replayed book instead (`replay_funding`, trading-rules 8.5a), and no recording keeps the funding premium (it reads `0.0`). See [configuration](docs/configuration.md#replay-table).
 - **Optional depth stress test.** With `--impact-share 0.25`, an order larger than 25% of visible opposite depth can take only 75% of each remaining level, rounded down to whole lots and still subject to its limit. The haircut lasts one walk. Recordings tag those fills `modelled`, and scope shows `IMPACT~`. This is an uncalibrated scenario, off by default. The SDK wire format stays unchanged.
 
 ## Accuracy

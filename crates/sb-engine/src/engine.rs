@@ -98,6 +98,11 @@ pub struct EngineConfig {
     /// lets a fresh paper account open a vault.
     #[serde(default, skip_serializing_if = "Decimal::is_zero")]
     pub vault_create_fee: Usd,
+    /// Compute hourly funding from the engine's own book and oracle (trading-rules 8.1) for
+    /// main-dex perps, for an hour that got no mirrored settlement within a minute. For replays
+    /// of recordings without settlements; off (the default) everywhere else.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub synthetic_funding: bool,
     /// Traded volume (`cumVlm`) an account needs before `scheduleCancel` succeeds. Mainnet asks
     /// for 1000000 USDC ([`policy::SCHEDULE_CANCEL_VOLUME`]); zero (the default, and what older
     /// states load with) lets a fresh paper account use the dead man's switch.
@@ -207,6 +212,7 @@ impl Default for EngineConfig {
             sub_account_min_volume: Decimal::ZERO,
             vault_create_fee: Decimal::ZERO,
             schedule_cancel_min_volume: Decimal::ZERO,
+            synthetic_funding: false,
         }
     }
 }
@@ -834,6 +840,9 @@ impl Engine {
 
     /// Move the clock forward (never back) and fire scheduled cancels that became due.
     fn advance(&mut self, t: TimeMs, fx: &mut Vec<Effect>) {
+        if self.config.synthetic_funding && t >= self.now {
+            self.synthetic_funding(t, fx);
+        }
         self.now = self.now.max(t);
         let now = self.now;
         let due: Vec<(TimeMs, Address)> = self
@@ -1236,7 +1245,7 @@ impl Engine {
                 if orders.is_empty() {
                     return CommandOutcome::Error(policy::ERR_ORDERS_EMPTY.into());
                 }
-                if let Some(e) = self.price_band_error(orders.iter()) {
+                if let Some(e) = self.price_band_error(account, orders.iter()) {
                     return e;
                 }
                 self.place_batch(account, orders, grouping, builder, hash, fx)
@@ -1303,7 +1312,7 @@ impl Engine {
                 CommandOutcome::Cancel(out)
             }
             Command::Modify(m) => {
-                if let Some(e) = self.price_band_error(std::iter::once(&m.order)) {
+                if let Some(e) = self.price_band_error(account, std::iter::once(&m.order)) {
                     return e;
                 }
                 CommandOutcome::Modify(vec![self.modify(account, m, hash, fx)])
@@ -1312,7 +1321,7 @@ impl Engine {
                 if modifies.is_empty() {
                     return CommandOutcome::Error(policy::ERR_EMPTY_BATCH.into());
                 }
-                if let Some(e) = self.price_band_error(modifies.iter().map(|m| &m.order)) {
+                if let Some(e) = self.price_band_error(account, modifies.iter().map(|m| &m.order)) {
                     return e;
                 }
                 CommandOutcome::Modify(
@@ -3004,8 +3013,10 @@ impl Engine {
         self.next_tid += 1;
         let dir = match &liquidation {
             Some(l) if l.method == LiquidationMethod::Adl => policy::ADL_DIR.to_string(),
-            Some(l) => policy::liquidation_dir(l.isolated, start_position > zero),
-            None => change.dir,
+            Some(l) if l.method == LiquidationMethod::Backstop => {
+                policy::liquidation_dir(l.isolated, start_position > zero)
+            }
+            _ => change.dir,
         };
         let fill = Fill {
             coin,
@@ -3068,7 +3079,10 @@ impl Engine {
         let Some(pair) = self.assets.get(&coin).and_then(|m| m.spot.clone()) else {
             return;
         };
-        let rate = self.spot_fee_rate(&account, crossed, time);
+        let mut rate = self.spot_fee_rate(&account, crossed, time);
+        if self.is_stable_pair(&pair) {
+            rate *= policy::STABLE_PAIR_FEE_SCALE;
+        }
         let scale = self.assets.get(&coin).and_then(|m| m.deployer_fee_scale);
         let Some(acct) = self.accounts.get_mut(&account) else {
             return;
@@ -3164,6 +3178,15 @@ impl Engine {
         if done {
             self.finish(oid, OrderStatus::Filled, fx);
         }
+    }
+
+    /// A spot pair between two quote tokens (USDT0/USDC, USDE/USDC, USDH/USDC on mainnet): its
+    /// base is the quote of some listed pair.
+    fn is_stable_pair(&self, pair: &sb_core::SpotPairMeta) -> bool {
+        self.assets
+            .values()
+            .filter_map(|m| m.spot.as_ref())
+            .any(|p| p.quote.name == pair.base.name)
     }
 
     /// The spot fee rate of an account (trading-rules 7.1 base tier: `spotCross` / `spotAdd`).
@@ -3394,6 +3417,89 @@ impl Engine {
             if let Some(q) = o.queue.as_mut() {
                 q.on_sample_n(Some(displayed), Some(n), params);
             }
+        }
+    }
+
+    /// Synthetic funding at `t` (trading-rules 8.1): every main-dex perp with a book closes the
+    /// hours that ended, samples its premium once per 5-second slot from the visible book
+    /// against the oracle (mark, then mid, when there is none), and settles each closed hour
+    /// [`policy::SYNTHETIC_FUNDING_GRACE_MS`] after it ended unless a mirrored settlement for it
+    /// arrived. An hour without samples pays the interest rate alone.
+    fn synthetic_funding(&mut self, t: TimeMs, fx: &mut Vec<Effect>) {
+        let coins: Vec<Coin> = self
+            .markets
+            .keys()
+            .filter(|c| {
+                !c.contains(':')
+                    && !c.starts_with('#')
+                    && self.assets.get(*c).is_some_and(|m| m.spot.is_none())
+            })
+            .cloned()
+            .collect();
+        let hour = t / MS_PER_HOUR;
+        let slot = t / policy::PREMIUM_SAMPLE_MS;
+        let mut settle = Vec::new();
+        for coin in coins {
+            let Some(m) = self.markets.get_mut(&coin) else {
+                continue;
+            };
+            let oracle = m.oracle_px.or(m.mark_px).or_else(|| m.mid());
+            let sample = match (oracle, m.bids.is_empty() || m.asks.is_empty()) {
+                (Some(o), false) if o > Decimal::ZERO => {
+                    let n = policy::impact_notional(&coin);
+                    crate::market::impact_px(&m.bids, n)
+                        .zip(crate::market::impact_px(&m.asks, n))
+                        .map(|(b, a)| policy::premium_sample(b, a, o))
+                }
+                _ => None,
+            };
+            let acc = m
+                .premium
+                .get_or_insert_with(|| crate::market::PremiumAccrual {
+                    hour,
+                    ..Default::default()
+                });
+            if hour > acc.hour {
+                let avg = if acc.n == 0 {
+                    Decimal::ZERO
+                } else {
+                    acc.sum / Decimal::from(acc.n)
+                };
+                acc.due
+                    .push((acc.hour + 1, policy::hourly_funding_rate(avg)));
+                // Hours with no event at all pay the interest rate alone.
+                for b in acc.hour + 2..=hour {
+                    acc.due
+                        .push((b, policy::hourly_funding_rate(Decimal::ZERO)));
+                }
+                *acc = crate::market::PremiumAccrual {
+                    hour,
+                    due: std::mem::take(&mut acc.due),
+                    ..Default::default()
+                };
+            }
+            if slot > acc.slot
+                && let Some(p) = sample
+            {
+                acc.sum += p;
+                acc.n += 1;
+                acc.slot = slot;
+            }
+            while let Some(&(b, rate)) = acc.due.first() {
+                if t < (b * MS_PER_HOUR).saturating_add(policy::SYNTHETIC_FUNDING_GRACE_MS) {
+                    break;
+                }
+                acc.due.remove(0);
+                if m.last_funding_hour.is_none_or(|h| h < b) {
+                    m.last_funding_hour = Some(b);
+                    if let Some(o) = oracle {
+                        settle.push((coin.clone(), b * MS_PER_HOUR, rate, o));
+                    }
+                }
+            }
+        }
+        for (coin, time, rate, oracle) in settle {
+            self.settle_funding(&coin, time, rate, oracle, fx);
         }
     }
 

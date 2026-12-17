@@ -30,6 +30,9 @@ pub struct Market {
     /// Hour (nearest, since the epoch) of the last funding settlement applied to the coin.
     #[serde(default)]
     pub last_funding_hour: Option<u64>,
+    /// Synthetic funding state ([`crate::EngineConfig::synthetic_funding`]); absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub premium: Option<PremiumAccrual>,
     /// Recent full snapshots as received (time, bids, asks, level counts), oldest first, for
     /// [`Market::fresh_sz`]. Trimmed so the oldest is the last one at or before
     /// [`PRIORITY_WINDOW_MS`] ago, so it holds a handful of snapshots.
@@ -39,6 +42,36 @@ pub struct Market {
     used_bids: Vec<(Px, Sz)>,
     /// Same for asks.
     used_asks: Vec<(Px, Sz)>,
+}
+
+/// Premium samples of the current hour and settlements waiting for their grace period.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PremiumAccrual {
+    /// Hour (since the epoch) being sampled.
+    pub hour: u64,
+    /// Sum of this hour's samples.
+    pub sum: Decimal,
+    /// Number of samples.
+    pub n: u64,
+    /// Last 5-second slot sampled.
+    pub slot: u64,
+    /// `(hour index of the boundary, hourly rate)` not yet settled.
+    pub due: Vec<(u64, Decimal)>,
+}
+
+/// Average execution price to trade `notional` against `levels` (best first), or `None` for an
+/// empty side. A side thinner than `notional` gives the average over what it shows.
+pub fn impact_px(levels: &[Level], notional: Decimal) -> Option<Px> {
+    let (mut spent, mut filled) = (Decimal::ZERO, Decimal::ZERO);
+    for l in levels {
+        if spent >= notional || l.px <= Decimal::ZERO {
+            break;
+        }
+        let take = l.sz.min((notional - spent) / l.px);
+        spent += take * l.px;
+        filled += take;
+    }
+    (filled > Decimal::ZERO).then(|| spent / filled)
 }
 
 /// Hyperliquid sorts the orders placed at a level within this many milliseconds by ALO priority

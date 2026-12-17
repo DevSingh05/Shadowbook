@@ -383,6 +383,11 @@ pub fn hip3_fee_scale(deployer_fee_scale: Decimal) -> Decimal {
 pub const SPOT_TAKER_FEE_RATE: Decimal = dec!(0.0007);
 /// Base-tier spot maker rate (section 7.1 `spotAdd`).
 pub const SPOT_MAKER_FEE_RATE: Decimal = dec!(0.0004);
+/// Fee scale of a spot pair whose base is itself a quote token (section 7.4 "stable pair": "80%
+/// lower taker fees, maker rebates"). [LIVE] fills on `@150` (USDE/USDC) and `@166` (USDT0/USDC),
+/// 2026-12-16: base-tier taker 0.0007 paid 0.00014, maker 0.0004 paid 0.00008, a -0.00001 rebate
+/// got -0.000002, i.e. every rate × 0.2, maker fees included.
+pub const STABLE_PAIR_FEE_SCALE: Decimal = dec!(0.2);
 
 /// The fee rate of a fill on a perp market given the account's rate: a builder-dex perp scales a
 /// fee (not a rebate) by [`hip3_fee_scale`], and growth mode scales fees and rebates by
@@ -437,23 +442,43 @@ pub fn band_reference_px(mark: Option<Px>, oracle: Option<Px>, fallback: Option<
     mark.or(oracle).or(fallback)
 }
 
-/// True when `px` is outside the band around `reference`. Below the reference the band is 80% of
-/// it (exactly 80% passes). Above, "80% away" is measured from the order price: the node admits
-/// `px / reference - 1 <= 1 / (1 - 0.8) - 1`, i.e. up to 5x the reference (release #115 band gate,
-/// github.com/lalalune/hyperliquid-source `RE-004-order-band-gates-115`). Mainnet agrees: an
-/// open HYPE ask at 150.0 was placed when HYPE traded near 62.3 (2.4x) and a MELANIA ask at 0.37
-/// near 0.195 (1.9x), both refused by a symmetric 80% band (`frontendOpenOrders` and
-/// `candleSnapshot`, read 2026-12-16).
-pub fn outside_price_band(px: Px, reference: Px) -> bool {
+/// True when an order on `side` at `px` is outside the band around `reference`, which only bounds
+/// the aggressive direction: a buy above `5×` the reference (the node admits
+/// `px / reference − 1 <= 1 / (1 − 0.8) − 1`, so exactly 5x passes), a sell at or below `0.2×`
+/// (the node's lower edge `0.8 > |r|` is strict). Release #115 band gate, github.com/lalalune/
+/// hyperliquid-source `RE-004-order-band-gates-115`.
+///
+/// Passive orders are not bounded. [LIVE] (`frontendOpenOrders`, `historicalOrders` and
+/// `candleSnapshot`, 2026-12-16), from accounts that are neither exempt nor special (`userRole`
+/// `user`): SOL bids resting at 5.0 placed when SOL traded at 54.8–55.6 (0.09×), at 10.0 near
+/// 53.9 (0.186×) and at 10.1 near 54 (0.184–0.188×); an ONDO bid at 0.029 (0.12×), a MET bid at
+/// 0.08×; a plain GTC ALGO ask at 0.95 placed at 10.3–10.8× the price. A resting order far on the passive side can only be seen this way;
+/// that the aggressive side is still refused rests on the gate and ccxt's error string, since a
+/// refused order leaves no trace in public data.
+pub fn outside_price_band(side: Side, px: Px, reference: Px) -> bool {
     if reference <= Decimal::ZERO {
         return false;
     }
-    if px >= reference {
-        px * (Decimal::ONE - PRICE_BAND) > reference
-    } else {
-        reference - px > reference * PRICE_BAND
+    match side {
+        Side::Bid => px * (Decimal::ONE - PRICE_BAND) > reference,
+        Side::Ask => reference - px >= reference * PRICE_BAND,
     }
 }
+
+/// Accounts the perp band gate admits without a check: the node's exemption test (binary
+/// `0x421a520`, called through GOT slot `0x64e5ae8` before the band) compares the user with these
+/// eight 20-byte constants. Their mainnet `userRole` (2026-12-16): HLP and its Strategy A and B
+/// children are vaults, two are plain users, three are unknown to `userRole` (`missing`).
+pub const PRICE_BAND_EXEMPT: [&str; 8] = [
+    "0x010461c14e146ac35fe42271bdc1134ee31c703a",
+    "0x31ca8395cf837de08b24da3f660e77761dfb974b",
+    "0x768484f7e2ebb675c57838366c02ae99ba2a9b08",
+    "0xc64cc00b46101bd40aa1c3121195e85c0b0918d8",
+    "0x07bed5c08306e026797e5ea93c293abc5673c2ad",
+    "0x93e2551d821dda1080a372f0b04b86468320333d",
+    "0xa15099a30bbf2e68942d6f4c43d70d04faeab0a0",
+    "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303",
+];
 
 /// The per-order oracle check (`Order price too far from oracle`, `oracleRejected`, section 4.1)
 /// is not applied: its threshold is not documented, and any threshold Shadowbook picked would
@@ -675,6 +700,46 @@ pub fn round_fee(fee: Usd) -> Usd {
     fee.round_dp_with_strategy(6, RoundingStrategy::ToZero)
 }
 
+// Synthetic funding (trading-rules 8.1), for replays whose recording has no settlements.
+
+/// Interest component of the 8-hour rate: "0.01% every 8 hours".
+pub const FUNDING_INTEREST_8H: Decimal = dec!(0.0001);
+/// `clamp(interest − P, −0.0005, 0.0005)`.
+pub const FUNDING_CLAMP_8H: Decimal = dec!(0.0005);
+/// "Funding on Hyperliquid is capped at 0.5%/hour".
+pub const FUNDING_CAP_HOURLY: Decimal = dec!(0.005);
+/// "The premium is sampled every 5 seconds and averaged over the hour."
+pub const PREMIUM_SAMPLE_MS: u64 = 5_000;
+/// A synthetic settlement waits this long after the hour for a mirrored one (live settlements
+/// arrive tens of milliseconds after it) and is skipped when one came.
+pub const SYNTHETIC_FUNDING_GRACE_MS: u64 = 60_000;
+
+/// Impact notional for the premium: 20000 USDC for BTC and ETH, 6000 for every other asset
+/// (contract specifications docs).
+pub fn impact_notional(coin: &str) -> Decimal {
+    if coin == "BTC" || coin == "ETH" {
+        dec!(20000)
+    } else {
+        dec!(6000)
+    }
+}
+
+/// One premium sample: `(max(impact_bid − oracle, 0) − max(oracle − impact_ask, 0)) / oracle`.
+pub fn premium_sample(impact_bid: Px, impact_ask: Px, oracle: Px) -> Decimal {
+    ((impact_bid - oracle).max(Decimal::ZERO) - (oracle - impact_ask).max(Decimal::ZERO)) / oracle
+}
+
+/// The hourly rate from the hour's average premium: `(P + clamp(0.0001 − P, ±0.0005)) / 8`,
+/// capped at 0.5% and printed with at most 10 decimals (live `fundingHistory`).
+pub fn hourly_funding_rate(avg_premium: Decimal) -> Decimal {
+    let f8 = avg_premium
+        + (FUNDING_INTEREST_8H - avg_premium).clamp(-FUNDING_CLAMP_8H, FUNDING_CLAMP_8H);
+    (f8 / Decimal::from(8))
+        .clamp(-FUNDING_CAP_HOURLY, FUNDING_CAP_HOURLY)
+        .round_dp_with_strategy(10, RoundingStrategy::MidpointAwayFromZero)
+        .normalize()
+}
+
 /// Funding payment rounding (section 8.4: `usdc` has 6 decimals; the worked example rounds
 /// `0.073960875` to `0.073961`, i.e. to nearest).
 pub fn round_funding(usdc: Usd) -> Usd {
@@ -757,10 +822,14 @@ pub const LIQ_COOLDOWN_MS: u64 = 30_000;
 pub fn below_backstop(equity: Usd, maintenance: Usd) -> bool {
     equity * dec!(3) < maintenance * dec!(2)
 }
-/// Slippage bound of a book liquidation's market order around the mark. Not documented; the
-/// TP/SL market bound is reused. What the book cannot fill inside it goes to the backstop.
-pub const LIQ_SLIPPAGE: Decimal = dec!(0.1);
-/// `method` of a backstop liquidation fill (section 11.3: recalled).
+/// Slippage bound of a book liquidation's market order around the mark. Not documented. [LIVE]
+/// `LiquidationMarket` orders' `limitPx` over the fills' `markPx`: BTC 53679 / 44733 = 1.19999,
+/// PUMP 0.002933 / 0.002443 = 1.2006, kPEPE 0.004456 / 0.003711 = 1.2008 (2026-12-16); the small
+/// excess suggests the bound is taken from a price other than the mark. What the book cannot
+/// fill inside it goes to the backstop.
+pub const LIQ_SLIPPAGE: Decimal = dec!(0.2);
+/// `method` of a backstop liquidation fill (section 11.3). nautilus_trader's Hyperliquid adapter
+/// parses `liquidation.method` as `market` or `backstop` (`HyperliquidLiquidationMethod`).
 pub const BACKSTOP_METHOD: &str = "backstop";
 /// `orderType` and `tif` of a liquidation order. `LiquidationMarket` is a live `tif` value
 /// (`info.md` 5.4); the `orderType` that goes with it is not captured.
@@ -771,7 +840,10 @@ pub const LIQUIDATION_TIF: &str = "LiquidationMarket";
 /// in the spec; Shadowbook names no real address.
 pub const LIQUIDATOR_ADDRESS: &str = "0x0000000000000000000000000000000000000000";
 
-/// The liquidated account's fill `dir` (section 11.3: recalled).
+/// The liquidated account's fill `dir` in a backstop liquidation, which the liquidator's fill
+/// repeats. [LIVE] HLP liquidator children's fills with `method` `backstop` read
+/// `"Liquidated Cross Short"`, `"Liquidated Isolated Long"` and so on, as do the liquidated
+/// users' own. A book (`market`) liquidation fill reads like any other: `"Close Short"`.
 pub fn liquidation_dir(isolated: bool, was_long: bool) -> String {
     format!(
         "Liquidated {} {}",
@@ -780,10 +852,11 @@ pub fn liquidation_dir(isolated: bool, was_long: bool) -> String {
     )
 }
 
-/// Order in which a multi-position cross account is liquidated (open question 7): largest
-/// notional first, ties by coin name; the account is re-checked after each position and the
-/// liquidation stops once it is above maintenance again.
-pub const LIQ_LARGEST_FIRST: bool = true;
+// Order of a multi-position cross liquidation (open question 7). [LIVE] mainnet account
+// 0x4a82…6ee2 at 1797469329702: one liquidation order per position, all in the same block with
+// consecutive oids in asset-index order (BTC 0, ETH 1, XRP 25, VVV 178, ZEC 214), each for the
+// whole position, although ETH (9568 USDC) was the largest and closing it alone would have
+// restored the account. Shadowbook does the same: every position of the scope, by asset id.
 
 /// Which open orders a liquidation cancels (`liquidatedCanceled`, section 11.3): every open order
 /// for a cross liquidation, the coin's orders for an isolated one.
@@ -851,9 +924,24 @@ pub fn adl_rank(
     Some(pnl * notional / account_value)
 }
 
+/// Price at which the backstop takes a position: the mark moved against the trader by
+/// `share = equity / notional` of the whole scope, so that the scope's equity is used up by the
+/// closes themselves, rounded to the asset's price decimals (`6 − szDecimals`, no significant-
+/// figure limit). [LIVE] account 0x0b69…26f2 backstopped at 1796560316892 with BTC and ETH
+/// shorts: fills at 47102.1 over mark 46618.0 and 1459.2 over mark 1444.2, both `1.010385`. A
+/// non-positive equity gives the mark.
+pub fn backstop_px(long: bool, mark: Px, share: Decimal, sz_decimals: u32) -> Px {
+    if share <= Decimal::ZERO {
+        return mark;
+    }
+    let sign = if long { -Decimal::ONE } else { Decimal::ONE };
+    (mark * (Decimal::ONE + sign * share)).round_dp(6u32.saturating_sub(sz_decimals))
+}
+
 /// `method` of an ADL counterparty's fill. Not in the spec: Shadowbook's own spelling.
 pub const ADL_METHOD: &str = "adl";
-/// `dir` of an ADL counterparty's fill. Recalled, UNVERIFIED (no fixture has an ADL fill).
+/// `dir` of an ADL counterparty's fill. No fixture has one; nautilus_trader's Hyperliquid adapter
+/// parses the same spelling from mainnet fills (`HyperliquidFillDirection::AutoDeleveraging`).
 pub const ADL_DIR: &str = "Auto-Deleveraging";
 
 // ---------------------------------------------------------------------------------------------

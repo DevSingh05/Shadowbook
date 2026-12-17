@@ -810,7 +810,9 @@ fn cross_long_is_liquidated_at_the_worked_example_price() {
     assert_eq!(fills.len(), 1);
     let f = &fills[0];
     assert_eq!((f.px, f.sz, f.side), (dec!(49700), dec!(0.1), Side::Ask));
-    assert_eq!(f.dir, "Liquidated Cross Long");
+    // [LIVE] a book liquidation fill reads like any close, with the taker fee.
+    assert_eq!(f.dir, "Close Long");
+    assert!(f.crossed);
     assert_eq!(f.fee, dec!(2.2365));
     assert_eq!(f.closed_pnl, dec!(-941.9));
     assert_eq!(
@@ -863,7 +865,7 @@ fn cross_short_is_liquidated_within_one_mark_update_of_its_liquidation_price() {
         // The first mark beyond the liquidation price liquidates.
         assert_eq!(liqs(&fx).len(), 1, "not liquidated at {m} > {liq}");
         let f = fills_of(&fx).remove(0);
-        assert_eq!((f.px, f.dir.as_str()), (fill_px, "Liquidated Cross Short"));
+        assert_eq!((f.px, f.dir.as_str()), (fill_px, "Close Short"));
         let fee_open = dec!(2.66031);
         let fee_close = (fill_px * dec!(0.1) * dec!(0.00045)).trunc_with_scale(6);
         let left = dec!(1000) - fee_open - dec!(0.1) * (fill_px - dec!(59118)) - fee_close;
@@ -910,14 +912,23 @@ fn a_book_that_cannot_absorb_the_liquidation_hands_it_to_the_backstop() {
     btc_book(
         &mut h,
         2000,
-        &[(dec!(44000), dec!(5))],
+        &[(dec!(39000), dec!(5))],
         &[(dec!(49800), dec!(1))],
     );
-    // Equity 55.439645, maintenance 62.125, two thirds 41.4167: a book liquidation first.
+    // Equity 55.439645, maintenance 62.125, two thirds 41.4167: a book liquidation first. The
+    // only bid is below the 20% bound (39760).
     let fx = mark(&mut h, BTC, 3000, dec!(49700));
     let ev = liqs(&fx).remove(0);
     assert_eq!(ev.method, LiquidationMethod::Backstop);
-    assert_eq!(ev.balance_adjustment, dec!(-55.439645));
+    // The backstop takes the 0.1 at 49700 − 554.39645 = 49145.60355, rounded to 49145.6: the
+    // closing loss overshoots the equity by 0.000355, which is written off.
+    let f = fills_of(&fx).remove(0);
+    assert_eq!(
+        (f.px, f.dir.as_str()),
+        (dec!(49145.6), "Liquidated Cross Long")
+    );
+    assert!(!f.crossed);
+    assert_eq!(ev.balance_adjustment, dec!(0.000355));
     let rejected = updates_of(&fx).into_iter().any(|o| {
         o.status == OrderStatus::MarketOrderNoLiquidityRejected && o.liquidation.is_some()
     });
@@ -962,7 +973,7 @@ fn large_positions_are_liquidated_a_fifth_at_a_time_then_in_full_during_the_cool
 }
 
 #[test]
-fn a_multi_position_cross_account_closes_the_largest_first_and_stops_when_healthy() {
+fn a_multi_position_cross_account_sends_every_position_in_asset_order() {
     let mut h = H::new();
     h.ev(book(
         ETH,
@@ -986,14 +997,15 @@ fn a_multi_position_cross_account_closes_the_largest_first_and_stops_when_health
     let ev = liqs(&fx).remove(0);
     assert_eq!(ev.liquidated_account_value, dec!(84.697145));
     assert_eq!(ev.method, LiquidationMethod::Market);
+    // Closing BTC alone would restore the account, but mainnet sends every position in the
+    // same pass, by asset id (BTC 0, then ETH 1).
     let fills = fills_of(&fx);
-    assert_eq!(fills.len(), 1);
-    assert_eq!(fills[0].coin, BTC);
+    assert_eq!(fills.len(), 2);
+    assert_eq!((fills[0].coin.as_str(), fills[1].coin.as_str()), (BTC, ETH));
+    assert!(fills[0].oid < fills[1].oid);
     assert_eq!(szi(&h, A, BTC), dec!(0));
-    assert_eq!(szi(&h, A, ETH), dec!(1));
-    assert_eq!(h.e.account(A).unwrap().cash, dec!(-1572.550605));
-    let s = h.e.clearinghouse_state(A);
-    assert!(s.cross_margin_summary.account_value >= s.cross_maintenance_margin_used);
+    assert_eq!(szi(&h, A, ETH), dec!(0));
+    assert!(h.e.clearinghouse_state(A).asset_positions.is_empty());
 }
 
 #[test]
@@ -1028,7 +1040,7 @@ fn an_isolated_position_is_liquidated_while_the_cross_account_survives() {
     let ev = liqs(&fx).remove(0);
     assert_eq!(ev.isolated_coin.as_deref(), Some(BTC));
     let f = fills_of(&fx).remove(0);
-    assert_eq!(f.dir, "Liquidated Isolated Long");
+    assert_eq!(f.dir, "Close Long");
     assert_eq!(h.status(A, btc_order), OrderStatus::LiquidatedCanceled);
     assert_eq!(h.status(A, eth_order), OrderStatus::Open);
     assert_eq!(szi(&h, A, ETH), dec!(0.1));
@@ -1182,10 +1194,14 @@ fn a_backstop_with_equity_left_goes_to_the_vault_alone() {
     let ev = liqs(&fx).remove(0);
     assert_eq!(ev.method, LiquidationMethod::Backstop);
     assert_eq!(ev.liquidated_account_value, dec!(5.439645));
-    assert_eq!(ev.balance_adjustment, dec!(-5.439645));
+    // The vault takes the long at the mark less the share of notional the equity covers:
+    // 49200 × (1 − 5.439645 / 4920) = 49145.60355, rounded to 49145.6.
+    assert_eq!(ev.balance_adjustment, dec!(0.000355));
     let fills = fills_of(&fx);
     assert_eq!(fills.len(), 1);
-    assert_eq!((fills[0].sz, fills[0].px), (dec!(0.1), dec!(49200)));
+    assert_eq!((fills[0].sz, fills[0].px), (dec!(0.1), dec!(49145.6)));
+    assert_eq!(fills[0].dir, "Liquidated Cross Long");
+    assert_eq!(fills[0].fee, dec!(0));
     assert_eq!(szi(&h, B, BTC), dec!(-0.03));
     assert_eq!(szi(&h, C, BTC), dec!(-0.05));
 }
