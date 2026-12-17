@@ -907,10 +907,12 @@ pub const ISOLATED_FEE_FROM_CROSS: bool = true;
 /// cross balance (documented for strict isolated only, section 9.1).
 pub const ISOLATED_RELEASE_PROPORTIONAL: bool = true;
 
-/// Isolated-only assets (`onlyIsolated`) are treated as `strictIsolated`: the one such main-dex
-/// asset is (section 9.1).
-pub fn strict_isolated(only_isolated: bool) -> bool {
-    only_isolated
+/// Whether an asset is `strictIsolated` (margin cannot be removed; `topUpIsolatedOnlyMargin`
+/// applies): isolated-only and not `noCross`. [LIVE] `meta` 2026-12-17: the 8 isolated-only
+/// main-dex assets are all `strictIsolated`; every isolated-only `xyz` asset is `noCross`, which
+/// the docs describe as "only isolated margin allowed", without the removal ban.
+pub fn strict_isolated(only_isolated: bool, no_cross: bool) -> bool {
+    only_isolated && !no_cross
 }
 
 /// Negative balance left after a **book** liquidation closed everything is written off, and an

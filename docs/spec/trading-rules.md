@@ -699,7 +699,11 @@ replay) the engine computes it for main-dex perps from what it replays:
 | No cross (`marginMode: "noCross"`, HIP-3 only) | Isolated only, margin removal allowed. | as isolated |
 
 `onlyIsolated: true` is deprecated and means "either `strictIsolated` or `noCross`" [DOCS]. On the
-main dex exactly one listed asset carries it [LIVE]: `XTEN` (`strictIsolated`, 3×).
+main dex exactly one listed asset carries it [LIVE]: `XTEN` (`strictIsolated`, 3×). [LIVE]
+2026-12-17: the main dex has 8 isolated-only assets, all `strictIsolated`; every isolated-only
+asset of `xyz` is `noCross`. Shadowbook reads `marginMode`: a `noCross` asset is isolated only but
+lets margin be removed, and refuses `topUpIsolatedOnlyMargin` (`Asset not strict isolated`); it
+used to treat every isolated-only asset as strict.
 
 The mode is per (user, asset), set with `updateLeverage.isCross`. One position per asset
 (`"type":"oneWay"`); there is no hedge mode [DOCS: `updateIsolatedMargin.isBuy` "won't have any

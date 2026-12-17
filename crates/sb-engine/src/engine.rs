@@ -2455,7 +2455,7 @@ impl Engine {
         amount: Usd,
     ) -> Result<(), &'static str> {
         let meta = self.assets.get(coin).ok_or(policy::ERR_UNKNOWN_ASSET)?;
-        let strict = policy::strict_isolated(meta.only_isolated);
+        let strict = policy::strict_isolated(meta.only_isolated, meta.no_cross);
         if amount.abs() > policy::MAX_MAGNITUDE {
             return Err(policy::ERR_INVALID_AMOUNT);
         }
@@ -2550,7 +2550,7 @@ impl Engine {
         leverage: Decimal,
     ) -> Result<(), &'static str> {
         let meta = self.assets.get(coin).ok_or(policy::ERR_UNKNOWN_ASSET)?;
-        if !policy::strict_isolated(meta.only_isolated) {
+        if !policy::strict_isolated(meta.only_isolated, meta.no_cross) {
             return Err(policy::ERR_NOT_STRICT_ISOLATED);
         }
         // Fractional leverage below 1 is a margin above the notional: the nktkas SDK's testnet

@@ -69,7 +69,8 @@ pub fn assets_from_meta(meta: &Meta, dex_index: usize) -> Vec<AssetMeta> {
             sz_decimals: a.sz_decimals,
             max_leverage: a.max_leverage,
             margin_tiers: margin_tiers(meta, a.margin_table_id, a.max_leverage),
-            only_isolated: a.only_isolated,
+            only_isolated: a.only_isolated || a.margin_mode.is_some(),
+            no_cross: a.margin_mode.as_deref() == Some("noCross"),
             is_delisted: a.is_delisted,
             spot: None,
             deployer_fee_scale: a.deployer_fee_scale.map(|n| n.get()),
@@ -105,6 +106,7 @@ pub fn assets_from_spot_meta(meta: &SpotMeta) -> Vec<AssetMeta> {
                 max_leverage: 1,
                 margin_tiers: Vec::new(),
                 only_isolated: false,
+                no_cross: false,
                 is_delisted: false,
                 spot: Some(SpotPairMeta { base, quote }),
                 deployer_fee_scale: None,
@@ -159,6 +161,7 @@ pub fn assets_from_outcome_meta(meta: &serde_json::Value, usdc: &SpotToken) -> V
                 max_leverage: 1,
                 margin_tiers: Vec::new(),
                 only_isolated: false,
+                no_cross: false,
                 is_delisted: false,
                 spot: Some(SpotPairMeta {
                     base: SpotToken {

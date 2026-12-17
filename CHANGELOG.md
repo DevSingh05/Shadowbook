@@ -2,6 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
+- HIP-3 `noCross` assets (all isolated-only `xyz` assets on mainnet) let isolated margin be removed, as `marginMode` says; Shadowbook treated them as `strictIsolated`.
 - `liquidationPx` of a position whose liquidation lands in the next margin tier includes that tier's maintenance deduction, matching mainnet (a live JUP short: 3.6178670921, where the rate-only formula gave 3.4819).
 - Liquidation orders and TWAP slices take their limit from the touch midpoint (×1.2 / ×0.8 and ×1.03 / ×0.97, rounded down to the grid, a sell one tick up), as the node's builders do and mainnet's liquidation orders show; they were bounded around the mark.
 - A backstop of an account with negative equity no longer auto-deleverages paper accounts by default: the liquidator vault takes every position at the price that zeroes the equity, in the trader's favour, as mainnet's backstop fills show. Paper ADL is opt-in with `auto_deleverage` / `--auto-deleverage`.

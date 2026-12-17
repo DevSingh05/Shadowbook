@@ -722,6 +722,30 @@ fn isolated_only_assets_default_to_isolated_and_are_strict() {
         iso_margin(&mut h, A, "XTEN", dec!(-1)),
         CommandOutcome::Error(policy::ERR_STRICT_ISOLATED.into())
     );
+    // A `noCross` asset (every isolated-only HIP-3 asset) is isolated only, but its margin can
+    // be removed, and it takes no `topUpIsolatedOnlyMargin`.
+    let mut assets = common::metas();
+    let mut nc = asset("XTEN", 7, 0, 3, &[]);
+    nc.only_isolated = true;
+    nc.no_cross = true;
+    assets.push(nc);
+    h.ev(MarketEvent::Meta {
+        time_ms: 1600,
+        assets,
+    });
+    assert_eq!(
+        iso_margin(&mut h, A, "XTEN", dec!(5)),
+        CommandOutcome::Default
+    );
+    assert_eq!(
+        iso_margin(&mut h, A, "XTEN", dec!(-1)),
+        CommandOutcome::Default
+    );
+    assert!(h.e.is_isolated(A, "XTEN"));
+    assert_eq!(
+        iso_margin(&mut h, A, "XTEN", dec!(-4)),
+        CommandOutcome::Default
+    );
     // The live isolated short of section 11.2, rebuilt: marginUsed 7.17973 at mark 0.18795.
     let raw = dec!(28.60603);
     let m = dec!(0.18795);

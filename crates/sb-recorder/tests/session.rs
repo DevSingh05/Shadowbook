@@ -44,6 +44,7 @@ fn btc() -> AssetMeta {
             max_leverage: 40,
         }],
         only_isolated: false,
+        no_cross: false,
         is_delisted: false,
         spot: None,
         deployer_fee_scale: None,
