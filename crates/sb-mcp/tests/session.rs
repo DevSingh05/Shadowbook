@@ -83,7 +83,7 @@ async fn an_agent_trades_a_whole_session() {
     let market = ok(&s, "get_market", json!({"coin": "BTC", "depth": 3})).await;
     assert_eq!(market["bids"].as_array().unwrap().len(), 3, "{market}");
     assert_eq!(market["asks"].as_array().unwrap().len(), 3);
-    let best_bid: f64 = market["bids"][0]["px"].as_str().unwrap().parse().unwrap();
+    let best_bid: f64 = market["bids"][0][0].as_str().unwrap().parse().unwrap();
 
     let account = ok(&s, "get_account", json!({})).await;
     assert_eq!(account["address"], s.address());
@@ -153,7 +153,7 @@ async fn an_agent_trades_a_whole_session() {
         "{account}"
     );
     assert_eq!(
-        account["marginSummary"]["accountValue"], "2500.0",
+        account["marginSummary"]["accountValue"], "2500",
         "{account}"
     );
 
@@ -278,7 +278,7 @@ async fn brackets_modify_close_and_protect_a_position() {
     let server = server().await;
     let s = session(&server, 0x45);
     let market = ok(&s, "get_market", json!({"coin": "BTC"})).await;
-    let bid: f64 = market["bids"][0]["px"].as_str().unwrap().parse().unwrap();
+    let bid: f64 = market["bids"][0][0].as_str().unwrap().parse().unwrap();
     let px = |f: f64| format!("{}", (bid * f).round());
 
     // A bracket: the parent rests, both legs wait for it.
@@ -317,16 +317,16 @@ async fn brackets_modify_close_and_protect_a_position() {
     assert_ne!(new_oid, parent);
     assert!(moved["queue"].is_object(), "{moved}");
     let old = ok(&s, "get_order_status", json!({"oid": parent})).await;
-    assert_eq!(old["status"]["order"]["status"], "canceled", "{old}");
+    assert_eq!(old["order"]["status"], "canceled", "{old}");
     let status = ok(&s, "get_order_status", json!({"oid": new_oid})).await;
-    let order = &status["status"]["order"]["order"];
-    assert_eq!(order["side"], "B", "{status}");
+    let order = &status["order"];
+    assert_eq!(order["side"], "buy", "{status}");
     assert_eq!(
         order["cloid"], "0x0123456789abcdef0123456789abcdef",
         "{status}"
     );
     assert_eq!(
-        order["limitPx"].as_str().unwrap().parse::<f64>().unwrap(),
+        order["px"].as_str().unwrap().parse::<f64>().unwrap(),
         px(0.96).parse::<f64>().unwrap()
     );
     let open = ok(&s, "get_open_orders", json!({})).await;
@@ -542,10 +542,7 @@ async fn previews_estimates_and_market_reads() {
         .as_u64()
         .expect("stop rests");
     let st = ok(&s, "get_order_status", json!({"oid": stop_oid})).await;
-    assert_eq!(
-        st["status"]["order"]["order"]["orderType"], "Stop Market",
-        "{st}"
-    );
+    assert_eq!(st["order"]["type"], "Stop Market", "{st}");
     ok(
         &s,
         "cancel_order",
@@ -583,11 +580,12 @@ async fn previews_estimates_and_market_reads() {
         "{markets}"
     );
     let trades = ok(&s, "get_recent_trades", json!({"coin": "BTC", "limit": 5})).await;
-    let times: Vec<u64> = trades["trades"]
+    assert_eq!(trades["trades"]["columns"][0], "time", "{trades}");
+    let times: Vec<u64> = trades["trades"]["rows"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|t| t["time"].as_u64().unwrap())
+        .map(|t| t[0].as_u64().unwrap())
         .collect();
     assert!(
         !times.is_empty() && times.windows(2).all(|w| w[0] >= w[1]),
@@ -746,7 +744,7 @@ async fn a_trailing_stop_protects_the_whole_position() {
         .iter()
         .find(|o| o["oid"].as_u64() == Some(oid))
         .unwrap_or_else(|| panic!("listed: {open}"));
-    assert_eq!(order["orderType"], "Stop Market", "{order}");
+    assert_eq!(order["type"], "Stop Market", "{order}");
     ok(&s, "cancel_order", json!({"coin": "BTC", "oid": oid})).await;
 }
 
@@ -967,7 +965,15 @@ async fn challenge_status_reads_the_operator_rules_and_transfers_reach_spot() {
         .iter()
         .find(|t| t["name"] == "challenge_status")
         .unwrap();
-    assert_eq!(status["inputSchema"]["properties"], json!({}));
+    // Its only argument is the one every tool has.
+    assert_eq!(
+        status["inputSchema"]["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        ["verbose"]
+    );
     assert_eq!(status["annotations"]["readOnlyHint"], true);
     assert!(
         !tools
@@ -1031,12 +1037,21 @@ async fn leaderboard_ranks_accounts_and_marks_this_one() {
     assert_eq!(board["accounts"], 2, "{board}");
     assert_eq!(board["top"].as_array().unwrap().len(), 1);
     assert_eq!(board["top"][0]["rank"], 1);
-    assert_eq!(board["top"][0]["you"], false, "{board}");
+    // Only this account's row is marked, and it is not in the top 1.
+    assert!(board["top"][0].get("you").is_none(), "{board}");
     assert_eq!(board["you"]["rank"], 2, "{board}");
     assert_eq!(board["you"]["you"], true);
     assert_eq!(board["you"]["pnl"], "0.0");
     let mine = ok(&b, "leaderboard", json!({"window": "day"})).await;
-    assert_eq!(mine["you"]["pnl"], "0.0", "{mine}");
+    // In the top already, so not repeated under "you".
+    assert!(mine.get("you").is_none(), "{mine}");
+    let me = mine["top"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["you"] == true)
+        .expect("marked");
+    assert_eq!(me["pnl"], "0", "{mine}");
     assert_eq!(mine["window"], "day");
     server.shutdown().await.expect("server stops");
 }
@@ -1110,7 +1125,7 @@ async fn the_journal_puts_each_note_next_to_the_trade_it_explains() {
     assert_eq!(entry["liquidity"], "taker");
     // The close came first in the list (newest first) and has no note.
     assert_eq!(j["trades"][0]["dir"], "Close Long", "{j}");
-    assert!(j["trades"][0]["notes"].as_array().unwrap().is_empty());
+    assert!(j["trades"][0].get("notes").is_none(), "{j}");
     let other: Vec<&str> = j["otherNotes"]
         .as_array()
         .unwrap()
@@ -1342,7 +1357,9 @@ async fn resources_and_prompts_and_guardrails_that_say_what_fits() {
         [
             "shadowbook://rules",
             "shadowbook://account",
-            "shadowbook://journal"
+            "shadowbook://journal",
+            "shadowbook://orders",
+            "shadowbook://fills"
         ]
     );
     let rules = s
@@ -1757,7 +1774,7 @@ async fn a_builder_dex_perp_is_funded_and_traded_on_its_own_dex() {
     .await;
     let acct = ok(&s, "get_account", json!({})).await;
     assert!(acct["positions"].as_array().unwrap().is_empty(), "{acct}");
-    assert_eq!(acct["marginSummary"]["accountValue"], "9000.0", "{acct}");
+    assert_eq!(acct["marginSummary"]["accountValue"], "9000", "{acct}");
     let dex = &acct["builderDexes"][0];
     assert_eq!(dex["dex"], "xyz", "{acct}");
     assert_eq!(dex["positions"][0]["coin"], "xyz:XYZ100", "{acct}");
@@ -1772,7 +1789,7 @@ async fn a_builder_dex_perp_is_funded_and_traded_on_its_own_dex() {
     )
     .await;
     let acct = ok(&s, "get_account", json!({})).await;
-    assert_eq!(acct["marginSummary"]["accountValue"], "9100.0", "{acct}");
+    assert_eq!(acct["marginSummary"]["accountValue"], "9100", "{acct}");
     server.shutdown().await.expect("server stops");
 }
 
@@ -1817,10 +1834,11 @@ async fn rate_limit_server_time_and_order_flow() {
             + flow["aggressiveSell"]["trades"].as_u64().unwrap(),
         n
     );
-    let path = flow["cvdPath"].as_array().unwrap();
+    assert_eq!(flow["cvdPath"]["columns"], json!(["start", "delta", "cvd"]));
+    let path = flow["cvdPath"]["rows"].as_array().unwrap();
     assert_eq!(path.len(), 4);
     assert!(
-        (num(&path[3]["cvd"]) - num(&flow["delta"])).abs() < 1e-9,
+        (num(&path[3][2]) - num(&flow["delta"])).abs() < 1e-9,
         "{flow}"
     );
     // The tape is kept: a second call sees at least as many trades.
@@ -1858,5 +1876,96 @@ async fn a_spent_rate_limit_is_waited_out() {
     assert!(limited, "the budget was spent");
     let market = ok(&s, "get_market", json!({"coin": "BTC"})).await;
     assert_eq!(market["coin"], "BTC");
+    server.shutdown().await.expect("server stops");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replies_are_compact_unless_verbose() {
+    let server = server().await;
+    let s = session(&server, 0x61);
+    let market = ok(&s, "get_market", json!({"coin": "BTC"})).await;
+    let bid: f64 = market["bids"][0][0].as_str().unwrap().parse().unwrap();
+    let px = format!("{}", (bid * 0.97).round());
+    ok(
+        &s,
+        "place_order",
+        json!({"coin": "BTC", "side": "buy", "size": "0.001", "price": px}),
+    )
+    .await;
+
+    let compact = ok(&s, "get_open_orders", json!({})).await;
+    let o = &compact["orders"][0];
+    assert_eq!(o["side"], "buy", "{compact}");
+    assert_eq!(
+        o["px"].as_str().unwrap().parse::<f64>().unwrap(),
+        px.parse::<f64>().unwrap()
+    );
+    for gone in [
+        "triggerPx",
+        "isTrigger",
+        "children",
+        "cloid",
+        "reduceOnly",
+        "limitPx",
+    ] {
+        assert!(o.get(gone).is_none(), "{gone}: {compact}");
+    }
+    let full = ok(&s, "get_open_orders", json!({"verbose": true})).await;
+    let f = &full["orders"][0];
+    assert_eq!(f["side"], "B", "{full}");
+    assert_eq!(f["triggerPx"], "0.0");
+    assert_eq!(f["isTrigger"], false);
+    assert!(full.to_string().len() > compact.to_string().len() + 100);
+
+    // A fixed explanation moves from every reply into the tool's description.
+    let fills = ok(&s, "get_user_fills", json!({})).await;
+    assert!(fills.get("note").is_none(), "{fills}");
+    let fills = ok(&s, "get_user_fills", json!({"verbose": true})).await;
+    assert!(fills["note"].is_string(), "{fills}");
+    let tools = sb_mcp::tool_list();
+    let desc = tools
+        .iter()
+        .find(|t| t["name"] == "get_user_fills")
+        .unwrap()["description"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(desc.contains("totals cover every matched fill"), "{desc}");
+    assert!(
+        tools
+            .iter()
+            .all(|t| t["inputSchema"]["properties"]["verbose"]["type"] == "boolean")
+    );
+    server.shutdown().await.expect("server stops");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_market_bracket_is_checked_against_the_mid_not_the_slippage_limit() {
+    let server = server().await;
+    let s = session(&server, 0x62);
+    let market = ok(&s, "get_market", json!({"coin": "BTC"})).await;
+    let bid: f64 = market["bids"][0][0].as_str().unwrap().parse().unwrap();
+    let px = |f: f64| format!("{}", (bid * f).round());
+    // A 4% target is above the fill but below the 5% slippage limit the order is sent with.
+    let r = ok(
+        &s,
+        "place_order",
+        json!({"coin": "BTC", "side": "buy", "size": "0.001",
+               "take_profit": px(1.04), "stop_loss": px(0.98)}),
+    )
+    .await;
+    let statuses = &r["response"]["response"]["data"]["statuses"];
+    assert!(statuses[0]["filled"].is_object(), "{r}");
+    let (msg, err) = call(
+        &s,
+        "place_order",
+        json!({"coin": "BTC", "side": "sell", "size": "0.001", "take_profit": px(1.01)}),
+    )
+    .await;
+    assert!(err, "{msg}");
+    assert!(
+        msg.as_str().unwrap().contains("must be below the mid"),
+        "{msg}"
+    );
     server.shutdown().await.expect("server stops");
 }

@@ -45,10 +45,10 @@ def main() -> None:
     rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "transcript", "version": "0"}})
     print('> buy $100 of ETH with a 2% stop\n')
     market = call("get_market", {"coin": "ETH"}, keep=lambda r: {
-        "coin": r["coin"], "markPx": r["markPx"], "bestBid": r["bids"][0]["px"], "bestAsk": r["asks"][0]["px"],
+        "coin": r["coin"], "markPx": r["markPx"], "bestBid": r["bids"][0][0], "bestAsk": r["asks"][0][0],
         "szDecimals": r["szDecimals"], "...": "funding, open interest, 5 levels a side"})
     # 2% under the price a market buy pays now; ETH prices take 5 significant figures.
-    stop = (Decimal(market["asks"][0]["px"]) * Decimal("0.98")).quantize(Decimal("0.1"))
+    stop = (Decimal(market["asks"][0][0]) * Decimal("0.98")).quantize(Decimal("0.1"))
     call("place_order", {"coin": "ETH", "side": "buy", "size_usd": 100, "stop_loss": str(stop)})
     call("get_open_orders", {})
     mcp.stdin.close()
