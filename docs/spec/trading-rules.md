@@ -650,7 +650,9 @@ replay) the engine computes it for main-dex perps from what it replays:
   (a thinner book averages what it has), against the oracle; the mark, then the mid, stand in
   when the recording has no `activeAssetCtx`.
 - When the hour ends, `F_hour = (P + clamp(0.0001 − P, ±0.0005)) / 8` from the hour's average,
-  capped at ±0.5%, rounded to 10 decimals. An hour without samples pays the interest rate alone,
+  capped at ±0.5%, rounded to 10 decimals. [LIVE] `fundingHistory` (2026-12-16, last 48 hours of BTC, ETH,
+  SOL, kPEPE, VVV, INIT, ZEC): every one of the 336 `fundingRate` values equals this formula
+  applied to the row's `premium` to within 1e-10, so `premium` is the hour's average. An hour without samples pays the interest rate alone,
   `0.0000125`.
 - The payment is made one minute after the hour (stamped on the hour) and only if no mirrored
   settlement for that hour arrived by then, so a recording that has settlements keeps them. The
