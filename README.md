@@ -67,7 +67,7 @@ Other clients need a little more. See [Works with](#works-with).
 Other ways to get the binary:
 
 - `tools/install.sh` from a checkout uses stable Rust ([rustup](https://rustup.rs)) when available. Without Cargo it looks for a matching [release](https://github.com/DevSingh05/Shadowbook/releases) for macOS or Linux (glibc 2.28 or newer: Ubuntu 20.04, Debian 10, RHEL 8 and later; release 0.1.0 needs glibc 2.39), on Intel/AMD x86-64 or ARM64, and checks its SHA-256 digest before installing. Until the first version is tagged, use Cargo.
-- `pip install shadowbook` puts the same binary in a Python environment, with a pytest fixture. See [Python](#python), below.
+- `pip install shadowbook` (from 0.1.1) puts the same binary in a Python environment, with a pytest fixture. See [Python](#python), below.
 - [Docker](#docker), below.
 
 ```sh
