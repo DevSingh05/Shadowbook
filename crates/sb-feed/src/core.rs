@@ -458,8 +458,13 @@ impl FeedCore {
             }
             ServerMessage::ActiveSpotAssetCtx(ctx) => {
                 // Spot has no oracle price, so there is no `AssetCtx` event; the frame still
-                // proves the coin is alive.
-                self.touch(&ctx.coin, now_ms, None);
+                // proves the coin is alive. Mainnet pushes it about every second, while a quiet
+                // spot or outcome book can go 20 s without a book, bbo or trade frame, so it
+                // keeps the cached coin fresh: otherwise orders on it are refused as stale.
+                if self.touch(&ctx.coin, now_ms, None) {
+                    self.cache
+                        .update(&ctx.coin, |e| e.updated_local_ms = now_ms);
+                }
             }
             ServerMessage::Pong => signals.push(Signal::Pong),
             ServerMessage::Error(text) => {

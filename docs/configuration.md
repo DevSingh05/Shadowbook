@@ -225,14 +225,14 @@ Engine settings that `serve` does not expose (from `EngineConfig::default`):
 |---|---|---|
 | `shadowbook sessions` | `--dir <DIR>` | `data/recordings` |
 | `shadowbook replay <SESSION>` | `--dir <DIR>`, `--json` | `data/recordings`; text report. `<SESSION>` is a directory, a name under `--dir`, or `latest`. Exits 1 at the first divergence |
-| `shadowbook report [SESSION]` | `--dir <DIR>`, `--json` | `data/recordings`, `latest`; text report. Per account: PnL, drawdown, fills, volume, fees, realized PnL gross and net of fees, the per-fill win rate, round trips (a perp position from flat back to flat; a flip closes one and opens the next) with their win rate, average and largest win and loss net of fees, profit factor and average holding time, and Sharpe and Sortino ratios of hourly equity returns since the last reset (equity read at each whole hour, deposits netted out, a partial last hour left out; risk-free rate 0, annualized by `sqrt(24 * 365)`; `null`, and `n/a` in text, with fewer than two complete hours). JSON keys are camelCase (`netClosedPnl`, `trips`, `openTrips`, `tripWins`, `tripLosses`, `tripWinRatePct`, `avgWin`, `avgLoss`, `largestWin`, `largestLoss`, `profitFactor`, `avgHoldMs`, `sharpe`, `sortino`); a figure with nothing to measure is `null` |
+| `shadowbook report [SESSION]` | `--dir <DIR>`, `--json` | `data/recordings`, `latest`; text report. Per account: PnL, drawdown, fills (counted as `userFills` lists them; scope merges an order's pieces at one moment into a row), volume, fees, realized PnL gross and net of fees, the per-fill win rate, round trips (a perp position from flat back to flat; a flip closes one and opens the next) with their win rate, average and largest win and loss net of fees, profit factor and average holding time, and Sharpe and Sortino ratios of hourly equity returns since the last reset (equity read at each whole hour, deposits netted out, a partial last hour left out; risk-free rate 0, annualized by `sqrt(24 * 365)`; `null`, and `n/a` in text, with fewer than two complete hours). JSON keys are camelCase (`netClosedPnl`, `trips`, `openTrips`, `tripWins`, `tripLosses`, `tripWinRatePct`, `avgWin`, `avgLoss`, `largestWin`, `largestLoss`, `profitFactor`, `avgHoldMs`, `sharpe`, `sortino`); a figure with nothing to measure is `null` |
 | `shadowbook scope [SESSION]` | `--dir <DIR>`, `--live`, `--url <URL>`, `--admin-token <TOKEN>` | `data/recordings`; `--url` `http://127.0.0.1:3001`; token also from `SHADOWBOOK_ADMIN_TOKEN`. `--live` asks the server's admin API which session it is recording and follows it |
 
 ## Environment variables
 
 | Variable | Used by | Effect |
 |---|---|---|
-| `SHADOWBOOK_ADMIN_TOKEN` | `serve`, `scope` | Same as `--admin-token` |
+| `SHADOWBOOK_ADMIN_TOKEN` | `serve`, `scope`, `mcp` | Same as `--admin-token` |
 | `SHADOWBOOK_LOG` | all | A full `tracing` filter that replaces `-v`, for example `sb_feed=debug,sb_server=info` |
 
 ## Admin API
@@ -241,13 +241,13 @@ Served under `/shadowbook/` on the same listener. Loopback callers only, unless 
 
 | Method and path | Body |
 |---|---|
-| `GET /shadowbook/health` | |
+| `GET /shadowbook/health` | In live mode `feed.state` is `idle` until a request needs a coin (the upstream websocket opens then, so `feed.connected` is `false` without anything being wrong), then `connected`, or `disconnected` while it is down and coins wait for it |
 | `GET /shadowbook/config` | |
 | `GET /shadowbook/accounts` | Each row includes `startEquity`, `netDeposits` and `pnl` for the default perp clearinghouse since startup or the last reset |
 | `POST /shadowbook/accounts` | `{address, balance?}` |
-| `POST /shadowbook/accounts/<addr>/fund` | `{amount}` |
+| `POST /shadowbook/accounts/<addr>/fund` | `{amount}`. On an address with no account yet it opens one holding just `amount` (not `starting_balance` plus it), in unified mode under `--unified-accounts` |
 | `POST /shadowbook/accounts/<addr>/reset` | `{balance?}` |
-| `POST /shadowbook/accounts/<addr>/rules` | `{maxDailyLoss?, maxDrawdown?, profitTarget?}` in USDC: starts a prop-firm challenge at the current equity (and unlocks a locked account); `{}` clears it. A loss rule broken cancels the account's orders and TWAPs, sends its perp positions to the book as reduce-only IOCs (again every second of exchange time while any remain) and refuses any order that is not reduce-only with `Shadowbook: account locked: max daily loss of 500 USDC breached`. Equity is the first perp dex account value plus spot USDC and USDC-quoted spot tokens at their price; deposits and transfers out of it are netted; the daily loss counts from the first check of each UTC day; drawdown from the peak since the rules were set; `profitTarget` only marks the challenge passed |
+| `POST /shadowbook/accounts/<addr>/rules` | `{maxDailyLoss?, maxDrawdown?, profitTarget?}` in USDC: starts a prop-firm challenge at the current equity (and unlocks a locked account); `{}` clears it. A loss rule broken cancels the account's orders and TWAPs, sends its perp positions to the book as reduce-only IOCs (again every second of exchange time while any remain) and refuses any order that is not reduce-only with `Shadowbook: account locked: max daily loss of 500 USDC breached`. Equity is the account value on every perp dex (the first one and each builder dex) plus spot USDC and USDC-quoted spot tokens (outcome shares included) at their price; deposits and withdrawals are netted, and moving USDC between perp dexes and spot changes nothing; the daily loss counts from the first check of each UTC day; drawdown from the peak since the rules were set; `profitTarget` only marks the challenge passed |
 | `GET /shadowbook/accounts/<addr>/rules` | `{address, rules, status}`: equity, start, day-start and peak equity, `pnl`, `dailyLoss`, `drawdown`, `locked`, `breach` (rule, limit, loss, equity, time, message), `targetReached`, `targetReachedAt`; `null`s without rules |
 | `GET /shadowbook/accounts/<addr>/queue` | The open orders, each with the estimate of its place in the queue (`null` for trigger orders) |
 | `POST /shadowbook/accounts/<addr>/fees` | `{hypeStaked?, referred?}`: the account's fee discounts ([trading-rules](spec/trading-rules.md) 7.1). `hypeStaked` is a non-negative decimal (string or number) that picks the staking tier (more than 10 HYPE is Wood, 5% off, up to more than 500,000, Diamond, 40% off); `referred` (boolean) turns on the 4% referral discount for the account's first 25M USDC of volume. An omitted or `null` key keeps its value. Answers the account's row as in `GET /shadowbook/accounts`. `userFees` shows the result in `activeStakingDiscount` and `activeReferralDiscount` |

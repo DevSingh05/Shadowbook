@@ -233,7 +233,11 @@ Admin API (loopback callers only, unless admin_token is set; then the token is r
   GET  /shadowbook/recordings                  POST /shadowbook/annotate {user, kind, text, ...}
   GET  /shadowbook/chaos                       POST /shadowbook/chaos {httpErrorRate?, lostReplyRate?, wsDropSecs?, wsErrorFrameRate?}
   GET  /shadowbook/accounts/<addr>/queue       POST /shadowbook/chaos/drop-websockets
-                                               (annotate is open to any caller)";
+  GET  /shadowbook/accounts/<addr>/rules       POST /shadowbook/accounts/<addr>/rules {maxDailyLoss?, maxDrawdown?, profitTarget?}
+  GET  /shadowbook/leaderboard?window=&sort=   POST /shadowbook/accounts/<addr>/fees {hypeStaked?, referred?}
+                                               POST /shadowbook/oi-cap {coins}
+                                               POST /shadowbook/clock/advance {toMs?} (--replay-pace strategy)
+                                               (annotate is open to any caller; every route: docs/configuration.md)";
 
 #[derive(Clone, Copy, ValueEnum)]
 enum PaceArg {

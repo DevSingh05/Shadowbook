@@ -453,3 +453,55 @@ async fn portfolio_and_leaderboard_survive_a_restart() {
     assert_eq!(dec(&all["vlm"]), Decimal::ZERO, "{all}");
     t.server.shutdown().await.unwrap();
 }
+
+/// A trader with no perp activity, here HIP-4 outcome shares only: 100 USDC moved to spot (no
+/// PnL), 100 shares bought at 0.51 (volume 51), settled at 1 less the 0.07 fee (volume 100).
+/// The win shows on the leaderboard from the whole-account series, the perp series being 0. A
+/// loss does not: like mainnet, the row follows the series with more PnL, here the perp 0.
+#[test]
+fn an_outcome_only_trader_ranks_on_the_whole_account_series() {
+    use sb_server::portfolio::{Point, Sample, performances};
+    let t0 = 1_795_215_807_265;
+    let p = |value: i64, pnl: Decimal, vlm: i64| Point {
+        value: Decimal::from(value),
+        pnl,
+        vlm: Decimal::from(vlm),
+    };
+    let perp = |value: i64| Point {
+        value: Decimal::from(value),
+        ..Point::default()
+    };
+    let samples = [
+        Sample {
+            t: t0,
+            total: p(1000, Decimal::ZERO, 0),
+            perp: perp(1000),
+        },
+        Sample {
+            t: t0 + 15 * 60_000,
+            total: p(999, Decimal::from(-1), 51),
+            perp: perp(900),
+        },
+    ];
+    let settled = |gain: Decimal| Sample {
+        t: t0 + 30 * 60_000,
+        total: Point {
+            value: Decimal::from(1000) + gain,
+            pnl: gain,
+            vlm: Decimal::from(151),
+        },
+        perp: perp(900),
+    };
+    let won: Decimal = "48.93".parse().unwrap();
+    for (name, pnl, roi, vlm) in performances(&[(&samples, settled(won))]) {
+        assert_eq!(pnl, won, "{name}");
+        // The capital at work stayed 1000 (value less PnL) throughout.
+        assert_eq!(roi, "0.04893".parse::<Decimal>().unwrap(), "{name}");
+        assert_eq!(vlm, Decimal::from(151), "{name}");
+    }
+    let lost: Decimal = "-51.07".parse().unwrap();
+    for (name, pnl, roi, vlm) in performances(&[(&samples, settled(lost))]) {
+        assert_eq!((pnl, roi), (Decimal::ZERO, Decimal::ZERO), "{name}");
+        assert_eq!(vlm, Decimal::from(151), "{name}");
+    }
+}

@@ -163,9 +163,16 @@ pub struct Session {
     active: Mutex<Option<SubAccount>>,
     /// Every note this session wrote (`session_annotate`), with the orders each explains.
     notes: Mutex<Vec<Note>>,
+    /// The last `meta` answer of each perp dex (`""` the first) and when it was read: every
+    /// order and market tool needs the asset index, and `meta` weighs 20 of the 1200 a minute
+    /// the server allows per IP.
+    meta: Mutex<std::collections::HashMap<String, (std::time::Instant, Value)>>,
     /// Public trade tapes kept for `get_order_flow`.
     tapes: tape::Tapes,
 }
+
+/// How long a `meta` answer is reused. New listings appear within this.
+const META_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// A sub-account selected with `use_account`.
 #[derive(Clone, Debug)]
@@ -205,6 +212,7 @@ impl Session {
             halted: AtomicBool::new(false),
             active: Mutex::new(None),
             notes: Mutex::new(Vec::new()),
+            meta: Mutex::new(Default::default()),
             tapes: Default::default(),
         })
     }
@@ -1057,6 +1065,9 @@ impl Session {
     /// or to none (`link: false`).
     async fn annotate(&self, args: &Value) -> Result<Value, String> {
         let text = string_arg(args, "text")?;
+        if text.trim().is_empty() {
+            return Err("\"text\" is empty: say what the note is about".into());
+        }
         let kind = args
             .get("kind")
             .and_then(Value::as_str)
@@ -3289,7 +3300,24 @@ impl Session {
             Some(d) => json!({"type": "meta", "dex": d}),
             None => json!({"type": "meta"}),
         };
-        let meta = self.info(body).await?;
+        let key = dex.clone().unwrap_or_default();
+        let cached = self
+            .meta
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&key).cloned())
+            .filter(|(at, _)| at.elapsed() < META_TTL)
+            .map(|(_, v)| v);
+        let meta = match cached {
+            Some(v) => v,
+            None => {
+                let v = self.info(body).await?;
+                if let Ok(mut m) = self.meta.lock() {
+                    m.insert(key, (std::time::Instant::now(), v.clone()));
+                }
+                v
+            }
+        };
         let universe = meta["universe"].as_array().cloned().unwrap_or_default();
         universe
             .iter()
@@ -3385,18 +3413,29 @@ impl Session {
         Ok(value)
     }
 
+    /// POSTs `body`. A `429` (the server's per-IP rate limit, shared by every client on the
+    /// machine, or an injected fault) was not processed, so it is sent again after a second, up
+    /// to [`RATE_LIMIT_RETRIES`] times; the bucket refills 20 weight a second.
     async fn post(&self, path: &str, body: &Value, admin: bool) -> Result<(u16, Value), String> {
-        let mut req = self.http.post(format!("{}{path}", self.cfg.url)).json(body);
-        if admin && let Some(token) = &self.cfg.admin_token {
-            req = req.bearer_auth(token);
+        let mut attempt = 0;
+        loop {
+            let mut req = self.http.post(format!("{}{path}", self.cfg.url)).json(body);
+            if admin && let Some(token) = &self.cfg.admin_token {
+                req = req.bearer_auth(token);
+            }
+            let r = req.send().await.map_err(unreachable_server)?;
+            let status = r.status().as_u16();
+            let text = r.text().await.map_err(|e| e.to_string())?;
+            if status == 429 && attempt < RATE_LIMIT_RETRIES {
+                attempt += 1;
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                continue;
+            }
+            return Ok((
+                status,
+                serde_json::from_str(&text).unwrap_or(Value::String(text)),
+            ));
         }
-        let r = req.send().await.map_err(unreachable_server)?;
-        let status = r.status().as_u16();
-        let text = r.text().await.map_err(|e| e.to_string())?;
-        Ok((
-            status,
-            serde_json::from_str(&text).unwrap_or(Value::String(text)),
-        ))
     }
 
     async fn info(&self, body: Value) -> Result<Value, String> {
@@ -3950,9 +3989,19 @@ fn unreachable_server(e: reqwest::Error) -> String {
     format!("cannot reach Shadowbook ({e}); is `shadowbook serve` running?")
 }
 
+/// How many times a `429` is retried, a second apart, before the tool reports it.
+const RATE_LIMIT_RETRIES: u32 = 5;
+
 fn check(status: u16, value: &Value) -> Result<(), String> {
     if (200..300).contains(&status) {
         Ok(())
+    } else if status == 429 {
+        Err(format!(
+            "rate limited (HTTP 429), still after {RATE_LIMIT_RETRIES} retries a second apart: \
+             the server applies mainnet's limit of 1200 request weight a minute per IP, and every \
+             bot and agent on this machine shares it. Nothing was done; wait and call again, \
+             make fewer calls, or start the server with --no-rate-limit"
+        ))
     } else {
         let detail = value.get("error").unwrap_or(value);
         Err(format!("HTTP {status}: {detail}"))

@@ -104,7 +104,7 @@
   </section>
   <section class="panel" id="fills">
     <h2>Fills <em class="mono" id="fcount"></em></h2>
-    <div class="scroll"><table class="mono"><thead><tr><th>Time</th><th>Coin</th><th>Direction</th><th>Price</th><th>Size</th><th>Liquidity</th><th>Fee</th><th>Closed PnL</th></tr></thead><tbody id="flist"></tbody></table></div>
+    <div class="scroll"><table class="mono"><thead><tr><th>Time (UTC)</th><th>Coin</th><th>Direction</th><th>Price</th><th>Size</th><th>Liquidity</th><th>Fee</th><th>Closed PnL</th></tr></thead><tbody id="flist"></tbody></table></div>
   </section>
 </main>
 <script>
@@ -114,7 +114,8 @@ const fmt = (v, d = 2) => v == null || isNaN(v) ? "–" : Number(v).toLocaleStri
 const info = body => fetch(API + "/info", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then(r => r.json());
 const admin = path => fetch(API + "/shadowbook/" + path).then(r => r.json());
 
-let user = new URLSearchParams(location.search).get("user");
+// The admin API lists addresses in lower case; a checksummed ?user= must still match.
+let user = new URLSearchParams(location.search).get("user")?.toLowerCase() || null;
 const COINS = ["BTC", "ETH", "SOL"];
 let coin = new URLSearchParams(location.search).get("coin") || "BTC";
 let pd = 0;           // price decimals of the selected coin, read from its book
@@ -212,8 +213,8 @@ async function tick() {
     pd = Math.max(0, ...book.levels[0].concat(book.levels[1]).slice(0, 40).map(l => (String(l.px).split(".")[1] || "").replace(/0+$/, "").length));
     $("midlabel").textContent = coin + " mid"; $("booklabel").textContent = coin + " · " + ((health.feed || {}).mode === "replay" ? "recorded" : "live mainnet");
     const f = health.feed || {};
-    $("lights").className = "lights " + (f.connected || f.mode === "replay" ? "ok" : "on");
-    $("feed").textContent = f.mode === "replay" ? "replay" : (f.connected ? "connected" : "reconnecting");
+    $("lights").className = "lights " + (f.connected || f.state === "idle" || f.mode === "replay" ? "ok" : "on");
+    $("feed").textContent = f.mode === "replay" ? "replay" : (f.connected ? "connected" : f.state === "idle" ? "idle (no coin yet)" : "reconnecting");
     $("events").textContent = fmt(f.events, 0); $("gaps").textContent = f.gaps ?? "–";
     $("etime").textContent = health.engine ? new Date(health.engine.timeMs).toISOString().slice(11, 19) + " UTC" : "–";
     await pickDefault(accounts);
@@ -253,7 +254,7 @@ async function tick() {
       $("ocount").textContent = orders.length;
       $("olist").innerHTML = orders.length ? orders.map(o => `<tr><td>${o.coin}</td><td>${o.orderType}</td><td class="${o.side === "B" ? "bid" : "ask"}">${o.side === "B" ? "buy" : "sell"}</td><td>${+(o.isTrigger ? o.triggerPx : o.limitPx)}</td><td>${o.sz}</td><td>${queueBar(byOid.get(o.oid))}</td></tr>`).join("") : `<tr><td colspan="6" class="empty">no open orders</td></tr>`;
       $("fcount").textContent = fills.length;
-      $("flist").innerHTML = fills.length ? fills.slice(0, 60).map(x => `<tr><td class="dim">${new Date(x.time).toLocaleTimeString()}</td><td>${x.coin}</td><td class="${x.side === "B" ? "bid" : "ask"}">${x.dir}</td><td>${+x.px}</td><td>${x.sz}</td><td><span class="tag ${x.crossed ? "taker" : "maker"}">${x.crossed ? "taker · book walk" : "maker · queue"}</span></td><td>${(+x.fee).toFixed(4)}</td><td class="${+x.closedPnl > 0 ? "bid" : +x.closedPnl < 0 ? "ask" : "dim"}">${(+x.closedPnl).toFixed(4)}</td></tr>`).join("") : `<tr><td colspan="8" class="empty">no fills yet</td></tr>`;
+      $("flist").innerHTML = fills.length ? fills.slice(0, 60).map(x => `<tr><td class="dim">${new Date(x.time).toISOString().slice(11, 19)}</td><td>${x.coin}</td><td class="${x.side === "B" ? "bid" : "ask"}">${x.dir}</td><td>${+x.px}</td><td>${x.sz}</td><td><span class="tag ${x.crossed ? "taker" : "maker"}">${x.crossed ? "taker · book walk" : "maker · queue"}</span></td><td>${(+x.fee).toFixed(4)}</td><td class="${+x.closedPnl > 0 ? "bid" : +x.closedPnl < 0 ? "ask" : "dim"}">${(+x.closedPnl).toFixed(4)}</td></tr>`).join("") : `<tr><td colspan="8" class="empty">no fills yet</td></tr>`;
       const mine = new Set(orders.filter(o => !o.isTrigger && o.coin === coin).map(o => +o.limitPx));
       drawLadder(book, mine);
     } else drawLadder(book, new Set(lastOrders.filter(o => !o.isTrigger && o.coin === coin).map(o => +o.limitPx)));

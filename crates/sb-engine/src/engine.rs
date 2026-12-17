@@ -1152,7 +1152,16 @@ impl Engine {
                 if !valid_amount(amount) {
                     return CommandOutcome::Error(policy::ERR_INVALID_AMOUNT.into());
                 }
-                let acct = self.accounts.entry(account.clone()).or_default();
+                // An account this creates opens empty (the amount is its balance) but in the
+                // mode every new account starts in.
+                let mode = self.config.new_account_mode;
+                let acct = self
+                    .accounts
+                    .entry(account.clone())
+                    .or_insert_with(|| Account {
+                        abstraction: mode,
+                        ..Account::default()
+                    });
                 if !valid_amount(acct.cash.abs() + amount) {
                     return CommandOutcome::Error(policy::ERR_INVALID_AMOUNT.into());
                 }

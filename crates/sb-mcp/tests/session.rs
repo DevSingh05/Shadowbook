@@ -1045,6 +1045,9 @@ async fn leaderboard_ranks_accounts_and_marks_this_one() {
 async fn the_journal_puts_each_note_next_to_the_trade_it_explains() {
     let server = server().await;
     let s = session(&server, 0x4d);
+    // An empty note is refused: it would link to the next order and explain nothing.
+    let (v, err) = call(&s, "session_annotate", json!({"text": " "})).await;
+    assert!(err && v.as_str().unwrap().contains("is empty"), "{v}");
     // A note before the order links to the next order placed.
     let note = ok(
         &s,
@@ -1830,5 +1833,30 @@ async fn rate_limit_server_time_and_order_flow() {
     assert!(again["trades"].as_u64().unwrap() >= n, "{again}");
     let (v, err) = call(&s, "get_order_flow", json!({"coin": "btc"})).await;
     assert!(err && v.as_str().unwrap().contains("case-sensitive"), "{v}");
+    server.shutdown().await.expect("server stops");
+}
+
+/// Every client on the machine shares the server's per-IP limit. When another bot has spent it,
+/// a tool waits for the bucket to refill instead of failing with a bare `HTTP 429: null`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_spent_rate_limit_is_waited_out() {
+    let server = server().await;
+    let s = session(&server, 0x51);
+    let http = reqwest::Client::new();
+    let url = format!("http://{}/info", server.local_addr());
+    // userRole weighs 60: twenty of them spend the whole 1200 budget.
+    let mut limited = false;
+    for _ in 0..25 {
+        let r = http
+            .post(&url)
+            .json(&json!({"type": "userRole", "user": s.address()}))
+            .send()
+            .await
+            .unwrap();
+        limited |= r.status().as_u16() == 429;
+    }
+    assert!(limited, "the budget was spent");
+    let market = ok(&s, "get_market", json!({"coin": "BTC"})).await;
+    assert_eq!(market["coin"], "BTC");
     server.shutdown().await.expect("server stops");
 }
