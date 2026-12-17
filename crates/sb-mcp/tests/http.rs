@@ -51,8 +51,8 @@ fn mcp_config(server: &Server, seed: u8) -> McpConfig {
 async fn start(cfg: McpConfig, token: Option<&str>) -> String {
     let (tx, rx) = tokio::sync::oneshot::channel::<SocketAddr>();
     let http = HttpConfig {
-        listen: "127.0.0.1:0".parse().unwrap(),
         token: token.map(str::to_string),
+        ..HttpConfig::new("127.0.0.1:0".parse().unwrap())
     };
     tokio::spawn(async move {
         serve_http(cfg, http, move |addr| {
@@ -325,10 +325,7 @@ async fn a_token_guards_every_request_and_is_required_off_loopback() {
     // Off loopback without a token it refuses before binding anything.
     let err = serve_http(
         mcp_config(&server, 0x73),
-        HttpConfig {
-            listen: "0.0.0.0:0".parse().unwrap(),
-            token: None,
-        },
+        HttpConfig::new("0.0.0.0:0".parse().unwrap()),
         |_| panic!("must not bind"),
     )
     .await

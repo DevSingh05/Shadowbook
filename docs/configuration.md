@@ -226,6 +226,8 @@ Engine settings that `serve` does not expose (from `EngineConfig::default`):
 | Command | Flags | Defaults |
 |---|---|---|
 | `shadowbook sessions` | `--dir <DIR>` | `data/recordings` |
+| `shadowbook mcp` | `--url <URL>`, `--key-file <FILE>`, `--admin-token <TOKEN>`, `--max-order-notional`, `--coins`, `--max-position-notional`, `--max-leverage`, `--max-open-orders`, `--price-band-bps`, `--http <ADDR>`, `--http-token <TOKEN>`, `--http-clients <FILE>`, `--max-clients <N>` | `http://127.0.0.1:3001`, `~/.shadowbook/mcp-key`, stdio; over HTTP no token (loopback only), no clients file, 256 clients. `--http-clients` is a TOML file of `[clients.<name>]` tables with a `token` and optional limits; named clients keep their keys and journals in `<key file>.clients/`. See [the MCP quickstart](quickstart/mcp.md#many-agents-on-one-endpoint) |
+| `shadowbook mcp-clients [list \| remove NAME]` | `--key-file <FILE>`, `--url <URL>`, `--json` | `~/.shadowbook/mcp-key`, `http://127.0.0.1:3001`; lists named MCP clients (address, last seen, account value) or moves one's files to `removed/` |
 | `shadowbook replay <SESSION>` | `--dir <DIR>`, `--json` | `data/recordings`; text report. `<SESSION>` is a directory, a name under `--dir`, or `latest`. Exits 1 at the first divergence |
 | `shadowbook report [SESSION]` | `--dir <DIR>`, `--json` | `data/recordings`, `latest`; text report. Per account: PnL, drawdown, fills (counted as `userFills` lists them; scope merges an order's pieces at one moment into a row), volume, fees, realized PnL gross and net of fees, the per-fill win rate, round trips (a perp position from flat back to flat; a flip closes one and opens the next) with their win rate, average and largest win and loss net of fees, profit factor and average holding time, and Sharpe and Sortino ratios of hourly equity returns since the last reset (equity read at each whole hour, deposits netted out, a partial last hour left out; risk-free rate 0, annualized by `sqrt(24 * 365)`; `null`, and `n/a` in text, with fewer than two complete hours). JSON keys are camelCase (`netClosedPnl`, `trips`, `openTrips`, `tripWins`, `tripLosses`, `tripWinRatePct`, `avgWin`, `avgLoss`, `largestWin`, `largestLoss`, `profitFactor`, `avgHoldMs`, `sharpe`, `sortino`); a figure with nothing to measure is `null` |
 | `shadowbook scope [SESSION]` | `--dir <DIR>`, `--live`, `--url <URL>`, `--admin-token <TOKEN>` | `data/recordings`; `--url` `http://127.0.0.1:3001`; token also from `SHADOWBOOK_ADMIN_TOKEN`. `--live` asks the server's admin API which session it is recording and follows it |
@@ -235,6 +237,7 @@ Engine settings that `serve` does not expose (from `EngineConfig::default`):
 | Variable | Used by | Effect |
 |---|---|---|
 | `SHADOWBOOK_ADMIN_TOKEN` | `serve`, `scope`, `mcp` | Same as `--admin-token` |
+| `SHADOWBOOK_MCP_TOKEN` | `mcp --http` | Same as `--http-token` |
 | `SHADOWBOOK_LOG` | all | A full `tracing` filter that replaces `-v`, for example `sb_feed=debug,sb_server=info` |
 
 ## Admin API

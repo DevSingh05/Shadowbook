@@ -7,7 +7,13 @@
 | stdio | The framework runs `shadowbook mcp` itself | The agent runs on the same machine |
 | Streamable HTTP | `shadowbook mcp --http 127.0.0.1:3010`, then connect to `http://127.0.0.1:3010/mcp` | The framework connects by URL, runs in another process or container, or several agents share one server |
 
-Over HTTP every MCP session gets its own id, sub-account choice, notes and resource subscriptions. All sessions sign with the same key, so they trade one paper account, as they would over stdio. To give each agent its own account, run one server per agent with its own `--key-file`.
+Over HTTP, give each agent a name and it gets its own paper account and state on one endpoint. Add the name to the `headers` map that every snippet below already has:
+
+```json
+"headers": { "Shadowbook-Client": "alice" }
+```
+
+You can instead give each agent its own token in a clients file (`--http-clients`) and send `Authorization: Bearer <its token>`; then the token names the agent. An agent that sends neither is the endpoint's default client and trades the `--key-file` account, as before. A name alone is not a security boundary. The details, and the operator's setup for N agents, are in [the MCP quickstart](mcp.md#many-agents-on-one-endpoint).
 
 The HTTP server binds loopback unless told otherwise. It refuses any other address unless you set a bearer token:
 
@@ -205,9 +211,9 @@ Each snippet was compared with the framework's current official documentation. T
 |---|---|---|
 | Claude Code CLI | [code.claude.com/docs/en/mcp](https://code.claude.com/docs/en/mcp) | Not run here |
 | Claude Agent SDK | [code.claude.com/docs/en/agent-sdk/mcp](https://code.claude.com/docs/en/agent-sdk/mcp) | `claude-agent-sdk` 0.2.182 accepts the options for both transports. The `query()` call was not run, because it starts a model turn on a Claude account |
-| OpenAI Agents SDK | [openai.github.io/openai-agents-python/mcp](https://openai.github.io/openai-agents-python/mcp/) | `openai-agents` 0.24.0 over stdio and Streamable HTTP, with the bearer header: 54 tools listed, `get_market` called, and an `Agent` with the server sees 54 tools. `Runner.run` needs an OpenAI key and was not run |
+| OpenAI Agents SDK | [openai.github.io/openai-agents-python/mcp](https://openai.github.io/openai-agents-python/mcp/) | `openai-agents` 0.24.0 over stdio and Streamable HTTP, with the bearer header: 54 tools listed, `get_market` called, and an `Agent` with the server sees 54 tools. With `"headers": {"Shadowbook-Client": ...}`, `alice` and `bob` on one endpoint got two accounts, and `alice` reconnecting got hers back. `Runner.run` needs an OpenAI key and was not run |
 | LangChain `langchain.mcp` | [docs.langchain.com/oss/python/langchain/mcp](https://docs.langchain.com/oss/python/langchain/mcp) | Not run: it needs `fastmcp` (the `langchain[mcp]` extra), which is not installed here |
 | `langchain-mcp-adapters` | [README](https://github.com/langchain-ai/langchain-mcp-adapters) | 0.3.2, with MCP SDK 1.30: tools loaded over stdio and Streamable HTTP, and the `get_market` tool invoked |
 | Cursor | Cursor MCP docs (cursor.com/docs/context/mcp, which now redirects to [docs.grok.com/build/agents-window/mcp](https://docs.grok.com/build/agents-window/mcp)) | Config only |
 | VS Code | [MCP configuration reference](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) | Config only |
-| MCP Python SDK | [modelcontextprotocol/python-sdk](https://github.com/modelcontextprotocol/python-sdk) | 2.3.0 over stdio and Streamable HTTP, in all three of its connect modes: the `initialize` handshake (`mode="legacy"`), `auto` (probes `server/discover`), and `mode="2026-07-28"`. Auto stays on 2026-07-28 here. In each mode tools and prompts were listed and the account resource read, and a missing resource gave -32002 on the handshake and -32602 on 2026-07-28. An order filled. On 2026-07-28, `Client.listen()` received the acknowledgment and the fills update. 1.30.0 (handshake only) still connects, subscribes and gets the update on both transports |
+| MCP Python SDK | [modelcontextprotocol/python-sdk](https://github.com/modelcontextprotocol/python-sdk) | 2.3.0 over stdio and Streamable HTTP, in all three of its connect modes: the `initialize` handshake (`mode="legacy"`), `auto` (probes `server/discover`), and `mode="2026-07-28"`. Auto stays on 2026-07-28 here. In each mode tools and prompts were listed and the account resource read, and a missing resource gave -32002 on the handshake and -32602 on 2026-07-28. An order filled. On 2026-07-28, `Client.listen()` received the acknowledgment and the fills update. 1.30.0 (handshake only) still connects, subscribes and gets the update on both transports. With a clients file, two per-client tokens (in an `httpx2.AsyncClient`'s headers) gave two accounts, each the same in all three modes; alice's token claiming `bob`, and no token at all, were refused |

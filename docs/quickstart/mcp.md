@@ -64,12 +64,105 @@ For a 2026-07-28 client there is no session:
   ends the subscription.
 - An `MCP-Session-Id` header is ignored. `GET` and `DELETE` without a session get 405.
 - The token and Origin rules are the same as above.
-- All 2026-07-28 clients share one server-side state: one active sub-account and one journal,
-  as one stdio process would.
+- Requests that name no client share the default client's state (one active sub-account and
+  one journal), as one stdio process would. Name each agent to give it its own (next section).
 
-Every session signs with the same key, so all sessions trade one account. Framework recipes (Claude
-Agent SDK, OpenAI Agents SDK, LangChain, Cursor, VS Code) are in
+Framework recipes (Claude Agent SDK, OpenAI Agents SDK, LangChain, Cursor, VS Code) are in
 [mcp-frameworks.md](mcp-frameworks.md).
+
+### Many agents on one endpoint
+
+One `shadowbook mcp --http` endpoint can serve many agents, each with its own paper account,
+active sub-account, journal, resource subscriptions, halt and limits. Nothing one agent does
+shows up for another. This holds on both protocol eras, and across any number of sessions an
+agent opens.
+
+**How a request is assigned to an agent ("client"):**
+
+1. **By its bearer token**, when the operator gives each agent its own token in a clients file.
+   The token decides the client. A request that also names a different client is refused
+   (403).
+2. **By the name it sends**: the `Shadowbook-Client: <name>` header, or for clients that cannot
+   set headers, `_meta["io.github.devsingh05.shadowbook/client"]` in each request's params.
+   - A name is 1 to 64 letters, digits, `.`, `_` or `-`, starting with a letter or digit.
+   - A header and a `_meta` name that differ are refused (400), and so is the header sent twice.
+3. **Neither**: the default client, which signs with `--key-file` exactly as before.
+   - Stateless (2026-07-28) requests share its state.
+   - Each handshake session gets its own state on that one account.
+   - One local agent needs no configuration.
+
+A handshake session belongs to the client that opened it. Using its `MCP-Session-Id` as
+another client, or with no name, is refused (403). A client that reconnects with the same name
+or token gets the same account and journal back, whichever protocol it now speaks.
+
+**A name without a token is not a security boundary.** Anyone who can reach the endpoint can
+send any name, and so trade as that agent. Names keep cooperating agents apart, for example
+several of your own agents on one machine. When the agents belong to different people, give
+each its own token.
+
+**Operator setup for N agents with their own tokens.** Write a clients file with one table per
+agent, each with a long random token (`openssl rand -hex 32`):
+
+```toml
+# ~/.shadowbook/mcp-clients.toml  (chmod 600: it holds the tokens)
+[clients.alice]
+token = "3f9c...64 hex digits..."
+
+[clients.bob]
+token = "a71e...64 hex digits..."
+max_order_notional = "500"     # any limit here replaces the endpoint's for this agent
+coins = ["BTC", "ETH"]
+```
+
+Then serve it:
+
+```sh
+shadowbook mcp --http 0.0.0.0:3010 --http-clients ~/.shadowbook/mcp-clients.toml --max-clients 256
+```
+
+- Each agent sends `Authorization: Bearer <its token>`.
+- The limit keys are those of the `mcp` flags (`max_order_notional`, `coins`,
+  `max_position_notional`, `max_leverage`, `max_open_orders`, `price_band_bps`). A key left out
+  keeps the endpoint's flag.
+- Without `--http-token`, a clients file means every request needs one of its tokens. With
+  `--http-token` as well, that shared token still works, and its holders name themselves with
+  `Shadowbook-Client`.
+- The server warns at start if the file is readable by others.
+
+**Where each client's state lives:** `<key file>.clients/`, by default
+`~/.shadowbook/mcp-key.clients/`.
+
+| File | What it holds |
+|---|---|
+| `<name>.key` | The client's signing key, which is its paper account. Created on first use, mode 0600, in a 0700 directory |
+| `<name>.journal.json` | Its `session_annotate` notes |
+| `<name>.json` | Its address, when it was created and when it was last seen |
+
+The active sub-account and a halt live in memory only, so a restart resets them, as with stdio.
+
+**Limits on memory:**
+
+- At most `--max-clients` named clients (default 256) are in memory at once. A new name past
+  that gets HTTP 503 with "this endpoint already serves N clients" until one has gone idle.
+- A client leaves memory when it has been idle for 30 minutes and has no open session or
+  stream. Its files stay, so it comes back with its account and journal.
+- The default client never counts against the cap.
+
+**Operator view:**
+
+```sh
+shadowbook mcp-clients              # name, address, last seen, account value on --url
+shadowbook mcp-clients --json
+shadowbook mcp-clients remove bob   # moves bob's files to <key file>.clients/removed/bob-<time>/
+```
+
+- Both read `--key-file` (default `~/.shadowbook/mcp-key`) to find the directory.
+- Remove keeps the key, so the paper account is not lost. The name gets a new account the next
+  time it connects, and a running endpoint notices at that client's next request.
+- "Last seen" is written at most once a minute.
+
+On stdio there is one agent per process: run one `shadowbook mcp` per agent, each with its own
+`--key-file`.
 
 ### Protocol versions
 
@@ -181,7 +274,8 @@ less; open orders, queue position, performance, leaderboard, fills and order sta
 
 `python3 tools/demo/agent_eval.py` runs scripted agent scenarios over MCP: on stdio and over
 Streamable HTTP, each in both protocol eras (2025-11-25 and 2026-07-28), offline on the bundled
-recording: open, bracket, partial close, flip, a risk-limit refusal and recovery,
+recording. `many_agents` puts four named agents on one endpoint and checks that none sees another's
+account, sub-account, notes or updates. The scenarios: open, bracket, partial close, flip, a risk-limit refusal and recovery,
 and a sub-account. CI runs it on every push.
 
 ## Journal

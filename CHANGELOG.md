@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- MCP over HTTP serves many agents on one endpoint without cross-talk. A request names its client by a per-client bearer token (`--http-clients clients.toml`: `[clients.<name>]` with `token` and optional limits) or by the `Shadowbook-Client` header or `_meta["io.github.devsingh05.shadowbook/client"]`.
+  - Each named client has its own paper account (a key created on first use in `<key file>.clients/`, mode 0600), active sub-account, journal (kept on disk), subscriptions, halt and limits, on both protocol eras.
+  - Its handshake sessions and stateless requests share that state, and a reconnect keeps the account.
+  - A token's holder cannot claim another name (403), and a session cannot be used as another client (403).
+  - At most `--max-clients` (256) named clients are in memory. Idle ones leave memory after 30 minutes with their files kept, and a new name past the cap gets 503.
+  - `shadowbook mcp-clients` lists clients with address, last seen and account value; `shadowbook mcp-clients remove NAME` moves a client's files to `removed/`.
+  - Requests that name no client are served as before, on the `--key-file` account.
+  - Sessions in one process that sign with the same key now share one nonce counter, so two of them can no longer sign the same millisecond twice.
+
+  Tested by `crates/sb-mcp/tests/clients.rs` (two clients on each era pairing, fifty at once, restart, cap and expiry, tokens), a `many_agents` scenario in `tools/demo/agent_eval.py`, the official MCP Python SDK 2.3.0 with per-client tokens in all three modes, and `openai-agents` 0.24.0 with the header.
 - MCP 2026-07-28 next to the handshake revisions (2025-11-25 back to 2024-11-05), on stdio and Streamable HTTP. A request carrying the version in `params._meta` is served without `initialize`:
   - `server/discover` reports what the server speaks.
   - An unknown version gets `UnsupportedProtocolVersionError` (-32022) with every supported version.

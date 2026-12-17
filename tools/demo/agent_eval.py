@@ -25,7 +25,7 @@ import traceback
 from decimal import Decimal
 from pathlib import Path
 
-from mcp_client import DEFAULT_BIN, HANDSHAKE, STATELESS, Server, connect
+from mcp_client import DEFAULT_BIN, HANDSHAKE, STATELESS, Endpoint, Server, connect
 
 # Set by main: "stdio" or "http", and the protocol revision.
 TRANSPORT = "stdio"
@@ -44,8 +44,9 @@ def check(cond: bool, what: str) -> None:
 class Agent:
     """One agent session: tool calls that must succeed, and the bytes its replies cost."""
 
-    def __init__(self, binary: Path, url: str, flags: list[str] | None = None):
-        self.mcp = connect(TRANSPORT, binary, url, flags, PROTOCOL)
+    def __init__(self, binary: Path, url: str, flags: list[str] | None = None,
+                 endpoint: Endpoint | None = None, client: str | None = None, protocol: str | None = None):
+        self.mcp = connect(TRANSPORT, binary, url, flags, protocol or PROTOCOL, endpoint, client)
         self.calls = 0
         self.bytes = 0
 
@@ -155,6 +156,50 @@ def risk(binary: Path, url: str) -> tuple[int, int]:
         a.close()
 
 
+def many_agents(binary: Path, url: str) -> tuple[int, int]:
+    """Four agents on one endpoint (named clients over HTTP; a process each on stdio): each sees
+    only its own account, sub-account, notes and fill updates."""
+    endpoint = Endpoint(binary, url) if TRANSPORT == "http" else None
+    names = ["alice", "bob", "carol", "dave"]
+    agents = [Agent(binary, url, endpoint=endpoint, client=n) for n in names]
+    try:
+        sizes = [Decimal("0.001") * (i + 1) for i in range(len(agents))]
+        for a, size in zip(agents, sizes):
+            a("place_order", coin="BTC", side="buy", size=str(size))
+        for a, size, name in zip(agents, sizes, names):
+            check(a.position() == size, f"{name} holds {a.position()}, not its own {size}")
+            a("session_annotate", text=f"{name} is done", link=False)
+        addresses = [a("get_account")["address"] for a in agents]
+        check(len(set(addresses)) == len(agents), f"shared accounts: {addresses}")
+        for a, name in zip(agents, names):
+            notes = [n["text"] for n in a("get_journal").get("otherNotes", [])]
+            check(notes == [f"{name} is done"], f"{name}'s journal: {notes}")
+        alice, bob = agents[0], agents[1]
+        alice("create_sub_account", name="scalper")
+        alice("use_account", account="scalper")
+        check(bob("get_account")["address"] == addresses[1], "alice's use_account moved bob")
+        alice("use_account", account="master")
+        alice.mcp.subscribe("shadowbook://fills")
+        bob.mcp.subscribe("shadowbook://fills")
+        alice.mcp.wait_notifications(0.5)
+        bob.mcp.wait_notifications(0.5)
+        bob("place_order", coin="BTC", side="buy", size="0.001")
+        check("shadowbook://fills" in bob.mcp.wait_notifications(0.7), "bob got no update for his fill")
+        check(not alice.mcp.wait_notifications(0.7), "bob's fill was pushed to alice")
+        if endpoint is not None:
+            # The same client on the other protocol era is the same account.
+            other = STATELESS if PROTOCOL == HANDSHAKE else HANDSHAKE
+            again = Agent(binary, url, endpoint=endpoint, client="alice", protocol=other)
+            agents.append(again)
+            check(again("get_account")["address"] == addresses[0], "alice on the other era is another account")
+        return sum(a.calls for a in agents), sum(a.bytes for a in agents)
+    finally:
+        for a in agents:
+            a.close()
+        if endpoint is not None:
+            endpoint.close()
+
+
 def sub_account(a: Agent) -> None:
     """'Run the scalper in its own sub-account.' Its position stays apart from the master's."""
     a("place_order", coin="BTC", side="buy", size="0.002")
@@ -179,6 +224,7 @@ SCENARIOS = {
     "flip": flip,
     "risk": risk,
     "sub_account": sub_account,
+    "many_agents": many_agents,
 }
 
 
@@ -209,7 +255,7 @@ def main() -> int:
             f = SCENARIOS[name]
             t0 = time.monotonic()
             try:
-                if name == "risk":
+                if name in ("risk", "many_agents"):
                     calls, size = f(binary, server.url)
                 else:
                     a = Agent(binary, server.url)

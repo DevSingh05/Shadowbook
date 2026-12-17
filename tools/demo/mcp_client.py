@@ -220,31 +220,28 @@ class HttpMcp(Mcp):
 
     Handshake era: POST for each message with the session id, and the session's GET stream (SSE)
     for notifications. 2026-07-28: no session; each POST carries the routing headers, and each
-    `subscriptions/listen` POST is a stream of its own."""
+    `subscriptions/listen` POST is a stream of its own.
 
-    def __init__(self, binary: Path, url: str, flags: list[str] | None = None, protocol: str = HANDSHAKE):
+    With `endpoint`, it joins an endpoint that is already running instead of starting one, as
+    client `client` (the `Shadowbook-Client` header) when given."""
+
+    def __init__(self, binary: Path, url: str, flags: list[str] | None = None, protocol: str = HANDSHAKE,
+                 endpoint: "Endpoint | None" = None, client: str | None = None):
         self.protocol = protocol
-        self.key = Path(tempfile.mkdtemp(prefix="shadowbook-mcp-")) / "key"
-        self.port = free_port()
-        self.endpoint = f"http://127.0.0.1:{self.port}/mcp"
-        self.proc = subprocess.Popen(
-            [str(binary), "mcp", "--url", url, "--key-file", str(self.key),
-             "--http", f"127.0.0.1:{self.port}", *(flags or [])],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
+        self.client = client
+        if endpoint is None:
+            self.own = Endpoint(binary, url, flags)
+            endpoint = self.own
+        else:
+            self.own = None
+        self.port = endpoint.port
+        self.endpoint = endpoint.url
+        self.proc = endpoint.proc
         self.next_id = 0
         self.session: str | None = None
         self.notifications: list[dict] = []
         self.pushed: queue.Queue[dict] = queue.Queue()
         self.last_bytes = 0
-        for _ in range(100):
-            try:
-                with socket.create_connection(("127.0.0.1", self.port), timeout=0.2):
-                    break
-            except OSError:
-                if self.proc.poll() is not None:
-                    raise RuntimeError("shadowbook mcp --http exited") from None
-                time.sleep(0.05)
         self.streams: list[http.client.HTTPConnection] = []
         self._open()
         if not self.stateless:
@@ -252,6 +249,8 @@ class HttpMcp(Mcp):
 
     def _headers(self, msg: dict) -> dict:
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+        if self.client:
+            headers["Shadowbook-Client"] = self.client
         if self.session:
             headers |= {"Mcp-Session-Id": self.session, "Mcp-Protocol-Version": self.protocol}
         if self.stateless and "method" in msg:
@@ -310,8 +309,11 @@ class HttpMcp(Mcp):
 
     def _get_stream(self) -> None:
         conn = http.client.HTTPConnection("127.0.0.1", self.port)
-        conn.request("GET", "/mcp", headers={"Accept": "text/event-stream", "Mcp-Session-Id": self.session,
-                                             "Mcp-Protocol-Version": self.protocol})
+        headers = {"Accept": "text/event-stream", "Mcp-Session-Id": self.session,
+                   "Mcp-Protocol-Version": self.protocol}
+        if self.client:
+            headers["Shadowbook-Client"] = self.client
+        conn.request("GET", "/mcp", headers=headers)
         resp = conn.getresponse()
         if resp.status != 200:
             return
@@ -356,12 +358,42 @@ class HttpMcp(Mcp):
                     pass
             conn.close()
         if self.session:
-            req = urllib.request.Request(self.endpoint, method="DELETE",
-                                         headers={"Mcp-Session-Id": self.session})
+            headers = {"Mcp-Session-Id": self.session}
+            if self.client:
+                headers["Shadowbook-Client"] = self.client
+            req = urllib.request.Request(self.endpoint, method="DELETE", headers=headers)
             try:
                 urllib.request.urlopen(req, timeout=5).close()
             except OSError:
                 pass
+        if self.own:
+            self.own.close()
+
+
+class Endpoint:
+    """`shadowbook mcp --http` on a free loopback port with a fresh key file, for one or many
+    agents (named clients get their own accounts beside the key file)."""
+
+    def __init__(self, binary: Path, url: str, flags: list[str] | None = None):
+        self.key = Path(tempfile.mkdtemp(prefix="shadowbook-mcp-")) / "key"
+        self.port = free_port()
+        self.url = f"http://127.0.0.1:{self.port}/mcp"
+        self.proc = subprocess.Popen(
+            [str(binary), "mcp", "--url", url, "--key-file", str(self.key),
+             "--http", f"127.0.0.1:{self.port}", *(flags or [])],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        for _ in range(100):
+            try:
+                with socket.create_connection(("127.0.0.1", self.port), timeout=0.2):
+                    return
+            except OSError:
+                if self.proc.poll() is not None:
+                    raise RuntimeError("shadowbook mcp --http exited") from None
+                time.sleep(0.05)
+        raise RuntimeError("shadowbook mcp --http did not listen")
+
+    def close(self) -> None:
         self.proc.terminate()
         try:
             self.proc.wait(timeout=10)
@@ -392,7 +424,9 @@ def _check_ack(ack: dict, listen_id: int, uri: str) -> None:
 
 
 def connect(transport: str, binary: Path, url: str, flags: list[str] | None = None,
-            protocol: str = HANDSHAKE) -> Mcp:
-    """An MCP connection over `stdio` or `http`, speaking `protocol` (2025-11-25 or 2026-07-28)."""
-    kind = HttpMcp if transport == "http" else Mcp
-    return kind(binary, url, flags, protocol)
+            protocol: str = HANDSHAKE, endpoint: Endpoint | None = None, client: str | None = None) -> Mcp:
+    """An MCP connection over `stdio` or `http`, speaking `protocol` (2025-11-25 or 2026-07-28).
+    Over HTTP, `endpoint` joins a running endpoint as `client`."""
+    if transport == "http":
+        return HttpMcp(binary, url, flags, protocol, endpoint, client)
+    return Mcp(binary, url, flags, protocol)
