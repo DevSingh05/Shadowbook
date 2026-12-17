@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- MCP 2026-07-28 next to the handshake revisions (2025-11-25 back to 2024-11-05), on stdio and Streamable HTTP. A request carrying the version in `params._meta` is served without `initialize`:
+  - `server/discover` reports what the server speaks.
+  - An unknown version gets `UnsupportedProtocolVersionError` (-32022) with every supported version.
+  - Results carry `resultType`, the server's identity and caching hints (`ttlMs`, `cacheScope`).
+  - `subscriptions/listen` streams resource updates tagged with the request's id, and replaces `resources/subscribe` for these clients.
+  - Over HTTP these requests need no session; `Mcp-Method`, `Mcp-Name` and `MCP-Protocol-Version` must match the body (400 `HeaderMismatch` otherwise).
+
+  Clients that open with `initialize` see no change. Tested:
+  - The official MCP Python SDK 2.3.0 on both transports in all three of its modes (handshake, auto, pinned 2026-07-28), including `Client.listen()`.
+  - SDK 1.30.0 on the handshake.
+  - `tools/demo/agent_eval.py`, which now runs each scenario on both transports in both eras (24 runs).
 - HIP-3 `noCross` assets (all isolated-only `xyz` assets on mainnet) let isolated margin be removed, as `marginMode` says; Shadowbook treated them as `strictIsolated`.
 - `liquidationPx` of a position whose liquidation lands in the next margin tier includes that tier's maintenance deduction, matching mainnet (a live JUP short: 3.6178670921, where the rate-only formula gave 3.4819).
 - Liquidation orders and TWAP slices take their limit from the touch midpoint (×1.2 / ×0.8 and ×1.03 / ×0.97, rounded down to the grid, a sell one tick up), as the node's builders do and mainnet's liquidation orders show; they were bounded around the mark.

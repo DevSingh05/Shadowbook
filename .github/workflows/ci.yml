@@ -99,7 +99,7 @@ jobs:
           test "$first" != "$second"
           diff -rq "$first" "$second"
 
-      - name: MCP agent scenarios (offline, over stdio)
+      - name: MCP agent scenarios (offline; stdio and HTTP, 2025-11-25 and 2026-07-28)
         timeout-minutes: 3
         run: python tools/demo/agent_eval.py
 

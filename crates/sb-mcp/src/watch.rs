@@ -2,9 +2,15 @@
 //! or `fills`, and gets `notifications/resources/updated` when a fill lands or an order changes
 //! state, instead of polling.
 //!
+//! Two ways in, one websocket:
+//! - handshake revisions (2025-11-25 and earlier): `resources/subscribe` adds a URI to the
+//!   session's set, and updates go to the session's sink untagged;
+//! - 2026-07-28: each `subscriptions/listen` stream names its URIs and has its own sink, and
+//!   every update on it carries the stream's id in `_meta` (`io.modelcontextprotocol/subscriptionId`).
+//!
 //! One websocket per session follows the active account's `orderUpdates` and `userFills`
-//! channels on the server. A burst of frames (an order and its fills arrive as separate frames)
-//! becomes one notification per subscribed resource.
+//! channels on the server while anything is subscribed. A burst of frames (an order and its
+//! fills arrive as separate frames) becomes one notification per subscribed resource.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
@@ -15,38 +21,129 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_tungstenite::tungstenite::Message;
 
-use crate::{ACCOUNT_URI, FILLS_URI, JOURNAL_URI, ORDERS_URI};
+use crate::{ACCOUNT_URI, FILLS_URI, JOURNAL_URI, META_SUBSCRIPTION, ORDERS_URI};
 
 /// Frames closer together than this are one change.
 const SETTLE: Duration = Duration::from_millis(60);
 /// The server closes a websocket that has been quiet for a minute.
 const PING_EVERY: Duration = Duration::from_secs(20);
 
+/// One `subscriptions/listen` stream.
+struct Listener {
+    token: u64,
+    /// The listen request's JSON-RPC id, stamped on every update.
+    tag: Value,
+    uris: BTreeSet<String>,
+    sink: UnboundedSender<Value>,
+}
+
+#[derive(Default)]
+struct State {
+    /// Handshake-era subscriptions and where their updates go.
+    subs: BTreeSet<String>,
+    sink: Option<UnboundedSender<Value>>,
+    listeners: Vec<Listener>,
+    next_token: u64,
+}
+
+impl State {
+    fn active(&self) -> bool {
+        (!self.subs.is_empty() && self.sink.is_some())
+            || self
+                .listeners
+                .iter()
+                .any(|l| !l.uris.is_empty() && !l.sink.is_closed())
+    }
+
+    /// Tells every subscriber of a changed resource; forgets streams whose reader is gone.
+    fn notify(&mut self, changed: &BTreeSet<&str>) {
+        if let Some(sink) = &self.sink {
+            for uri in changed.iter().filter(|u| self.subs.contains(**u)) {
+                let _ = sink.send(json!({"jsonrpc": "2.0",
+                                         "method": "notifications/resources/updated",
+                                         "params": {"uri": uri}}));
+            }
+        }
+        self.listeners.retain(|l| !l.sink.is_closed());
+        for l in &self.listeners {
+            for uri in changed.iter().filter(|u| l.uris.contains(**u)) {
+                let _ = l.sink.send(json!({"jsonrpc": "2.0",
+                                           "method": "notifications/resources/updated",
+                                           "params": {"_meta": {META_SUBSCRIPTION: l.tag},
+                                                      "uri": uri}}));
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Watch {
-    subs: Arc<Mutex<BTreeSet<String>>>,
-    sink: Mutex<Option<UnboundedSender<Value>>>,
+    state: Arc<Mutex<State>>,
     /// The account followed and the task following it.
     task: Mutex<Option<(String, tokio::task::JoinHandle<()>)>>,
 }
 
 impl Watch {
-    /// Where notifications go (the stdio writer).
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().expect("watch state")
+    }
+
+    /// Where handshake-era notifications go (the stdio writer, or an HTTP session's stream).
     pub fn set_sink(&self, sink: UnboundedSender<Value>) {
-        *self.sink.lock().expect("sink") = Some(sink);
+        self.state().sink = Some(sink);
     }
 
     pub fn subscribe(&self, uri: &str) {
-        self.subs.lock().expect("subs").insert(uri.to_string());
+        self.state().subs.insert(uri.to_string());
     }
 
     pub fn unsubscribe(&self, uri: &str) {
-        let empty = {
-            let mut subs = self.subs.lock().expect("subs");
-            subs.remove(uri);
-            subs.is_empty()
+        let active = {
+            let mut state = self.state();
+            state.subs.remove(uri);
+            state.active()
         };
-        if empty {
+        if !active {
+            self.stop();
+        }
+    }
+
+    /// Adds a listen stream. The caller has already sent its acknowledgment to `sink`.
+    pub fn listen(&self, tag: Value, uris: BTreeSet<String>, sink: UnboundedSender<Value>) -> u64 {
+        let mut state = self.state();
+        state.next_token += 1;
+        let token = state.next_token;
+        state.listeners.push(Listener {
+            token,
+            tag,
+            uris,
+            sink,
+        });
+        token
+    }
+
+    #[cfg(test)]
+    pub fn listeners(&self) -> usize {
+        self.state().listeners.len()
+    }
+
+    /// Ends a listen stream (its HTTP response closed).
+    pub fn unlisten(&self, token: u64) {
+        self.drop_listeners(|l| l.token == token);
+    }
+
+    /// Ends the listen stream a `notifications/cancelled` names (stdio).
+    pub fn cancel(&self, request_id: &Value) {
+        self.drop_listeners(|l| l.tag == *request_id);
+    }
+
+    fn drop_listeners(&self, which: impl Fn(&Listener) -> bool) {
+        let active = {
+            let mut state = self.state();
+            state.listeners.retain(|l| !which(l));
+            state.active()
+        };
+        if !active {
             self.stop();
         }
     }
@@ -60,12 +157,9 @@ impl Watch {
     /// Follows `user` when anything is subscribed. Switching accounts tells every subscriber
     /// that its resource now shows another account.
     pub fn follow(&self, ws_url: &str, user: &str) {
-        if self.subs.lock().expect("subs").is_empty() {
+        if !self.state().active() {
             return;
         }
-        let Some(sink) = self.sink.lock().expect("sink").clone() else {
-            return;
-        };
         let mut task = self.task.lock().expect("task");
         if let Some((followed, handle)) = task.as_ref() {
             if followed == user && !handle.is_finished() {
@@ -75,11 +169,11 @@ impl Watch {
             handle.abort();
             if switched {
                 let all: BTreeSet<&str> = [ACCOUNT_URI, JOURNAL_URI, ORDERS_URI, FILLS_URI].into();
-                send(&sink, &self.subs, &all);
+                self.state().notify(&all);
             }
         }
-        let (url, who, subs) = (ws_url.to_string(), user.to_string(), self.subs.clone());
-        let handle = tokio::spawn(async move { run(url, who, subs, sink).await });
+        let (url, who, state) = (ws_url.to_string(), user.to_string(), self.state.clone());
+        let handle = tokio::spawn(async move { run(url, who, state).await });
         *task = Some((user.to_string(), handle));
     }
 }
@@ -101,22 +195,7 @@ pub fn changed_by(frame: &Value) -> &'static [&'static str] {
     }
 }
 
-fn send(sink: &UnboundedSender<Value>, subs: &Mutex<BTreeSet<String>>, changed: &BTreeSet<&str>) {
-    let subs = subs.lock().expect("subs").clone();
-    for uri in changed.iter().filter(|u| subs.contains(**u)) {
-        let _ = sink.send(
-            json!({"jsonrpc": "2.0", "method": "notifications/resources/updated",
-                                 "params": {"uri": uri}}),
-        );
-    }
-}
-
-async fn run(
-    url: String,
-    user: String,
-    subs: Arc<Mutex<BTreeSet<String>>>,
-    sink: UnboundedSender<Value>,
-) {
+async fn run(url: String, user: String, state: Arc<Mutex<State>>) {
     loop {
         if let Ok((mut ws, _)) = tokio_tungstenite::connect_async(url.as_str()).await {
             let mut ok = true;
@@ -138,7 +217,7 @@ async fn run(
                     }
                     // A quiet moment after a burst: tell the client once.
                     _ = tokio::time::sleep(SETTLE), if !pending.is_empty() => {
-                        send(&sink, &subs, &pending);
+                        state.lock().expect("watch state").notify(&pending);
                         pending.clear();
                         continue;
                     }
@@ -154,10 +233,10 @@ async fn run(
                 }
             }
             if !pending.is_empty() {
-                send(&sink, &subs, &pending);
+                state.lock().expect("watch state").notify(&pending);
             }
         }
-        if sink.is_closed() {
+        if !state.lock().expect("watch state").active() {
             return;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;

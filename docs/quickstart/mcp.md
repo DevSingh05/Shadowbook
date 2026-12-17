@@ -41,7 +41,8 @@ shadowbook mcp --http 127.0.0.1:3010              # http://127.0.0.1:3010/mcp
 SHADOWBOOK_MCP_TOKEN=... shadowbook mcp --http 0.0.0.0:3010   # any other bind needs a token
 ```
 
-It follows the 2025-11-25 transport:
+One endpoint speaks both protocol eras (see [Protocol versions](#protocol-versions)); each POST
+picks its era. For a client that opens with `initialize` (2025-11-25 and earlier):
 
 - `initialize` returns an `MCP-Session-Id` that later requests repeat. A request without it gets
   400, and an ended or unknown session gets 404.
@@ -53,9 +54,46 @@ It follows the 2025-11-25 transport:
   `Origin` that is not loopback is refused, against DNS rebinding.
 - Sessions idle for 30 minutes end.
 
+For a 2026-07-28 client there is no session:
+
+- Every request is its own POST. The `MCP-Protocol-Version` and `Mcp-Method` headers, and
+  `Mcp-Name` for `tools/call`, `prompts/get` and `resources/read` (plain, or `=?base64?...?=`),
+  must match the body, or the answer is 400 with `HeaderMismatch` (-32020).
+- An unknown method gets 404; a malformed request or an unsupported version gets 400.
+- `subscriptions/listen` is answered with a Server-Sent Events stream that stays open. Closing it
+  ends the subscription.
+- An `MCP-Session-Id` header is ignored. `GET` and `DELETE` without a session get 405.
+- The token and Origin rules are the same as above.
+- All 2026-07-28 clients share one server-side state: one active sub-account and one journal,
+  as one stdio process would.
+
 Every session signs with the same key, so all sessions trade one account. Framework recipes (Claude
 Agent SDK, OpenAI Agents SDK, LangChain, Cursor, VS Code) are in
 [mcp-frameworks.md](mcp-frameworks.md).
+
+### Protocol versions
+
+The server speaks the 2026-07-28 revision of MCP and the handshake revisions before it
+(2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05), on stdio and over HTTP, in one process.
+How a client opens decides which one it gets:
+
+- **`initialize` (2025-11-25 and earlier).** The server answers `initialize` with the newest
+  version both sides know and serves that version from then on. Nothing changed for these clients.
+- **A request whose `params._meta` carries `io.modelcontextprotocol/protocolVersion`
+  (2026-07-28).** No handshake. `server/discover` reports the supported versions, capabilities,
+  instructions and the server's name. Every request is checked on its own:
+  - A version the server does not speak gets `UnsupportedProtocolVersionError` (-32022) with
+    `data.supported` listing every version here, so a client can retry or fall back to
+    `initialize`.
+  - Results carry `resultType: "complete"` and `_meta["io.modelcontextprotocol/serverInfo"]`.
+  - Lists and discovery are cacheable for an hour (`ttlMs`, `cacheScope: "public"`).
+    `resources/read` has `ttlMs: 0` and is private.
+  - A missing resource is -32602.
+  - `ping`, `logging/setLevel` and `resources/subscribe`/`unsubscribe` are gone in this
+    revision; `subscriptions/listen` replaces the subscription calls.
+
+A client that supports both eras probes with `server/discover` and falls back to `initialize` if
+that fails, so with this server it stays on 2026-07-28.
 
 ## Tools
 
@@ -109,6 +147,25 @@ Frames that arrive together (an order and its fills) become one notification per
 client then reads the resource for the new state. `resources/unsubscribe` stops them; with
 nothing subscribed the websocket is closed.
 
+On 2026-07-28 the same updates come through `subscriptions/listen`:
+
+```json
+{"jsonrpc": "2.0", "id": "L1", "method": "subscriptions/listen", "params": {
+  "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {}},
+  "notifications": {"resourceSubscriptions": ["shadowbook://fills", "shadowbook://orders"]}}}
+```
+
+- The first message is `notifications/subscriptions/acknowledged`. Its `notifications` field
+  names what the server will send: the resources that exist. The tool, prompt and resource
+  lists never change, so list-change flags are left out.
+- Every update carries `_meta["io.modelcontextprotocol/subscriptionId"]`, which is the listen
+  request's id.
+- On stdio, `notifications/cancelled` with that `requestId` ends the stream. Over HTTP, closing
+  the response does.
+
+Several streams can be open at once.
+
 ### Compact replies
 
 Tool replies are compact by default: no nulls or empty lists, no wire fields that are always the
@@ -122,8 +179,9 @@ less; open orders, queue position, performance, leaderboard, fills and order sta
 
 ### Regression check
 
-`python3 tools/demo/agent_eval.py` runs scripted agent scenarios over MCP, once on stdio and once
-over Streamable HTTP, offline on the bundled recording: open, bracket, partial close, flip, a risk-limit refusal and recovery,
+`python3 tools/demo/agent_eval.py` runs scripted agent scenarios over MCP: on stdio and over
+Streamable HTTP, each in both protocol eras (2025-11-25 and 2026-07-28), offline on the bundled
+recording: open, bracket, partial close, flip, a risk-limit refusal and recovery,
 and a sub-account. CI runs it on every push.
 
 ## Journal

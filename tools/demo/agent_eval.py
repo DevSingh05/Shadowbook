@@ -1,13 +1,15 @@
 """Scripted agent scenarios over MCP: a regression check that runs offline.
 
 Each scenario is what an LLM agent would do for one request, sent as MCP tool calls to
-`shadowbook mcp`, against a server replaying the bundled BTC recording, once over stdio and once
-over Streamable HTTP (`shadowbook mcp --http`). Every scenario gets a fresh paper account and
-checks the account afterwards, not only that calls succeeded.
+`shadowbook mcp`, against a server replaying the bundled BTC recording: over stdio and over
+Streamable HTTP (`shadowbook mcp --http`), each in both protocol eras (the 2025-11-25 handshake
+and stateless 2026-07-28). Every scenario gets a fresh paper account and checks the account
+afterwards, not only that calls succeeded.
 
     cargo build --release -p shadowbook
-    python3 tools/demo/agent_eval.py                     # all scenarios, both transports
+    python3 tools/demo/agent_eval.py                     # all scenarios, both transports, both protocols
     python3 tools/demo/agent_eval.py --transport http    # one transport
+    python3 tools/demo/agent_eval.py --protocol 2026-07-28
     python3 tools/demo/agent_eval.py flip risk           # some
     python3 tools/demo/agent_eval.py --list
 
@@ -23,10 +25,11 @@ import traceback
 from decimal import Decimal
 from pathlib import Path
 
-from mcp_client import DEFAULT_BIN, Server, connect
+from mcp_client import DEFAULT_BIN, HANDSHAKE, STATELESS, Server, connect
 
-# Set by main: "stdio" or "http".
+# Set by main: "stdio" or "http", and the protocol revision.
 TRANSPORT = "stdio"
+PROTOCOL = HANDSHAKE
 
 
 class Failed(AssertionError):
@@ -42,7 +45,7 @@ class Agent:
     """One agent session: tool calls that must succeed, and the bytes its replies cost."""
 
     def __init__(self, binary: Path, url: str, flags: list[str] | None = None):
-        self.mcp = connect(TRANSPORT, binary, url, flags)
+        self.mcp = connect(TRANSPORT, binary, url, flags, PROTOCOL)
         self.calls = 0
         self.bytes = 0
 
@@ -74,8 +77,7 @@ class Agent:
 
 def open_long(a: Agent) -> None:
     """'Buy $300 of BTC.' The fill is pushed to a subscriber of shadowbook://fills."""
-    sub = a.mcp.request("resources/subscribe", {"uri": "shadowbook://fills"})
-    check(sub.get("result") == {}, f"subscribe: {sub}")
+    a.mcp.subscribe("shadowbook://fills")
     a.mcp.wait_notifications(0.5)
     r = a("place_order", coin="BTC", side="buy", size_usd=300)
     status = r["response"]["response"]["data"]["statuses"][0]
@@ -186,6 +188,7 @@ def main() -> int:
     ap.add_argument("--bin", default=str(DEFAULT_BIN))
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--transport", choices=["stdio", "http", "both"], default="both")
+    ap.add_argument("--protocol", choices=[HANDSHAKE, STATELESS, "both"], default="both")
     args = ap.parse_args()
     if args.list:
         for name, f in SCENARIOS.items():
@@ -197,11 +200,12 @@ def main() -> int:
     binary = Path(args.bin)
     failed = 0
     transports = ["stdio", "http"] if args.transport == "both" else [args.transport]
-    runs = [(t, n) for t in transports for n in (args.only or SCENARIOS)]
-    global TRANSPORT
+    protocols = [HANDSHAKE, STATELESS] if args.protocol == "both" else [args.protocol]
+    runs = [(t, p, n) for t in transports for p in protocols for n in (args.only or SCENARIOS)]
+    global TRANSPORT, PROTOCOL
     with Server(binary) as server:
-        for transport, name in runs:
-            TRANSPORT = transport
+        for transport, protocol, name in runs:
+            TRANSPORT, PROTOCOL = transport, protocol
             f = SCENARIOS[name]
             t0 = time.monotonic()
             try:
@@ -214,10 +218,10 @@ def main() -> int:
                     finally:
                         a.close()
                     calls, size = a.calls, a.bytes
-                print(f"PASS  {transport:5} {name:14} {calls:3} calls  {size:6} reply bytes  {time.monotonic() - t0:5.2f}s")
+                print(f"PASS  {transport:5} {protocol} {name:14} {calls:3} calls  {size:6} reply bytes  {time.monotonic() - t0:5.2f}s")
             except Exception as e:  # noqa: BLE001 - report every scenario
                 failed += 1
-                print(f"FAIL  {transport:5} {name:14} {e}")
+                print(f"FAIL  {transport:5} {protocol} {name:14} {e}")
                 if not isinstance(e, Failed):
                     traceback.print_exc()
     print(f"{len(runs) - failed} passed, {failed} failed")

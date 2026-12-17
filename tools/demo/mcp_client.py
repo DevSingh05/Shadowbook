@@ -1,6 +1,9 @@
 """A small MCP client (stdio, or Streamable HTTP) and an offline Shadowbook server, for the
 scripts in tools/demo.
 
+Both protocol eras: the handshake (`initialize`, 2025-11-25) and the stateless 2026-07-28
+revision (`server/discover`, a `_meta` envelope on every request, `subscriptions/listen`).
+
 Used by mcp_reply_sizes.py and agent_eval.py. Standard library only.
 """
 
@@ -22,6 +25,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_BIN = ROOT / "target" / "release" / "shadowbook"
+
+HANDSHAKE = "2025-11-25"
+STATELESS = "2026-07-28"
+CLIENT_INFO = {"name": "tools/demo", "version": "0"}
+
+
+def envelope(version: str) -> dict:
+    """The `_meta` a 2026-07-28 request carries."""
+    return {"io.modelcontextprotocol/protocolVersion": version,
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientInfo": CLIENT_INFO}
 
 
 def free_port() -> int:
@@ -74,9 +88,10 @@ class Server:
 
 
 class Mcp:
-    """`shadowbook mcp` on stdio with a fresh key (one fresh paper account)."""
+    """`shadowbook mcp` on stdio with a fresh key (one fresh paper account), speaking `protocol`."""
 
-    def __init__(self, binary: Path, url: str, flags: list[str] | None = None):
+    def __init__(self, binary: Path, url: str, flags: list[str] | None = None, protocol: str = HANDSHAKE):
+        self.protocol = protocol
         self.key = Path(tempfile.mkdtemp(prefix="shadowbook-mcp-")) / "key"
         self.proc = subprocess.Popen(
             [str(binary), "mcp", "--url", url, "--key-file", str(self.key), *(flags or [])],
@@ -86,10 +101,52 @@ class Mcp:
         self.buffer = b""
         self.notifications: list[dict] = []
         self.last_bytes = 0
-        init = self.request("initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
-                                           "clientInfo": {"name": "tools/demo", "version": "0"}})
+        self._open()
+
+    @property
+    def stateless(self) -> bool:
+        return self.protocol == STATELESS
+
+    def _open(self) -> None:
+        """The handshake, or for 2026-07-28 the discovery request that replaces it."""
+        if self.stateless:
+            found = self.request("server/discover")["result"]
+            if STATELESS not in found["supportedVersions"]:
+                raise RuntimeError(f"the server does not speak {STATELESS}: {found}")
+            self.server_info = found["_meta"]["io.modelcontextprotocol/serverInfo"]
+            return
+        init = self.request("initialize", {"protocolVersion": self.protocol, "capabilities": {},
+                                           "clientInfo": CLIENT_INFO})
         self.server_info = init["result"]["serverInfo"]
         self.notify("notifications/initialized")
+
+    def _message(self, method: str, params: dict | None) -> dict:
+        """A request, with the 2026-07-28 envelope when speaking that revision."""
+        self.next_id += 1
+        params = dict(params or {})
+        if self.stateless:
+            params["_meta"] = envelope(self.protocol)
+        return {"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params}
+
+    def subscribe(self, uri: str) -> None:
+        """Updates for `uri` from now on: `resources/subscribe`, or a `subscriptions/listen`
+        stream (whose acknowledgment must name `uri`)."""
+        if not self.stateless:
+            r = self.request("resources/subscribe", {"uri": uri})
+            if r.get("result") != {}:
+                raise RuntimeError(f"subscribe {uri}: {r}")
+            return
+        msg = self._message("subscriptions/listen", {"notifications": {"resourceSubscriptions": [uri]}})
+        self._send(msg)
+        while True:
+            line = self._line(10)
+            if line is None:
+                raise TimeoutError("no acknowledgment for subscriptions/listen")
+            ack = json.loads(line)
+            if ack.get("method") == "notifications/subscriptions/acknowledged":
+                break
+            self.notifications.append(ack)
+        _check_ack(ack, msg["id"], uri)
 
     def _send(self, msg: dict) -> None:
         self.proc.stdin.write((json.dumps(msg) + "\n").encode())
@@ -114,8 +171,7 @@ class Mcp:
         self._send({"jsonrpc": "2.0", "method": method, **({"params": params} if params else {})})
 
     def request(self, method: str, params: dict | None = None, timeout: float = 30) -> dict:
-        self.next_id += 1
-        self._send({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params or {}})
+        self._send(self._message(method, params))
         while True:
             line = self._line(timeout)
             if line is None:
@@ -160,12 +216,14 @@ class Mcp:
 
 
 class HttpMcp(Mcp):
-    """`shadowbook mcp --http` on a free loopback port, spoken to over Streamable HTTP: POST for
-    each message with the session id, and the session's GET stream (SSE) for notifications."""
+    """`shadowbook mcp --http` on a free loopback port, spoken to over Streamable HTTP.
 
-    PROTOCOL = "2025-11-25"
+    Handshake era: POST for each message with the session id, and the session's GET stream (SSE)
+    for notifications. 2026-07-28: no session; each POST carries the routing headers, and each
+    `subscriptions/listen` POST is a stream of its own."""
 
-    def __init__(self, binary: Path, url: str, flags: list[str] | None = None):
+    def __init__(self, binary: Path, url: str, flags: list[str] | None = None, protocol: str = HANDSHAKE):
+        self.protocol = protocol
         self.key = Path(tempfile.mkdtemp(prefix="shadowbook-mcp-")) / "key"
         self.port = free_port()
         self.endpoint = f"http://127.0.0.1:{self.port}/mcp"
@@ -187,17 +245,24 @@ class HttpMcp(Mcp):
                 if self.proc.poll() is not None:
                     raise RuntimeError("shadowbook mcp --http exited") from None
                 time.sleep(0.05)
-        init = self.request("initialize", {"protocolVersion": self.PROTOCOL, "capabilities": {},
-                                           "clientInfo": {"name": "tools/demo", "version": "0"}})
-        self.server_info = init["result"]["serverInfo"]
-        self.notify("notifications/initialized")
-        self.stream = threading.Thread(target=self._listen, daemon=True)
-        self.stream.start()
+        self.streams: list[http.client.HTTPConnection] = []
+        self._open()
+        if not self.stateless:
+            threading.Thread(target=self._get_stream, daemon=True).start()
 
-    def _post(self, msg: dict) -> tuple[int, dict, bytes]:
+    def _headers(self, msg: dict) -> dict:
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
         if self.session:
-            headers |= {"Mcp-Session-Id": self.session, "Mcp-Protocol-Version": self.PROTOCOL}
+            headers |= {"Mcp-Session-Id": self.session, "Mcp-Protocol-Version": self.protocol}
+        if self.stateless and "method" in msg:
+            headers |= {"Mcp-Protocol-Version": self.protocol, "Mcp-Method": msg["method"]}
+            name = msg.get("params", {}).get("name") or msg.get("params", {}).get("uri")
+            if msg["method"] in ("tools/call", "prompts/get", "resources/read") and name:
+                headers["Mcp-Name"] = name
+        return headers
+
+    def _post(self, msg: dict) -> tuple[int, dict, bytes]:
+        headers = self._headers(msg)
         req = urllib.request.Request(self.endpoint, json.dumps(msg).encode(), headers, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
@@ -211,9 +276,7 @@ class HttpMcp(Mcp):
             raise RuntimeError(f"{method}: HTTP {status} {body!r}")
 
     def request(self, method: str, params: dict | None = None, timeout: float = 30) -> dict:
-        self.next_id += 1
-        status, headers, body = self._post({"jsonrpc": "2.0", "id": self.next_id, "method": method,
-                                            "params": params or {}})
+        status, headers, body = self._post(self._message(method, params))
         if status != 200:
             raise RuntimeError(f"{method}: HTTP {status} {body!r}")
         if method == "initialize":
@@ -226,22 +289,51 @@ class HttpMcp(Mcp):
             raise RuntimeError(f"{method}: the stream ended without an answer")
         return json.loads(body)
 
-    def _listen(self) -> None:
+    def subscribe(self, uri: str) -> None:
+        if not self.stateless:
+            super().subscribe(uri)
+            return
+        msg = self._message("subscriptions/listen", {"notifications": {"resourceSubscriptions": [uri]}})
+        conn = http.client.HTTPConnection("127.0.0.1", self.port)
+        conn.request("POST", "/mcp", body=json.dumps(msg), headers=self._headers(msg))
+        resp = conn.getresponse()
+        if resp.status != 200:
+            raise RuntimeError(f"subscriptions/listen: HTTP {resp.status} {resp.read()!r}")
+        self.streams.append(conn)
+        acked: queue.Queue[dict] = queue.Queue()
+        threading.Thread(target=self._read_stream, args=(resp, acked), daemon=True).start()
+        try:
+            ack = acked.get(timeout=10)
+        except queue.Empty:
+            raise TimeoutError("no acknowledgment for subscriptions/listen") from None
+        _check_ack(ack, msg["id"], uri)
+
+    def _get_stream(self) -> None:
         conn = http.client.HTTPConnection("127.0.0.1", self.port)
         conn.request("GET", "/mcp", headers={"Accept": "text/event-stream", "Mcp-Session-Id": self.session,
-                                             "Mcp-Protocol-Version": self.PROTOCOL})
+                                             "Mcp-Protocol-Version": self.protocol})
         resp = conn.getresponse()
         if resp.status != 200:
             return
+        self._read_stream(resp, None)
+
+    def _read_stream(self, resp, acked: queue.Queue | None) -> None:
+        """Pushes the stream's notifications to `pushed`; a listen acknowledgment to `acked`."""
         lines: list[str] = []
-        for raw in resp:
-            line = raw.decode().rstrip("\r\n")
-            if line:
-                lines.append(line)
-                continue
-            for msg in _sse_messages(lines):
-                self.pushed.put(msg)
-            lines = []
+        try:
+            for raw in resp:
+                line = raw.decode().rstrip("\r\n")
+                if line:
+                    lines.append(line)
+                    continue
+                for msg in _sse_messages(lines):
+                    if acked is not None and msg.get("method") == "notifications/subscriptions/acknowledged":
+                        acked.put(msg)
+                    else:
+                        self.pushed.put(msg)
+                lines = []
+        except (OSError, ValueError, AttributeError, http.client.HTTPException):
+            pass  # closed by close(), or the server went away
 
     def wait_notifications(self, quiet: float = 0.5) -> list[str]:
         while True:
@@ -255,6 +347,14 @@ class HttpMcp(Mcp):
         return uris
 
     def close(self) -> None:
+        for conn in self.streams:
+            # Shutting the socket down wakes the reader thread; close() alone waits for its read.
+            if conn.sock is not None:
+                try:
+                    conn.sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            conn.close()
         if self.session:
             req = urllib.request.Request(self.endpoint, method="DELETE",
                                          headers={"Mcp-Session-Id": self.session})
@@ -283,6 +383,16 @@ def _sse_messages(lines: list[str]) -> list[dict]:
     return out
 
 
-def connect(transport: str, binary: Path, url: str, flags: list[str] | None = None) -> Mcp:
-    """An MCP session over `stdio` or `http`."""
-    return HttpMcp(binary, url, flags) if transport == "http" else Mcp(binary, url, flags)
+def _check_ack(ack: dict, listen_id: int, uri: str) -> None:
+    params = ack.get("params", {})
+    if params.get("_meta", {}).get("io.modelcontextprotocol/subscriptionId") != listen_id:
+        raise RuntimeError(f"acknowledgment for another stream: {ack}")
+    if uri not in params.get("notifications", {}).get("resourceSubscriptions", []):
+        raise RuntimeError(f"{uri} not honored: {ack}")
+
+
+def connect(transport: str, binary: Path, url: str, flags: list[str] | None = None,
+            protocol: str = HANDSHAKE) -> Mcp:
+    """An MCP connection over `stdio` or `http`, speaking `protocol` (2025-11-25 or 2026-07-28)."""
+    kind = HttpMcp if transport == "http" else Mcp
+    return kind(binary, url, flags, protocol)

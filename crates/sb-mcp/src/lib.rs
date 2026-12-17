@@ -1,7 +1,9 @@
 //! A [Model Context Protocol](https://modelcontextprotocol.io) server that lets an LLM agent
 //! paper-trade on a running Shadowbook.
 //!
-//! It speaks MCP over stdio (newline-delimited JSON-RPC 2.0) and turns each tool call into the
+//! It speaks MCP over stdio (newline-delimited JSON-RPC 2.0) and Streamable HTTP ([`http`]), in
+//! the stateless 2026-07-28 revision and the `initialize` revisions before it (2025-11-25 back
+//! to 2024-11-05), chosen per request ([`Session::handle`]). It turns each tool call into the
 //! same signed `/exchange` and `/info` requests a Hyperliquid SDK would send, plus a few calls to
 //! Shadowbook's admin API for things only a paper venue can do: funding or resetting the account
 //! and showing where a resting order sits in the queue.
@@ -26,9 +28,106 @@ mod slim;
 mod tape;
 mod watch;
 
-/// Protocol revisions this server can speak, newest first.
+/// Handshake-era protocol revisions (a client opens with `initialize`), newest first.
 pub(crate) const PROTOCOL_VERSIONS: &[&str] =
     &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+/// Stateless protocol revisions: every request carries its version, capabilities and client in
+/// `params._meta`, and there is no `initialize`. Newest first.
+pub(crate) const MODERN_VERSIONS: &[&str] = &["2026-07-28"];
+
+pub(crate) const META_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
+const META_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
+const META_SERVER_INFO: &str = "io.modelcontextprotocol/serverInfo";
+pub(crate) const META_SUBSCRIPTION: &str = "io.modelcontextprotocol/subscriptionId";
+
+/// JSON-RPC error codes the 2026-07-28 revision defines.
+pub(crate) const HEADER_MISMATCH: i64 = -32020;
+const UNSUPPORTED_PROTOCOL_VERSION: i64 = -32022;
+
+/// How long a client may cache an answer that only changes with a new server build.
+const STATIC_TTL_MS: u64 = 3_600_000;
+
+/// Whether a message speaks a stateless revision (2026-07-28 and later) rather than the
+/// `initialize` handshake. The per-request version decides; `server/discover` and
+/// `subscriptions/listen` exist only in the stateless revisions.
+pub(crate) fn is_modern(msg: &Value) -> bool {
+    msg.get("params")
+        .and_then(|p| p.get("_meta"))
+        .and_then(|m| m.get(META_VERSION))
+        .is_some()
+        || matches!(
+            msg.get("method").and_then(Value::as_str),
+            Some("server/discover" | "subscriptions/listen")
+        )
+}
+
+/// The version a stateless request declares, once its `_meta` envelope is well formed.
+pub(crate) fn modern_version(msg: &Value) -> Result<&str, RpcError> {
+    let meta = msg.get("params").and_then(|p| p.get("_meta"));
+    let ok = meta
+        .and_then(Value::as_object)
+        .is_some_and(|m| m.contains_key(META_VERSION) && m.contains_key(META_CAPABILITIES));
+    if !ok {
+        return Err(RpcError::new(
+            -32602,
+            format!("params._meta must carry {META_VERSION} and {META_CAPABILITIES}"),
+        ));
+    }
+    meta.and_then(|m| m[META_VERSION].as_str())
+        .ok_or_else(|| RpcError::new(-32602, format!("{META_VERSION} must be a string")))
+}
+
+/// Every revision this server speaks, newest first.
+fn all_versions() -> Vec<&'static str> {
+    MODERN_VERSIONS
+        .iter()
+        .chain(PROTOCOL_VERSIONS)
+        .copied()
+        .collect()
+}
+
+fn server_info() -> Value {
+    json!({
+        "name": "shadowbook",
+        "title": "Shadowbook paper trading",
+        "version": env!("CARGO_PKG_VERSION"),
+    })
+}
+
+fn capabilities() -> Value {
+    json!({
+        "tools": {"listChanged": false},
+        "resources": {"listChanged": false, "subscribe": true},
+        "prompts": {"listChanged": false},
+    })
+}
+
+/// A JSON-RPC error on its way out.
+#[derive(Debug)]
+pub(crate) struct RpcError {
+    code: i64,
+    message: String,
+    data: Option<Value>,
+}
+
+impl RpcError {
+    pub(crate) fn new(code: i64, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            data: None,
+        }
+    }
+
+    pub(crate) fn reply(&self, id: &Value) -> Value {
+        let mut e = json!({"code": self.code, "message": self.message});
+        if let Some(data) = &self.data {
+            e["data"] = data.clone();
+        }
+        json!({"jsonrpc": "2.0", "id": id, "error": e})
+    }
+}
 
 const INSTRUCTIONS: &str = "Paper trading on Shadowbook: a local exchange that mirrors \
 Hyperliquid's live mainnet order book and fills orders with a queue model. No real money is \
@@ -147,6 +246,10 @@ where
                 continue;
             }
             let reply = match serde_json::from_str::<Value>(&line) {
+                // A listen stream's acknowledgment and updates go straight to the writer.
+                Ok(msg) if msg["method"] == "subscriptions/listen" => {
+                    session.listen(&msg, out.clone()).err()
+                }
                 Ok(msg) => session.handle(&msg).await,
                 Err(e) => Some(rpc_error(
                     &Value::Null,
@@ -182,8 +285,45 @@ where
     read.and(write)
 }
 
-fn rpc_error(id: &Value, code: i64, message: &str) -> Value {
+pub(crate) fn rpc_error(id: &Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+/// The answer to a stateless request for a revision this server does not speak: the client
+/// retries with one from `supported`, or falls back to `initialize` for a handshake revision.
+fn unsupported_version(requested: &str) -> RpcError {
+    RpcError {
+        code: UNSUPPORTED_PROTOCOL_VERSION,
+        message: "Unsupported protocol version".into(),
+        data: Some(json!({"supported": all_versions(), "requested": requested})),
+    }
+}
+
+/// What a stateless result carries besides its payload: `resultType`, the server's identity,
+/// and for listings and reads how long a client may cache them. Lists and discovery only
+/// change with a new build; resources show the account, which can change at any moment.
+fn decorate(method: &str, result: &mut Value) {
+    let Some(obj) = result.as_object_mut() else {
+        return;
+    };
+    obj.insert("resultType".into(), json!("complete"));
+    let meta = obj.entry("_meta").or_insert_with(|| json!({}));
+    if let Some(meta) = meta.as_object_mut() {
+        meta.insert(META_SERVER_INFO.into(), server_info());
+    }
+    let cache = match method {
+        "server/discover"
+        | "tools/list"
+        | "prompts/list"
+        | "resources/list"
+        | "resources/templates/list" => Some((STATIC_TTL_MS, "public")),
+        "resources/read" => Some((0, "private")),
+        _ => None,
+    };
+    if let Some((ttl, scope)) = cache {
+        obj.insert("ttlMs".into(), json!(ttl));
+        obj.insert("cacheScope".into(), json!(scope));
+    }
 }
 
 /// One agent's connection: the HTTP client, its key and address.
@@ -282,45 +422,150 @@ impl Session {
     }
 
     /// Answers one JSON-RPC message; `None` for notifications.
+    ///
+    /// Both protocol eras share this entry point. A request whose `params._meta` declares a
+    /// stateless revision (2026-07-28) is checked and answered by that revision's rules: its
+    /// version must be one this server speaks, and the result carries `resultType`, the
+    /// server's identity and caching hints. Anything else follows the `initialize` handshake
+    /// revisions, so clients written for 2025-11-25 and earlier see no change.
     pub async fn handle(&self, msg: &Value) -> Option<Value> {
         let method = msg.get("method").and_then(Value::as_str);
         let Some(id) = msg.get("id").filter(|id| !id.is_null()) else {
             // Notifications (`notifications/initialized`, `notifications/cancelled`, ...) and
-            // responses to requests we never send need no answer.
+            // responses to requests we never send need no answer. Cancelling a
+            // `subscriptions/listen` request ends that stream (stdio's way to close one).
+            if method == Some("notifications/cancelled")
+                && let Some(request) = msg.get("params").and_then(|p| p.get("requestId"))
+            {
+                self.watch.cancel(request);
+            }
             return None;
         };
         let Some(method) = method else {
             return Some(rpc_error(id, -32600, "missing method"));
         };
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        if !is_modern(msg) {
+            return Some(match self.dispatch(method, &params, false).await {
+                Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+                Err(e) => e.reply(id),
+            });
+        }
+        let outcome = match modern_version(msg) {
+            Err(e) => Err(e),
+            Ok(v) if !MODERN_VERSIONS.contains(&v) => Err(unsupported_version(v)),
+            Ok(_) => self.dispatch(method, &params, true).await,
+        };
+        Some(match outcome {
+            Ok(mut result) => {
+                decorate(method, &mut result);
+                json!({"jsonrpc": "2.0", "id": id, "result": result})
+            }
+            Err(e) => e.reply(id),
+        })
+    }
+
+    /// Opens a `subscriptions/listen` stream: checks the request, sends the acknowledgment to
+    /// `sink`, and from then on sends `notifications/resources/updated` there for every
+    /// subscribed resource that changes, each tagged with the request's id. Returns the
+    /// stream's handle for [`watch::Watch::unlisten`], or the error reply.
+    pub(crate) fn listen(
+        &self,
+        msg: &Value,
+        sink: tokio::sync::mpsc::UnboundedSender<Value>,
+    ) -> Result<u64, Value> {
+        let id = msg.get("id").filter(|id| !id.is_null()).cloned();
+        let Some(id) = id else {
+            return Err(rpc_error(
+                &Value::Null,
+                -32600,
+                "subscriptions/listen is a request: it needs an id",
+            ));
+        };
+        match modern_version(msg) {
+            Err(e) => return Err(e.reply(&id)),
+            Ok(v) if !MODERN_VERSIONS.contains(&v) => return Err(unsupported_version(v).reply(&id)),
+            Ok(_) => {}
+        }
+        // Only resource updates can happen here (the tool, prompt and resource lists never
+        // change), and only for resources that exist: the acknowledgment names what is honored.
+        let known = resource_list();
+        let uris: std::collections::BTreeSet<String> =
+            msg["params"]["notifications"]["resourceSubscriptions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|u| known.iter().any(|r| r["uri"] == *u))
+                .map(str::to_string)
+                .collect();
+        let mut honored = json!({});
+        if !uris.is_empty() {
+            honored["resourceSubscriptions"] = json!(uris);
+        }
+        let ack = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/subscriptions/acknowledged",
+            "params": {"_meta": {META_SUBSCRIPTION: id}, "notifications": honored},
+        });
+        // The acknowledgment goes first: nothing is registered yet that could overtake it.
+        let _ = sink.send(ack);
+        let token = self.watch.listen(id, uris, sink);
+        self.watch.follow(&self.ws_url(), &self.user());
+        Ok(token)
+    }
+
+    /// Ends a listen stream opened with [`Session::listen`].
+    pub(crate) fn unlisten(&self, token: u64) {
+        self.watch.unlisten(token);
+    }
+
+    /// Runs one method. `modern` is the stateless revision, which drops `ping`,
+    /// `resources/subscribe` and `resources/unsubscribe`, adds `server/discover`, and reports
+    /// a missing resource as invalid params rather than -32002.
+    async fn dispatch(
+        &self,
+        method: &str,
+        params: &Value,
+        modern: bool,
+    ) -> Result<Value, RpcError> {
+        let not_found = |uri: &str| {
+            RpcError::new(
+                if modern { -32602 } else { -32002 },
+                format!("resource not found: {uri}"),
+            )
+        };
         let result = match method {
-            "initialize" => {
+            "initialize" if !modern => {
                 let asked = params.get("protocolVersion").and_then(Value::as_str);
                 let version = asked
                     .filter(|v| PROTOCOL_VERSIONS.contains(v))
                     .unwrap_or(PROTOCOL_VERSIONS[0]);
                 json!({
                     "protocolVersion": version,
-                    "capabilities": {
-                        "tools": {"listChanged": false},
-                        "resources": {"listChanged": false, "subscribe": true},
-                        "prompts": {"listChanged": false},
-                    },
-                    "serverInfo": {
-                        "name": "shadowbook",
-                        "title": "Shadowbook paper trading",
-                        "version": env!("CARGO_PKG_VERSION"),
-                    },
+                    "capabilities": capabilities(),
+                    "serverInfo": server_info(),
                     "instructions": INSTRUCTIONS,
                 })
             }
-            "ping" => json!({}),
+            "server/discover" if modern => json!({
+                "supportedVersions": MODERN_VERSIONS,
+                "capabilities": capabilities(),
+                "instructions": INSTRUCTIONS,
+            }),
+            "subscriptions/listen" if modern => {
+                return Err(RpcError::new(
+                    -32603,
+                    "subscriptions/listen needs a stream: send it over stdio or HTTP",
+                ));
+            }
+            "ping" if !modern => json!({}),
             "tools/list" => json!({"tools": tool_list()}),
             "resources/list" => json!({"resources": resource_list()}),
             "resources/templates/list" => json!({"resourceTemplates": []}),
             "resources/read" => {
                 let Some(uri) = params.get("uri").and_then(Value::as_str) else {
-                    return Some(rpc_error(id, -32602, "resources/read needs a uri"));
+                    return Err(RpcError::new(-32602, "resources/read needs a uri"));
                 };
                 let (mime, text) = match uri {
                     RULES_URI => ("text/markdown", self.rules_text()),
@@ -337,21 +582,20 @@ impl Session {
                                 v["paper"] = json!(true);
                                 ("application/json", v.to_string())
                             }
-                            Err(e) => return Some(rpc_error(id, -32603, &e)),
+                            Err(e) => return Err(RpcError::new(-32603, e)),
                         }
                     }
-                    _ => {
-                        return Some(rpc_error(id, -32002, &format!("resource not found: {uri}")));
-                    }
+                    _ => return Err(not_found(uri)),
                 };
                 json!({"contents": [{"uri": uri, "mimeType": mime, "text": text}]})
             }
-            "resources/subscribe" | "resources/unsubscribe" => {
+            // 2026-07-28 replaced these with subscriptions/listen.
+            "resources/subscribe" | "resources/unsubscribe" if !modern => {
                 let Some(uri) = params.get("uri").and_then(Value::as_str) else {
-                    return Some(rpc_error(id, -32602, &format!("{method} needs a uri")));
+                    return Err(RpcError::new(-32602, format!("{method} needs a uri")));
                 };
                 if !resource_list().iter().any(|r| r["uri"] == uri) {
-                    return Some(rpc_error(id, -32002, &format!("resource not found: {uri}")));
+                    return Err(not_found(uri));
                 }
                 if method == "resources/subscribe" {
                     self.watch.subscribe(uri);
@@ -367,15 +611,15 @@ impl Session {
                 let args = params.get("arguments").cloned().unwrap_or(json!({}));
                 match prompt(name, &args) {
                     Ok(p) => p,
-                    Err(e) => return Some(rpc_error(id, -32602, &e)),
+                    Err(e) => return Err(RpcError::new(-32602, e)),
                 }
             }
             "tools/call" => {
                 let Some(name) = params.get("name").and_then(Value::as_str) else {
-                    return Some(rpc_error(id, -32602, "tools/call needs a name"));
+                    return Err(RpcError::new(-32602, "tools/call needs a name"));
                 };
                 if !tool_list().iter().any(|t| t["name"] == name) {
-                    return Some(rpc_error(id, -32602, &format!("unknown tool {name}")));
+                    return Err(RpcError::new(-32602, format!("unknown tool {name}")));
                 }
                 let mut args = params.get("arguments").cloned().unwrap_or(json!({}));
                 let verbose = args
@@ -407,14 +651,10 @@ impl Session {
                 }
             }
             _ => {
-                return Some(rpc_error(
-                    id,
-                    -32601,
-                    &format!("method not found: {method}"),
-                ));
+                return Err(RpcError::new(-32601, format!("method not found: {method}")));
             }
         };
-        Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+        Ok(result)
     }
 
     /// Runs one tool. Errors are messages for the model, not protocol errors.
