@@ -258,6 +258,12 @@ pub enum Command {
         /// Coin names.
         coins: Vec<Coin>,
     },
+    /// Admin, not tied to the account it is sent for: accept only ALO orders for the next `ms`
+    /// milliseconds, as mainnet does "immediately after a network upgrade". `0` ends the window.
+    SetPostOnlyWindow {
+        /// Length of the window from now.
+        ms: u64,
+    },
     /// Admin: add USDC to the account (creating it empty first if needed).
     Fund {
         /// Amount to add, not negative.
@@ -514,6 +520,8 @@ pub enum RejectReason {
     BuilderFee,
     /// A builder fee above the venue's cap.
     BuilderFeeTooHigh,
+    /// A non-ALO order during a post-only window.
+    PostOnlyWindow,
     /// A trigger order whose condition already holds at the current mark price.
     BadTriggerPx,
     /// A server-side market order (triggered TP/SL) found no liquidity within its bound.
@@ -570,6 +578,7 @@ impl RejectReason {
             Self::TooManyOpenOrders => policy::ERR_TOO_MANY_OPEN_ORDERS.into(),
             Self::BuilderFee => policy::ERR_BUILDER_FEE.into(),
             Self::BuilderFeeTooHigh => policy::ERR_BUILDER_FEE_TOO_HIGH.into(),
+            Self::PostOnlyWindow => policy::ERR_POST_ONLY_WINDOW.into(),
             Self::BadTriggerPx => "Invalid TP/SL price.".into(),
             Self::MarketOrderNoLiquidity => "No liquidity available for market order.".into(),
             Self::ParentNotPlaced => policy::ERR_PARENT_NOT_PLACED.into(),

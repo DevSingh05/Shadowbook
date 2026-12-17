@@ -1697,3 +1697,40 @@ fn a_zero_size_reduce_only_ioc_closes_the_whole_position_and_warns() {
     // Not reduce-only, or not IOC: still a zero-size error.
     assert_eq!(h.err(A, ioc_sell(dec!(0))), "Order has zero size.");
 }
+
+/// Mainnet accepts only post-only orders for a while after a network upgrade; every other order
+/// gets a per-order error (hummingbot issues 6730 and 6800). Shadowbook opens such a window on
+/// an admin command.
+#[test]
+fn a_post_only_window_rejects_every_order_but_alo() {
+    let mut h = H::new();
+    h.open(A, dec!(10000));
+    let (o, _) = h.cmd(A, Command::SetPostOnlyWindow { ms: 60_000 });
+    assert_eq!(o, CommandOutcome::Default);
+    let end = h.e.post_only_until().expect("open");
+    for tif in [Tif::Gtc, Tif::Ioc] {
+        assert_eq!(
+            h.err(A, limit(BTC, Side::Bid, dec!(59000), dec!(0.01), tif)),
+            "Only post-only orders allowed immediately after a network upgrade"
+        );
+    }
+    let alo = limit(BTC, Side::Bid, dec!(59000), dec!(0.01), Tif::Alo);
+    let oid = h.resting(A, alo);
+    assert!(matches!(
+        h.cmd(
+            A,
+            Command::Cancel {
+                cancels: vec![(BTC.into(), oid)]
+            }
+        )
+        .0,
+        CommandOutcome::Cancel(_)
+    ));
+    h.ev(MarketEvent::Clock { time_ms: end });
+    assert_eq!(h.e.post_only_until(), None);
+    assert!(matches!(
+        h.place(A, limit(BTC, Side::Bid, dec!(59000), dec!(0.01), Tif::Gtc))
+            .0,
+        PlaceStatus::Resting { .. }
+    ));
+}

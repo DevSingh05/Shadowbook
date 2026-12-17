@@ -479,6 +479,9 @@ pub struct Engine {
     /// Coins at their open-interest cap (trading-rules 4.3), mirrored from mainnet.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) oi_capped: BTreeSet<Coin>,
+    /// End of a post-only window ([`Command::SetPostOnlyWindow`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) post_only_until: Option<TimeMs>,
     /// Order-level books of coins fed by an order-level source (issue #48). Paper orders placed
     /// while one is present count their queue from it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -521,6 +524,7 @@ impl Engine {
             next_lid: 1,
             twap_slice: None,
             oi_capped: BTreeSet::new(),
+            post_only_until: None,
             l4: BTreeMap::new(),
             sub_accounts: BTreeMap::new(),
             vaults: BTreeMap::new(),
@@ -1154,6 +1158,10 @@ impl Engine {
                 self.set_open_interest_capped(coins, fx);
                 return CommandOutcome::Default;
             }
+            Command::SetPostOnlyWindow { ms } => {
+                self.post_only_until = (ms > 0).then(|| self.now.saturating_add(ms));
+                return CommandOutcome::Default;
+            }
             _ => {}
         }
         if !self.accounts.contains_key(account) {
@@ -1430,7 +1438,8 @@ impl Engine {
             }
             Command::CreateAccount { .. }
             | Command::Fund { .. }
-            | Command::SetOpenInterestCapped { .. } => CommandOutcome::Default,
+            | Command::SetOpenInterestCapped { .. }
+            | Command::SetPostOnlyWindow { .. } => CommandOutcome::Default,
         }
     }
 
@@ -2001,8 +2010,17 @@ impl Engine {
         };
         let priority = link.priority;
         let requested = req.sz;
-        let checked = self
-            .check_static(&req, builder.as_ref(), link.position_tpsl)
+        // A TWAP slice is the venue's own order; anything a user sends must be ALO.
+        let post_only = self.twap_slice.is_none()
+            && self.post_only_until.is_some_and(|u| self.now < u)
+            && !matches!(req.kind, OrderKind::Limit { tif: Tif::Alo });
+        let checked = if post_only {
+            Err(RejectReason::PostOnlyWindow)
+        } else {
+            Ok(())
+        };
+        let checked = checked
+            .and_then(|()| self.check_static(&req, builder.as_ref(), link.position_tpsl))
             .and_then(|()| self.check_vault_market(account, &req.coin))
             .and_then(|()| self.check_dynamic(account, &mut req, tif, link.waiting));
         let mut order = self.new_order(account, &req, tif, builder, link);
@@ -3906,6 +3924,11 @@ impl Engine {
             referral_discount: rates.referral,
             daily_user_vlm,
         }
+    }
+
+    /// End of the post-only window, when one is open.
+    pub fn post_only_until(&self) -> Option<TimeMs> {
+        self.post_only_until.filter(|u| self.now < *u)
     }
 
     /// Request counters (`userRateLimit`): `nRequestsCap = 10000 + floor(cumVlm)`; reserved

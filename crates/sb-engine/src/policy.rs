@@ -62,6 +62,11 @@ pub const ERR_BUILDER_FEE: &str = "Builder fee has not been approved.";
 /// A builder fee above the venue's cap (0.1% perps, 1% spot), on an order or in
 /// `approveBuilderFee`. [NODE]
 pub const ERR_BUILDER_FEE_TOO_HIGH: &str = "Builder fee is too high.";
+/// A non-ALO order while only post-only orders are accepted. The node's text is
+/// `Only post-only orders allowed {}`; this filling is what mainnet sent per order on 2023-12-19
+/// (hummingbot issues 6730 and 6800, `statuses[i].error`).
+pub const ERR_POST_ONLY_WINDOW: &str =
+    "Only post-only orders allowed immediately after a network upgrade";
 /// `approveAgent` naming the signer itself. [NODE]
 pub const ERR_AGENT_IS_USER: &str = "Cannot use existing user address as agent";
 /// Longest agent name (the `nktkas/hyperliquid` SDK validates the same 16).

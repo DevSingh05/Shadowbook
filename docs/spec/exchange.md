@@ -1099,6 +1099,7 @@ Shadowbook's reading of each text. Where a text was also seen in a client report
 | `twapOrder` under $100 at the mark | `TWAP order value too small. Min is $100.` |
 | Reduce-only `twapOrder` with no position, or on the position's side | `Reduce-only TWAP order would increase position.` |
 | `trailingStop` with an invalid retracement | `Trailing stop retracement is invalid.` |
+| Any order but ALO right after a network upgrade (per order; Shadowbook: `POST /shadowbook/post-only`) | `Only post-only orders allowed immediately after a network upgrade` (node: `Only post-only orders allowed {}`; the filling from hummingbot issues 6730 and 6800) |
 | `createVault` name under 3 / over 50 characters | `Vault name is shorter than 3 characters.` / `Vault name is longer than 50 characters.` |
 | `createVault` description under 10 / over 250 characters | `Vault description is shorter than 10 characters.` / `Vault description is longer than 250 characters.` |
 | `createVault` with `initialUsd` under $100 | `Initial deposit in vault is less than $100.` |

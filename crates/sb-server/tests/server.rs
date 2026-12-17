@@ -1935,3 +1935,30 @@ async fn web_data2_composes_paper_state_and_contexts() {
         d["assetCtxs"].as_array().map(Vec::len)
     );
 }
+
+#[tokio::test]
+async fn admin_post_only_window() {
+    let t = start().await;
+    let w = Wallet::new(83, Source::Testnet);
+    let (status, body) = t.post("/shadowbook/post-only", &json!({"secs": 30})).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body["untilMs"].is_u64(), "{body}");
+    let r = t
+        .exchange(&w.l1(order_action(vec![
+            limit(0, true, "50000", "0.001", "Gtc"),
+            limit(0, true, "50000", "0.001", "Alo"),
+        ])))
+        .await;
+    let st = statuses(&r);
+    assert_eq!(
+        st[0]["error"],
+        "Only post-only orders allowed immediately after a network upgrade"
+    );
+    assert!(st[1]["resting"].is_object(), "{r}");
+    let (status, body) = t.post("/shadowbook/post-only", &json!({"secs": 0})).await;
+    assert_eq!((status, body), (200, json!({"untilMs": null})));
+    let r = t
+        .exchange(&w.l1(order_action(vec![limit(0, true, "50000", "0.001", "Gtc")])))
+        .await;
+    assert!(statuses(&r)[0]["resting"].is_object(), "{r}");
+}
