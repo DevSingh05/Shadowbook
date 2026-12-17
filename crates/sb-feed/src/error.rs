@@ -21,6 +21,9 @@ pub enum FeedError {
     /// The coin was unsubscribed while a subscribe was still waiting.
     #[error("subscription for {0} was cancelled")]
     Cancelled(String),
+    /// A recording directory cannot be written or read as asked (see [`crate::archive`]).
+    #[error("{0}")]
+    Recording(String),
     /// The feed task has stopped.
     #[error("feed is shut down")]
     Closed,

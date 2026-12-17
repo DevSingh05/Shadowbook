@@ -182,6 +182,8 @@ pub fn spawn_replay(
     Ok((rx, cache))
 }
 
+const EMPTY: &str = "no market events in recording";
+
 /// A single-reader replay with an explicit release boundary. The decoding core
 /// reads ahead to reorder frames. Never expose that cache to a strategy.
 pub struct SteppedReplay {
@@ -197,8 +199,9 @@ impl SteppedReplay {
         Self::window(path, None, None)
     }
 
-    /// Read a half-open exchange-time window from an hourly archive. Raw
-    /// websocket fixtures retain their original full-recording behaviour.
+    /// Read a half-open exchange-time window from a recording directory (see
+    /// [`crate::archive`]). Raw websocket fixtures retain their original full-recording
+    /// behaviour.
     pub fn window(path: &Path, from: Option<u64>, until: Option<u64>) -> Result<Self, FeedError> {
         if path.is_dir() {
             let source = crate::archive::ArchiveReader::open(
@@ -207,11 +210,21 @@ impl SteppedReplay {
                 until.unwrap_or(u64::MAX),
             )?;
             let decoded = source.cache.clone();
-            return Self::new(source, decoded);
+            return Self::new(source, decoded).map_err(|e| match &e {
+                FeedError::Decode(m) if m == EMPTY && (from.is_some() || until.is_some()) => {
+                    FeedError::Recording(format!(
+                    "no market events between {} and {} in {} (`shadowbook record --list` shows what it holds)",
+                    from.map_or("the start".into(), crate::archive::iso),
+                    until.map_or("the end".into(), crate::archive::iso),
+                    path.display()
+                ))
+                }
+                _ => e,
+            });
         }
         if from.is_some() || until.is_some() {
-            return Err(FeedError::Decode(
-                "time windows require an hourly archive directory".into(),
+            return Err(FeedError::Recording(
+                "a time range needs a recording directory made by `shadowbook record`".into(),
             ));
         }
         let source = Replay::open(path, CoreConfig::default())?;
@@ -225,7 +238,7 @@ impl SteppedReplay {
     ) -> Result<Self, FeedError> {
         let next = source.next().transpose()?;
         if next.is_none() {
-            return Err(FeedError::Decode("no market events in recording".into()));
+            return Err(FeedError::Decode(EMPTY.into()));
         }
         Ok(Self {
             source: Box::new(source),

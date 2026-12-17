@@ -48,6 +48,7 @@ The file is strict: an unknown key is an error (`deny_unknown_fields`), so a typ
 | `sub_account_volume_requirement` | bool | `false` | `--sub-account-volume-requirement` sets `true` | Refuse `createSubAccount` with `Cannot create sub-accounts until enough volume traded. Required: $100000. Traded: $<cumVlm>.` until the master's paper `cumVlm` reaches $100,000, as mainnet does (docs, Trading → Sub-accounts). Off by default because a fresh paper account has no volume. Either way a master may hold 10 sub-accounts, one more per further $100M traded, at most 80 |
 | `schedule_cancel_volume_requirement` | bool | `false` | `--schedule-cancel-volume-requirement` sets `true` | Refuse `scheduleCancel` (setting or clearing a time) with `Cannot set scheduled cancel time until enough volume traded. Required: $1000000. Traded: $<cumVlm>.` until the account's paper `cumVlm` reaches $1,000,000, as mainnet does (reply quoted in ccxt's `hyperliquid.ts`). Off by default because a fresh paper account has no volume |
 | `replay_funding` | bool | `true` | `--no-replay-funding` sets `false` | In a replay, settle hourly funding for main-dex perps computed from the replayed book (trading-rules 8.1, "Synthetic funding in replays") for each hour the recording has no settlement for. Live runs never compute funding: they mirror mainnet's settlements |
+| `replay_from_ms`, `replay_to_ms` | integer (epoch ms) | none, which means the whole recording | `--from <TIME>`, `--to <TIME>` | The range of a recording directory to replay, start inclusive and end exclusive. See [Recording the public feed](#recording-the-public-feed) |
 | `auto_deleverage` | bool | `false` | `--auto-deleverage` | A backstop of a scope with negative equity closes its positions against the best-ranked opposite paper positions at the mark (trading-rules 11.3 step 4). Off, the liquidator vault takes everything at the bankruptcy price, which is what mainnet's backstop fills show |
 | `vault_create_fee` | bool | `false` | `--vault-create-fee` sets `true` | Charge the 10000 USDC `createVault` fee mainnet charges ("a 10k USDC gas fee", vault leader docs). Off by default because a fresh paper account would spend most of its balance on it |
 | `admin_token` | string | none | `--admin-token`, env `SHADOWBOOK_ADMIN_TOKEN` | Token for the admin API (`Authorization: Bearer <token>`). With a token set, non-loopback callers are let in and the token is required |
@@ -58,7 +59,7 @@ Present only when running against a recording instead of mainnet. `recording` is
 
 | Key | Type | Default | Flag | What it does |
 |---|---|---|---|---|
-| `recording` | path | (required) | `--replay <RECORDING>` | A recording in the `fixtures/ws/*.all.jsonl` format |
+| `recording` | path | (required) | `--replay <RECORDING>` | A directory made by `shadowbook record`, or a single recording in the `fixtures/ws/*.all.jsonl` format |
 | `pace` | `"recorded"`, `"fast"` or `"strategy"` | `"recorded"` | `--replay-pace` | `recorded` follows recorded time; `fast` runs as fast as possible, and the book then stays at the end of the recording. `strategy` waits for a client |
 | `speed` | float | `1.0` | `--replay-speed` | Playback rate of a recorded-pace replay (2.0 = twice as fast) |
 | `info_fixtures` | path | the `info` directory next to the recording's directory (`fixtures/ws/x.jsonl` uses `fixtures/info`) | `--replay-info` | Captured `/info` responses that stand in for upstream during a replay |
@@ -82,7 +83,7 @@ fixture-backed requests still return static captures.
 In every replay pace, `candleSnapshot` and `fundingHistory` are answered from the recording, on the replay clock, instead of from captures:
 
 - `candleSnapshot` folds the trades released to the engine so far into candles, with mainnet's shape and string formatting (`t`, `T`, `s`, `i`, `o`, `c`, `h`, `l`, `v`, `n`). The bucket containing `startTime` and the one still forming are included, at most the 5000 most recent. Trades from before the recording started (the `trades` snapshot sent on subscribe) are not in it, so the first candle can be partial. `1w` and `1M` are fixed buckets from the epoch.
-- `fundingHistory` lists the `FundingSettlement` events released so far, at most 500 rows from `startTime`. Hourly archives from `shadowbook record` contain them; websocket recordings (`fixtures/ws/*.jsonl`) do not, so there the answer is `[]`. A recording keeps the rate but not the premium, so `premium` is always `"0.0"`. Hours a recording has no settlement for are settled by the engine itself (`replay_funding`); those payments show in `userFunding`, not in `fundingHistory`.
+- `fundingHistory` lists the `FundingSettlement` events released so far, at most 500 rows from `startTime`. Recording directories from `shadowbook record` contain them; websocket recordings (`fixtures/ws/*.jsonl`) do not, so there the answer is `[]`. A recording keeps the rate but not the premium, so `premium` is always `"0.0"`. Hours a recording has no settlement for are settled by the engine itself (`replay_funding`); those payments show in `userFunding`, not in `fundingHistory`.
 - `startTime` and `endTime` are read as wall-clock times and moved onto the replay clock (shifted by exchange time minus wall time), as `userFillsByTime` and `userFunding` are, so a client asking for "the last 50 candles" gets the 50 before the replay's current moment. `endTime` defaults to the replay's current time. Returned `t` and `time` values are exchange (recorded) times.
 - Unknown coins answer `500` `null`, as do spot coins for `fundingHistory` and a `candleSnapshot` whose `endTime` is before its `startTime`.
 
@@ -203,7 +204,8 @@ Engine settings that `serve` does not expose (from `EngineConfig::default`):
 | `--no-persist` | off | No snapshots; no recording unless `--record` is given |
 | `--record <DIR>` | `<data dir>/recordings` | Replays record only when this is given |
 | `--no-record` | off | |
-| `--replay <RECORDING>` | none | Offline run against a recording |
+| `--replay <RECORDING>` | none | Offline run against a recording: a directory made by `shadowbook record`, or a single file of websocket frames |
+| `--from <TIME>`, `--to <TIME>` | the whole recording | The range of a recording directory to replay, UTC: `2026-12-17T14:00:00Z`, `2026-12-17` or epoch milliseconds. Start inclusive, end exclusive. See [Recording the public feed](#recording-the-public-feed) |
 | `--replay-pace <PACE>` | `recorded` | `recorded`, `fast` or `strategy` |
 | `--replay-speed <RATE>` | `1.0` | |
 | `--replay-info <DIR>` | `info/` next to the recording's directory | |
@@ -225,6 +227,7 @@ Engine settings that `serve` does not expose (from `EngineConfig::default`):
 
 | Command | Flags | Defaults |
 |---|---|---|
+| `shadowbook record <COIN>...` | `--out <DIR>`, `--duration-secs`, `--rollover-secs`, `--retain-days`, `--retain-size`, `--standby`, `--list <DIR>`, `--json`, `-v` | `data/markets`; records the public feed until stopped. See [Recording the public feed](#recording-the-public-feed) |
 | `shadowbook sessions` | `--dir <DIR>` | `data/recordings` |
 | `shadowbook mcp` | `--url <URL>`, `--key-file <FILE>`, `--admin-token <TOKEN>`, `--max-order-notional`, `--coins`, `--max-position-notional`, `--max-leverage`, `--max-open-orders`, `--price-band-bps`, `--http <ADDR>`, `--http-token <TOKEN>`, `--http-clients <FILE>`, `--max-clients <N>` | `http://127.0.0.1:3001`, `~/.shadowbook/mcp-key`, stdio; over HTTP no token (loopback only), no clients file, 256 clients. `--http-clients` is a TOML file of `[clients.<name>]` tables with a `token` and optional limits; named clients keep their keys and journals in `<key file>.clients/`. See [the MCP quickstart](quickstart/mcp.md#many-agents-on-one-endpoint) |
 | `shadowbook mcp-clients [list \| remove NAME]` | `--key-file <FILE>`, `--url <URL>`, `--json` | `~/.shadowbook/mcp-key`, `http://127.0.0.1:3001`; lists named MCP clients (address, last seen, account value) or moves one's files to `removed/` |
@@ -272,21 +275,40 @@ Served under `/shadowbook/` on the same listener. Loopback callers only, unless 
 
 The terminal dashboard in `tools/json-render-tui` reads these routes: Leaderboard and Account detail use `leaderboard`, `rules` and `/info` `portfolio`, Health & chaos uses `health` and `chaos`. See [its README](../tools/json-render-tui/README.md).
 
-### Continuous market archives
+### Recording the public feed
 
-Run `shadowbook record --coin BTC --out data/markets --duration-secs 86400`
-for one day, or omit the duration and run under a process supervisor. Send
-SIGTERM or Ctrl-C for a clean close. Each invocation prints its own new run
-directory and stores public bootstrap replies under `info/`. UTC hour filenames
-index independent gzip streams of normalized market events. Feed gaps are
-preserved. A silent interval longer than ten seconds also produces a gap.
+`shadowbook record` records public market data for hours or days, and `shadowbook serve --replay DIR --from T --to T` replays any window of it. The walkthrough, with running it unattended, is in [quickstart/recording.md](quickstart/recording.md).
 
-Use `shadowbook serve --replay RUN_DIR --replay-pace strategy` on a completed
-run. Add `--replay-from-ms START --replay-to-ms END` for a window in Unix
-milliseconds, including START and excluding END. The first full book in
-that window starts strategy playback. Recorded and fast pacing also work.
-A hard stop can leave the final gzip stream incomplete.
+| Flag | Default | Notes |
+|---|---|---|
+| `<COIN>...` or `--coin <COIN>` | (required) | Markets as the API names them: `BTC`, `ETH`, a builder-dex perp (`xyz:XYZ100`), a spot pair (`@107`, `PURR/USDC`) |
+| `--out <DIR>` | `data/markets` | The recording directory. Created when missing. An existing recording is continued; a directory that is not empty and not a recording is refused |
+| `--duration-secs <SECS>` | none | Stop after this long. Without it, record until Ctrl-C or SIGTERM, which close the files cleanly |
+| `--rollover-secs <SECS>` | `3600` | Seconds one file covers. Shorter periods are for testing |
+| `--retain-days <DAYS>` | off | Remove this recording's files whose data is more than this many days older than the newest recorded event |
+| `--retain-size <SIZE>` | off | Remove this recording's oldest files once it is larger than this: `500MB`, `20GB` (binary units) |
+| `--standby` | off | Keep a second upstream connection subscribed, so losing one of the two leaves no gap |
+| `--list <DIR>` | | Print the coins, time span, gaps and sizes of a recording and exit. `--json` adds per-file figures |
+| `-v` | warnings only | `-v` logs reconnects and removed files |
 
-`--retain-hours 24` moves older completed hours of this run into its
-`archive/` subdirectory. This bounds the active index only. Monitor free
-disk space separately because archived data stays on disk.
+**Layout.** One gzip file of JSON lines per coin per hour, named by the UTC start of the hour, plus an index:
+
+```
+data/markets/recording.json                               marks the directory as a recording
+data/markets/index.jsonl                                  one line per closed file, and per removed file
+data/markets/recorder.lock                                held while a recorder is writing
+data/markets/info/<name>.{request,response}.json          the /info replies a replay starts from
+data/markets/coins/BTC/20261217T140000Z.events.jsonl.gz
+data/markets/coins/xyz%3AXYZ100/20261217T140000Z.events.jsonl.gz
+data/markets/feed/20261217T140000Z.events.jsonl.gz        events of no single coin: reconnect gaps, clock ticks
+```
+
+A line is one event as the feed released it (`{"n": <order>, "event": {...}}`, with the wire `trade` or asset `context` next to it), not a raw websocket frame. Every `Book` is a full snapshot of 20 levels a side, so a replay can start at any file. Characters outside `A-Z a-z 0-9 _ -` in a coin name become `%XX` in its directory name. `gunzip -c` and `jq` read the files.
+
+**Gaps.** Whatever the feed could not follow is in the recording as a `Gap` event and replays as one: a dropped connection, a book that diverged, trades that could not be backfilled, a stale coin. A restart of the recorder writes a gap per coin when it continues. A replay also turns ten seconds with no event at all (a missing file) into a gap. During a replayed gap the book of the affected coins is not served and resting orders are treated as after any feed gap.
+
+**A crash.** Open files are flushed to the operating system every second, so a killed recorder loses at most that (a power cut can lose what the system had not written yet; closed files are synced). Its files end without a gzip trailer and without index lines; they still replay, with a gap at the torn end, and `--list` shows them as unfinished. The next `shadowbook record` on the directory writes each such file again from its readable lines, keeps the torn original beside it as `<name>.torn` (nothing reads these; delete them when you like) and continues in the same hourly file.
+
+**Retention** is off unless `--retain-days` or `--retain-size` is given, and then it applies when the recorder starts and each time a file is closed. It removes only closed files that this directory's `index.jsonl` lists and that sit at the path the recorder writes them to (`coins/<coin>/<UTC start>.events.jsonl.gz`, `feed/...`), as regular files, oldest first. `info/`, `.torn` files, anything else you keep in the directory and anything a symlink points to are never touched. Each removal adds a line to `index.jsonl` and is logged with `-v`. Without these flags the recorder never removes a file.
+
+**Replaying.** `--replay DIR` replays every coin in the directory, merged in time order. `--from` and `--to` take UTC times (`2026-12-17T14:00:00Z`, `2026-12-17`, or epoch milliseconds), start inclusive and end exclusive; without them the whole recording is replayed. All three paces work; with `--replay-pace strategy` the first full book in the range starts playback. A range that holds no events is an error that names the range. Single files of websocket frames (`fixtures/ws/*.all.jsonl`) replay as before and take no range. Run directories written by `shadowbook record` 0.1.0 still replay; that version's `--retain-hours` is gone, and `--out` now names the recording itself instead of a parent of per-run directories.

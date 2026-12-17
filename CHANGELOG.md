@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `shadowbook record` records the public feed for hours or days, and `serve --replay` replays any window of it (issue #50).
+  - `shadowbook record BTC ETH xyz:XYZ100 @107 --out data/markets` records several markets (perps, builder-dex perps, spot) into one directory until Ctrl-C or SIGTERM, reconnecting by itself. Started again on the same directory, it continues the recording.
+  - Storage is one gzip file of JSON lines per coin per hour (`coins/<coin>/<UTC start>.events.jsonl.gz`) and an index (`index.jsonl`) with each file's time span, counts, gaps and sizes.
+  - Open files are flushed every second. After a crash they still replay up to the last flush, and the next run repairs them (the torn original is kept as `<name>.torn`) and carries on in the same file.
+  - Disconnects, diverged books, a recorder restart and missing files are recorded as gaps and replay as feed gaps.
+  - `serve --replay DIR --from 2026-12-17T14:00:00Z --to 2026-12-17T16:00:00Z` replays a range of a recording directory (UTC or epoch milliseconds, end exclusive), all coins merged in time order. Single files of websocket frames replay as before.
+  - `shadowbook record --list DIR` shows coins, time span, gaps and size per hour; `--json` for scripts.
+  - Retention is off by default. `--retain-days N` and `--retain-size 20GB` remove only closed files that the recording's own index lists, oldest first, and log each removal in the index.
+  - Changed from 0.1.0: `--out` names the recording directory itself (0.1.0 made a new `COIN-<start>` directory under it per run), several coins go into one recording, and `--retain-hours` (which moved files to `archive/`) is replaced by the two flags above. `--replay-from-ms` and `--replay-to-ms` still work; run directories written by 0.1.0 still replay.
+  - `tools/record.py` stays for raw-frame fixtures only.
+
+  Tested by `crates/sb-feed/tests/archive.rs` (rollover, index, ranges, gaps, crash recovery, retention leaving foreign files alone, the 0.1.0 layout, single-file recordings), a mock-feed run with a forced disconnect in `crates/sb-feed/tests/live_mock.rs`, a ranged server replay in `crates/sb-server/tests/replay_history.rs`, and a ten-minute BTC and ETH recording of mainnet replayed over a sub-range (numbers in [docs/quickstart/recording.md](docs/quickstart/recording.md)).
 - MCP over HTTP serves many agents on one endpoint without cross-talk. A request names its client by a per-client bearer token (`--http-clients clients.toml`: `[clients.<name>]` with `token` and optional limits) or by the `Shadowbook-Client` header or `_meta["io.github.devsingh05.shadowbook/client"]`.
   - Each named client has its own paper account (a key created on first use in `<key file>.clients/`, mode 0600), active sub-account, journal (kept on disk), subscriptions, halt and limits, on both protocol eras.
   - Its handshake sessions and stateless requests share that state, and a reconnect keeps the account.

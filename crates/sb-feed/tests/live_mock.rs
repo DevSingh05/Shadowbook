@@ -1249,3 +1249,119 @@ async fn outcomes_that_settled_while_down_are_reported_after_a_restart() {
         "{later:?}"
     );
 }
+
+/// What `shadowbook record` does, against the mock: two coins, a file per coin per second (an
+/// hour in real use), a dropped connection in the middle. The recording must replay exactly
+/// what the feed released, the disconnect as a gap, and any sub-range of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recording_rolls_over_keeps_the_disconnect_as_a_gap_and_replays_any_range() {
+    use sb_feed::archive::{self, ArchiveConfig, ArchiveWriter};
+    use sb_feed::replay::SteppedReplay;
+
+    let mock = Mock::start().await;
+    let (feed, mut rx) = Feed::spawn(config(&mock)).expect("spawn");
+    subscribe(&feed, "AAA").await.expect("AAA live");
+    subscribe(&feed, "BBB").await.expect("BBB live");
+    // Keep a copy of everything the feed releases on its way to the recorder.
+    let released = Arc::new(Mutex::new(Vec::new()));
+    let (tx, mut tee) = mpsc::channel(1024);
+    let copy = released.clone();
+    tokio::spawn(async move {
+        while let Some(event) = rx.recv().await {
+            copy.lock().expect("lock").push(event.clone());
+            if tx.send(event).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "sb-live-recording-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    let mut writer = ArchiveWriter::open(ArchiveConfig {
+        rollover_ms: 1000,
+        flush_every: Duration::from_millis(50),
+        ..ArchiveConfig::new(&dir)
+    })
+    .expect("a new recording");
+    let stop = async {
+        tokio::time::sleep(Duration::from_millis(1300)).await;
+        mock.kill_connections();
+        tokio::time::sleep(Duration::from_millis(2300)).await;
+    };
+    archive::record(&feed, &mut tee, &mut writer, stop)
+        .await
+        .expect("recorded until stopped");
+    writer.finish().expect("files closed");
+    assert_eq!(feed.stats().disconnects, 1);
+
+    // One file per coin per period, all of them indexed.
+    let summary = archive::summarize(&dir).expect("readable");
+    let stream = |name: &str| {
+        summary
+            .streams
+            .iter()
+            .find(|s| s.name == name)
+            .unwrap_or_else(|| panic!("no {name} in {summary:?}"))
+    };
+    for coin in ["AAA", "BBB"] {
+        let s = stream(coin);
+        assert!(s.files >= 3, "{coin}: {} files", s.files);
+        assert_eq!((s.unindexed, s.unfinished), (0, 0));
+        for seg in &s.segments {
+            assert!(seg.first_ms >= seg.bucket_ms && seg.last_ms < seg.bucket_ms + 1000);
+            assert!(dir.join(&seg.file).is_file());
+        }
+    }
+    // The disconnect is a recorded gap, listed with its reason.
+    assert_eq!(stream("feed").gap_count, 1, "{:?}", stream("feed").gaps);
+
+    // Replayed, the recording is what the feed released, in time order.
+    let mut expected = released.lock().expect("lock").clone();
+    expected.retain(|e| !matches!(e, MarketEvent::Meta { .. }));
+    expected.sort_by_key(MarketEvent::time_ms);
+    let mut replay = SteppedReplay::open(&dir).expect("opens");
+    let mut replayed = Vec::new();
+    let mut gap_at = None;
+    while let Some(event) = replay.release().expect("readable") {
+        if is_gap(&event, None) {
+            gap_at = Some(replayed.len());
+            // The existing feed-gap behaviour: no book is served across it.
+            assert!(replay.visible().book("AAA").is_none());
+            assert!(replay.visible().book("BBB").is_none());
+        }
+        replayed.push(event);
+    }
+    assert_eq!(replayed.len(), expected.len());
+    assert_eq!(replayed, expected);
+    let gap_at = gap_at.expect("the disconnect replays as a gap");
+    assert!(replayed[gap_at..].iter().any(|e| is_book(e, "AAA")));
+    assert_ordered(&replayed);
+    for coin in ["AAA", "BBB"] {
+        let seq = tids(&replayed, coin);
+        assert_eq!(seq.len() as u64, stream(coin).trades);
+        assert!(seq.len() > 100, "{coin}: {} trades", seq.len());
+        assert!(
+            seq.windows(2).all(|w| w[1] == w[0] + 2),
+            "{coin} trades have a hole or duplicate across files: {seq:?}"
+        );
+    }
+
+    // A range that starts and ends inside files, across the disconnect.
+    let first = stream("AAA").segments[1].bucket_ms;
+    let (from, until) = (first + 250, first + 1750);
+    let window: Vec<MarketEvent> = expected
+        .iter()
+        .filter(|e| (from..until).contains(&e.time_ms()))
+        .cloned()
+        .collect();
+    assert!(window.len() > 100 && window.len() < expected.len());
+    let mut ranged = SteppedReplay::window(&dir, Some(from), Some(until)).expect("opens");
+    let mut got = Vec::new();
+    while let Some(event) = ranged.release().expect("readable") {
+        got.push(event);
+    }
+    assert_eq!(got, window);
+}

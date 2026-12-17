@@ -1,4 +1,10 @@
 """Record raw Hyperliquid websocket frames with local receive timestamps.
+
+Superseded for recording market data to replay: use `shadowbook record` (hourly compressed
+files with an index, reconnects, gap markers, retention; docs/quickstart/recording.md).
+This script stays for what it alone does: capturing the raw frames of one connection, the
+format of fixtures/ws/*.jsonl that the spec measurements and the feed's replay tests read.
+
 usage: record.py <outdir> <seconds> <coin>[=subtypes] ...
 Each line: {"recv_ms": <float ms since epoch>, "msg": <frame as sent by server>}
 The frame text is embedded verbatim (not re-serialized) when it is JSON.

@@ -9,7 +9,7 @@ use common::*;
 use rust_decimal::Decimal;
 use sb_core::{Level, MarketEvent};
 use sb_feed::MarketCache;
-use sb_feed::archive::ArchiveWriter;
+use sb_feed::archive::{ArchiveConfig, ArchiveWriter};
 use sb_server::{ReplayConfig, ReplayPace, ServerConfig};
 use sb_types::Num;
 use serde_json::{Value, json};
@@ -215,7 +215,7 @@ fn funding_archive() -> (PathBuf, u64) {
             .as_nanos()
     ));
     let h0 = 1_795_212_000_000;
-    let mut a = ArchiveWriter::create(&root, "BTC", h0, None).unwrap();
+    let mut a = ArchiveWriter::open(ArchiveConfig::new(&root)).unwrap();
     let cache = MarketCache::new();
     let book = |time_ms| {
         let level = |px: &str| Level {
@@ -313,6 +313,35 @@ async fn funding_history_comes_from_the_recorded_settlements() {
             .await;
         assert_eq!((status, body), (500, Value::Null), "{coin}");
     }
+}
+
+/// `serve --replay DIR --from T --to T`: only the chosen stretch of a recording directory is
+/// replayed, start inclusive and end exclusive.
+#[tokio::test]
+async fn a_time_range_of_a_recording_directory_replays_only_that_range() {
+    let (dir, h0) = funding_archive();
+    let t = start_with(ServerConfig {
+        replay: Some(ReplayConfig {
+            recording: dir,
+            pace: ReplayPace::Fast,
+            speed: 1.0,
+            info_fixtures: Some(repo().join("fixtures/info")),
+        }),
+        replay_from_ms: Some(h0 + HOUR + 100),
+        replay_to_ms: Some(h0 + 3 * HOUR + 46),
+        ..config()
+    })
+    .await;
+    let rows = t
+        .info(json!({"type": "fundingHistory", "coin": "BTC", "startTime": 0}))
+        .await;
+    assert_eq!(
+        rows,
+        json!([{"coin": "BTC", "fundingRate": "0.0000125", "premium": "0.0", "time": h0 + 2 * HOUR + 28}]),
+        "the settlements at the range's edges are outside it"
+    );
+    let book = t.info(json!({"type": "l2Book", "coin": "BTC"})).await;
+    assert_eq!(book["time"], h0 + 2 * HOUR + 100, "{book}");
 }
 
 #[tokio::test]
