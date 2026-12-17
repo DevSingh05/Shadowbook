@@ -49,6 +49,10 @@ const ZERO_ADDRESS: &str = "0x0000000000000000000000000000000000000000";
 /// 30; the mirror image on mainnet is presumed to use the same text, UNVERIFIED).
 const ERR_WRONG_CHAIN: &str = "Mainnet and testnet require different signature.";
 
+/// A user-signed action sent with a `vaultAddress` (a sub-account or vault): verbatim from
+/// mainnet and testnet replies quoted in ccxt issue 27010 and nautilus_trader issue 3762.
+const ERR_VAULT_MAY_NOT: &str = "Vault may not perform this action.";
+
 /// Answers one parsed `/exchange` body.
 ///
 /// The order of checks is Hyperliquid's (`docs/compat/testnet-rejections.md`): the whole body
@@ -319,7 +323,11 @@ pub async fn handle(state: &AppState, body: Value) -> Reply {
             }
             match typed {
                 Action::L1(_) => v,
-                Action::UserSigned(_) => account,
+                // A user-signed action acts for `vaultAddress` when it is sent, and a sub-account
+                // or vault cannot sign one: mainnet refuses `usdClassTransfer` for a sub-account
+                // (ccxt issue 27010) and `approveBuilderFee` for a vault (nautilus_trader issue
+                // 3762) with this text. The Python SDK leaves `vaultAddress` out of both.
+                Action::UserSigned(_) => return err(ERR_VAULT_MAY_NOT),
             }
         }
         _ => account,

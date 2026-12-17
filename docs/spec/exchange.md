@@ -737,8 +737,12 @@ The official docs describe sub-accounts only in prose (Trading → Sub-accounts,
   and so on. "A master account can approve API wallets to sign on behalf of the master account or
   any of the sub-accounts." [DOCS]. Nonces stay per signer (section 8). Any other signer gets
   `Vault not registered: 0x…` (wording UNVERIFIED, 13.2). A user-signed action does not sign
-  `vaultAddress`, so it acts for its signer (a `vaultAddress` that is not one of the signer's
-  sub-accounts is still refused).
+  `vaultAddress`, but when the envelope carries one the action would act for the sub-account or
+  vault, which cannot sign: `{"status":"err","response":"Vault may not perform this action."}`
+  (mainnet `usdClassTransfer` for a sub-account, ccxt issue 27010; testnet `approveBuilderFee` for
+  a vault, nautilus_trader issue 3762). The Python SDK leaves `vaultAddress` out of
+  `usdClassTransfer` and `sendAsset` for this reason. A `vaultAddress` that is not one of the
+  signer's sub-accounts or vaults gets `Vault not registered` first.
 - **Not modelled.** Fee tiers shared with the master ("Sub-account volume counts toward the master
   account" [DOCS]: each paper sub-account has its own volume and tier); the extra API wallets per
   sub-account; `sendAsset` with `fromSubAccount`.

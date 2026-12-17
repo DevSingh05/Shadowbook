@@ -2,6 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
+- Fix: a user-signed action (`usdClassTransfer`, `approveBuilderFee`, ...) sent with `vaultAddress` is refused with mainnet's `Vault may not perform this action.` instead of acting for the signer (ccxt issue 27010, nautilus_trader issue 3762).
 - Fix: at 1000 open orders a trigger order is refused like a reduce-only one, as the rate-limit docs say; only reduce-only orders were.
 - Support sub-accounts: `createSubAccount` (deterministic addresses, mainnet's 10 to 80 allowance, optional $100k volume rule), `subAccountModify`, `subAccountTransfer` (micro-USD), `subAccountSpotTransfer`, `usdClassTransfer` with ` subaccount:`, trading for a sub-account through `vaultAddress` by its master or the master's agents, and the `subAccounts` and `userRole` reads.
 - Add prop-firm challenge rules per account (`POST`/`GET /shadowbook/accounts/<addr>/rules`): max daily loss and max drawdown in USDC close positions (what the book cannot absorb is sent again every second) and lock the account to reduce-only on a breach; a profit target marks the challenge passed.
