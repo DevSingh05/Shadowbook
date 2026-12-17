@@ -22,7 +22,7 @@
 use rust_decimal::{Decimal, RoundingStrategy};
 use sb_core::{Address, Coin, Px, Side, Sz, Usd};
 
-use crate::engine::{Engine, coin_dex};
+use crate::engine::{Account, Engine, USDC, coin_dex};
 use crate::policy;
 use crate::types::*;
 
@@ -72,10 +72,7 @@ impl Engine {
     fn scope_figures(&self, addr: &str, scope: &Scope) -> Option<(Usd, Usd, Usd)> {
         let acct = self.accounts.get(addr)?;
         match scope {
-            Scope::Cross(dex) => {
-                let t = self.totals_in(acct, dex);
-                Some((t.cross_value, t.cross_maintenance, t.cross_ntl))
-            }
+            Scope::Cross(dex) => Some(self.cross_figures(acct, dex)),
             Scope::Isolated(coin) => self.iso_figures(acct, coin),
         }
     }
@@ -85,18 +82,30 @@ impl Engine {
             .is_some_and(|(equity, mm, ntl)| ntl > Decimal::ZERO && equity < mm)
     }
 
+    /// The perp dexes a scope spans: the cross pool of its dex ([`Engine::cross_pool`]), or an
+    /// isolated position's dex.
+    fn scope_pool(&self, acct: &Account, scope: &Scope) -> Vec<String> {
+        match scope {
+            Scope::Cross(dex) => self.cross_pool(acct, dex),
+            Scope::Isolated(coin) => vec![coin_dex(coin).to_string()],
+        }
+    }
+
     /// `(coin, szi, notional)` of the scope's open positions, in liquidation order.
     fn scope_positions(&self, addr: &str, scope: &Scope) -> Vec<(Coin, Sz, Usd)> {
         let Some(acct) = self.accounts.get(addr) else {
             return Vec::new();
         };
+        let pool = self.scope_pool(acct, scope);
         let mut out: Vec<(Coin, Sz, Usd)> = acct
             .positions
             .iter()
             .filter(|(c, p)| {
                 !p.szi.is_zero()
                     && match scope {
-                        Scope::Cross(dex) => coin_dex(c) == dex && !self.isolated_in(acct, c),
+                        Scope::Cross(_) => {
+                            pool.iter().any(|d| d == coin_dex(c)) && !self.isolated_in(acct, c)
+                        }
                         Scope::Isolated(coin) => *c == coin,
                     }
             })
@@ -126,18 +135,21 @@ impl Engine {
             Scope::Isolated(c) => Some(c.clone()),
         };
 
-        // Open orders go first (`liquidatedCanceled`).
+        // Open orders go first (`liquidatedCanceled`). A unified account's pooled cross check
+        // counts the spot USDC its orders hold, so its spot orders go too.
         let cancels: Vec<Oid> = self
             .accounts
             .get(addr)
             .map(|a| {
+                let pool = self.scope_pool(a, &scope);
+                let pooled = matches!(scope, Scope::Cross(_)) && self.unified_pooled(a, &scope_dex);
                 a.open_orders
                     .iter()
                     .filter_map(|o| self.orders.get(o))
                     .filter(|o| match &isolated_coin {
                         None => {
-                            coin_dex(&o.coin) == scope_dex
-                                && !self.is_spot(&o.coin)
+                            pool.iter().any(|d| d == coin_dex(&o.coin))
+                                && (pooled || !self.is_spot(&o.coin))
                                 && (policy::LIQ_CANCELS_ALL_ORDERS_ON_CROSS
                                     || !self.isolated_in(a, &o.coin))
                         }
@@ -335,17 +347,38 @@ impl Engine {
             }
             closed += szi.abs() * mark;
         }
+        let (pool, pooled) = match self.accounts.get(addr) {
+            Some(a) => (
+                self.scope_pool(a, scope),
+                !isolated && self.unified_pooled(a, &dex),
+            ),
+            None => return (closed, zero),
+        };
         let Some(acct) = self.accounts.get_mut(addr) else {
             return (closed, zero);
         };
-        let cash = acct.cash_of(&dex);
         let adjustment = match scope {
-            // The trader keeps nothing in the cross account.
-            Scope::Cross(_) => -cash,
+            // The trader keeps nothing in the cross account (every pooled one, and a unified
+            // account's spot USDC with it).
+            Scope::Cross(_) => {
+                let mut adj = zero;
+                for d in &pool {
+                    adj -= acct.cash_of(d);
+                    *acct.cash_mut(d) = zero;
+                }
+                if pooled && let Some(b) = acct.spot.get_mut(USDC) {
+                    adj -= b.total;
+                    b.total = zero;
+                }
+                adj
+            }
             // The isolated margin went to the liquidator; the cross balance is untouched.
-            Scope::Isolated(_) => cash_start - cash,
+            Scope::Isolated(_) => {
+                let adj = cash_start - acct.cash_of(&dex);
+                *acct.cash_mut(&dex) += adj;
+                adj
+            }
         };
-        *acct.cash_mut(&dex) += adjustment;
         (closed, adjustment)
     }
 
@@ -354,11 +387,22 @@ impl Engine {
     fn write_off(&mut self, addr: &Address, scope: &Scope, cash_before: Usd) -> Usd {
         let zero = Decimal::ZERO;
         let flat = self.scope_positions(addr, scope).is_empty();
+        let pool = match self.accounts.get(addr) {
+            Some(a) => self.scope_pool(a, scope),
+            None => return zero,
+        };
         let Some(acct) = self.accounts.get_mut(addr) else {
             return zero;
         };
-        let dex = scope_dex(scope);
-        let cash = acct.cash_of(&dex);
+        // A pooled cross balance is written off as one, on the first dex.
+        let dex = match scope {
+            Scope::Cross(_) => pool.first().cloned().unwrap_or_default(),
+            Scope::Isolated(_) => scope_dex(scope),
+        };
+        let cash = match scope {
+            Scope::Cross(_) => pool.iter().map(|d| acct.cash_of(d)).sum(),
+            Scope::Isolated(_) => acct.cash_of(&dex),
+        };
         let adjustment = match scope {
             Scope::Cross(_) if flat && cash < zero => -cash,
             Scope::Isolated(_) if cash < cash_before => cash_before - cash,

@@ -895,6 +895,17 @@ pub fn liquidation_dir(isolated: bool, was_long: bool) -> String {
 // whole position, although ETH (9568 USDC) was the largest and closing it alone would have
 // restored the account. Shadowbook does the same: every position of the scope, by asset id.
 
+/// Unified accounts: one cross margin check over every USDC perp dex (trading-rules 11.2a).
+/// [LIVE] 2026-12-17, 16 `unifiedAccount` accounts read with `spotClearinghouseState` and the
+/// `clearinghouseState` of all 11 dexes fetched together: the `liquidationPx` of all 95 cross
+/// positions (first dex and `xyz`) is where
+/// `spot USDC total − Σ isolated margin (all dexes) + Δ uPnL = Σ cross maintenance (all dexes)`,
+/// within 1e-6. The spot USDC total is the whole balance (cash plus every dex's uPnL), so the
+/// cross equity is one pool, and so is the maintenance it must cover. Every dex in the sample
+/// with positions (`xyz`, `mkts`, `io`) has `collateralToken` 0; dexes on USDH, USDE or USDT0
+/// keep their own check.
+pub const UNIFIED_CROSS_POOL: bool = true;
+
 /// Which open orders a liquidation cancels (`liquidatedCanceled`, section 11.3): every open order
 /// for a cross liquidation, the coin's orders for an isolated one.
 pub const LIQ_CANCELS_ALL_ORDERS_ON_CROSS: bool = true;

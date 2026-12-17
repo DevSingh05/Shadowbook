@@ -33,6 +33,7 @@ fn perp(coin: &str, id: u32, sz_decimals: u32, max: u32) -> AssetMeta {
         spot: None,
         deployer_fee_scale: None,
         growth_mode: false,
+        collateral_token: 0,
     }
 }
 

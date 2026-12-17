@@ -281,6 +281,7 @@ mod tests {
             spot: None,
             deployer_fee_scale: None,
             growth_mode: false,
+            collateral_token: 0,
         }
     }
 

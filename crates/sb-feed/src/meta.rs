@@ -75,6 +75,7 @@ pub fn assets_from_meta(meta: &Meta, dex_index: usize) -> Vec<AssetMeta> {
             spot: None,
             deployer_fee_scale: a.deployer_fee_scale.map(|n| n.get()),
             growth_mode: a.growth_mode.as_deref() == Some("enabled"),
+            collateral_token: meta.collateral_token,
         })
         .collect()
 }
@@ -111,6 +112,7 @@ pub fn assets_from_spot_meta(meta: &SpotMeta) -> Vec<AssetMeta> {
                 spot: Some(SpotPairMeta { base, quote }),
                 deployer_fee_scale: None,
                 growth_mode: false,
+                collateral_token: 0,
             })
         })
         .collect()
@@ -177,6 +179,7 @@ pub fn assets_from_outcome_meta(meta: &serde_json::Value, usdc: &SpotToken) -> V
                 // (the recurring `priceBinary` series) once (mainnet userFills, 2026-12-16).
                 deployer_fee_scale: o["deployerFeeScale"].as_str().and_then(|s| s.parse().ok()),
                 growth_mode: false,
+                collateral_token: 0,
             });
         }
     }

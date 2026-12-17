@@ -102,6 +102,14 @@ pub struct AssetMeta {
     /// Builder-dex (HIP-3) perps: `growthMode: "enabled"` (fees and rebates × 0.1).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub growth_mode: bool,
+    /// Perps: the dex's collateral token (`meta.collateralToken`; 0 = USDC). A unified account
+    /// margins every USDC dex from one balance. 0 for spot pairs.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub collateral_token: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl AssetMeta {

@@ -929,3 +929,74 @@ fn a_stable_pair_pays_a_fifth_of_the_spot_fee() {
     // 1000 USDT0 bought as taker: 1000 × 0.0007 × 0.2 = 0.14 USDT0.
     assert_eq!((f.fee, f.fee_token.as_str()), (dec!(0.14), "USDT0"));
 }
+
+/// Unified account: one cross check over the first dex, every USDC builder dex and the spot USDC
+/// held by orders (policy `UNIFIED_CROSS_POOL`, trading-rules 11.2a).
+#[test]
+fn a_unified_account_is_liquidated_on_its_whole_usdc_balance() {
+    let mut h = harness();
+    assert_eq!(
+        transfer(&mut h, perp(""), perp("xyz"), dec!(1000)),
+        CommandOutcome::Default
+    );
+    let (o, _) = h.cmd(
+        A,
+        Command::SetAbstraction {
+            mode: Abstraction::Unified,
+        },
+    );
+    assert_eq!(o, CommandOutcome::Default);
+    // A resting spot bid holds 700 USDC on the spot side.
+    let (st, _) = h.place(A, limit(HYPE, Side::Bid, dec!(70), dec!(10), Tif::Gtc));
+    let PlaceStatus::Resting { oid: bid, .. } = st else {
+        panic!("{st:?}")
+    };
+    assert_eq!(balance(&h, "USDC").0, dec!(700));
+    // Short 0.1 on xyz at the bid, 25366, cross.
+    let (st, _) = h.place(A, limit(XYZ, Side::Ask, dec!(25300), dec!(0.1), Tif::Ioc));
+    assert!(matches!(st, PlaceStatus::Filled { .. }), "{st:?}");
+
+    let main = h.e.clearinghouse_state(A);
+    let x = h.e.clearinghouse_state_in(A, "xyz");
+    assert_eq!(main.cross_margin_summary.account_value, dec!(8300));
+    // Margin available: 8300 + 700 + the xyz cross value − the xyz maintenance.
+    let available =
+        dec!(9000) + x.cross_margin_summary.account_value - x.cross_maintenance_margin_used;
+    let meta = assets().into_iter().find(|a| a.coin == XYZ).expect("xyz");
+    let liq = rules::liquidation_px(&meta, dec!(-0.1), dec!(25370), available).expect("short");
+    assert_eq!(x.asset_positions[0].liquidation_px, Some(liq));
+    // The xyz balance alone would put it near 35000; the pool puts it past 120000.
+    assert!(liq > dec!(120000), "{liq}");
+
+    // Just short of it nothing happens; past it the pooled check fails, the spot bid is canceled
+    // with the perp orders, and the position is closed.
+    let below = (liq - dec!(100)).round_dp(0);
+    h.e.set_mark(XYZ, below);
+    assert_eq!(h.status(A, bid), OrderStatus::Open);
+    let above = (liq + dec!(100)).round_dp(0);
+    let fx = h.e.set_mark(XYZ, above);
+    assert!(
+        fx.iter().any(|e| matches!(e, Effect::Liquidation { .. })),
+        "{fx:?}"
+    );
+    assert_eq!(h.status(A, bid), OrderStatus::LiquidatedCanceled);
+}
+
+/// A standard account keeps one check per dex: the same position on xyz is liquidated on the
+/// xyz balance alone.
+#[test]
+fn a_standard_account_is_liquidated_per_dex() {
+    let mut h = harness();
+    assert_eq!(
+        transfer(&mut h, perp(""), perp("xyz"), dec!(1000)),
+        CommandOutcome::Default
+    );
+    let (st, _) = h.place(A, limit(XYZ, Side::Ask, dec!(25300), dec!(0.1), Tif::Ioc));
+    assert!(matches!(st, PlaceStatus::Filled { .. }), "{st:?}");
+    let x = h.e.clearinghouse_state_in(A, "xyz");
+    let available = x.cross_margin_summary.account_value - x.cross_maintenance_margin_used;
+    let meta = assets().into_iter().find(|a| a.coin == XYZ).expect("xyz");
+    let liq = rules::liquidation_px(&meta, dec!(-0.1), dec!(25370), available).expect("short");
+    assert_eq!(x.asset_positions[0].liquidation_px, Some(liq));
+    assert!(liq < dec!(40000), "{liq}");
+}

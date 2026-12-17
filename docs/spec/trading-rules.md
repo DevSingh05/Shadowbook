@@ -859,10 +859,47 @@ Verified [LIVE] to all printed digits (10 decimals) on standard-mode accounts:
   collateral than its notional) [LIVE].
 - For cross it is an estimate that moves with every other position and with funding [DOCS].
 - Accounts in `unifiedAccount` / `portfolioMargin` mode do **not** follow this formula from
-  `clearinghouseState` alone: their collateral is the spot balance. [LIVE] a unified account showed
-  a perp `accountValue` of 334.41 but a `liquidationPx` consistent with its 419.34 spot USDC.
-  Shadowbook accounts should be standard mode (`userAbstraction` → `"disabled"`; `"default"` was
-  also seen live on a standard-behaving account).
+  one dex's `clearinghouseState` alone: their collateral is the spot balance. [LIVE] a unified
+  account showed a perp `accountValue` of 334.41 but a `liquidationPx` consistent with its 419.34
+  spot USDC. See 11.2a.
+
+### 11.2a Unified accounts: one cross check over every USDC dex
+
+[LIVE] 2026-12-17: 16 `unifiedAccount` accounts (of 120 leaderboard addresses with positions; 6
+more were `portfolioMargin`), each read with `spotClearinghouseState` and the `clearinghouseState`
+of all 11 perp dexes in one concurrent burst. For every one of the 95 cross positions with a
+`liquidationPx` (first dex and `xyz`), the price solves the 11.2 equation with
+
+```
+margin_available = spot USDC total − Σ isolated marginUsed (every dex) − Σ crossMaintenanceMarginUsed (every dex)
+```
+
+to 1e-6, other positions held at their marks. So:
+
+- The spot USDC `total` of a unified account is the whole balance: cash, the uPnL of every dex's
+  positions and the isolated margins. Removing the isolated margins leaves the pooled cross equity.
+- The cross check is one pool over the first dex and every builder dex whose `collateralToken` is
+  0 (`xyz`, `mkts`, `io`, `abcd`, `para` on 2026-12-17; `flx`, `vntl`, `km` use USDH, `hyna` USDE,
+  `cash` USDT0, and keep their own check). A position on `xyz` and one on the first dex share one
+  `margin_available`.
+- The first attempt, `spot USDC total − crossMaintenanceMarginUsed` of the first dex only, matched
+  the 9 accounts with nothing on builder dexes and missed the other 7 by exactly the other dexes'
+  maintenance plus the isolated margins.
+- Spot USDC `hold` is `max(Σ cross totalMarginUsed, Σ cross totalNtlPos / 10) + Σ isolated
+  marginUsed`, sums over every dex (the transfer requirement of 10.1, pooled), to the cent on 10
+  of the 16 accounts; per-dex maxima miss two of them. Of the other 6, three had open perp orders,
+  and three with no open orders at all held 154k, 344k and 785k more; that part is unexplained.
+  The perp `accountValue` each dex reports for a unified account does not follow from the
+  balance either. Neither is modelled.
+
+Shadowbook (`policy::UNIFIED_CROSS_POOL`): a unified account's cross liquidation check, its
+`liquidationPx` and its liquidation scope cover the first dex, every USDC builder dex it holds a
+balance or position on, and the spot USDC its open orders hold. A pooled liquidation cancels the
+account's spot orders with its perp orders, closes the cross positions of every pooled dex, and a
+backstop zeroes every pooled balance and the spot USDC. That a liquidation closes the positions of
+every pooled dex at once is inferred from the shared check; no unified multi-dex liquidation was
+in the sample. Order margin checks stay per dex: a unified account still funds a builder dex with
+`sendAsset` before trading there.
 
 ### 11.3 Process
 
@@ -1184,8 +1221,8 @@ Three decisions the engine design should make early, because they change data st
   only cash (`totalRawUsd`), `szi`, `entryPx`, leverage setting and isolated `rawUsd` are state.
 - **Two price feeds per asset are required**: mark (margin, PnL, liquidation, triggers) and oracle
   (funding). They differed by 0.05% on BTC and 1.3% on INIT in the live snapshot.
-- **Accounts are standard mode.** Unified-account semantics move the collateral into the spot
-  balance and break every identity in section 12.
+- **Unified accounts** move the collateral into the spot balance and break the per-dex identities
+  of section 12; their liquidation check is pooled (11.2a).
 
 ---
 
