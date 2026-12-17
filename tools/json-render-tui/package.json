@@ -12,7 +12,7 @@
   "dependencies": {
     "@json-render/core": "0.24.0",
     "@json-render/tui": "0.24.0",
-    "tui": "0.2.1",
+    "tui": "0.5.0",
     "zod": "4.6.7"
   },
   "private": true,
