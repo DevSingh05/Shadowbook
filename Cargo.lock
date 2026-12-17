@@ -2753,6 +2753,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "shadowbook-bench"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "futures-util",
+ "reqwest",
+ "serde_json",
+ "shadowbook-signing",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+]
+
+[[package]]
 name = "shadowbook-core"
 version = "0.1.0"
 dependencies = [
