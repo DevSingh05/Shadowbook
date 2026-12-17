@@ -978,7 +978,7 @@ accounts they liquidated, `orderStatus` of the liquidation orders]:
 - **Truncation, not rounding to nearest** (2026-12-17). The STRK/ARB pair of account `0x4af2…`
   (1796627421861: STRK short 450000 taken at 0.0685, mark 0.06663; ARB long 135000 at 0.10588,
   mark 0.10896) looked 2e-4 apart: rounded to nearest, STRK needs a share in [0.027988, 0.028138]
-  and ARB one in [0.028262, 0.028354]. Truncated, STRK needs [0.028065, 0.028216) and ARB
+  and ARB one in [0.028262, 0.028354]. Truncated, STRK needs [0.028065, 0.0282155) and ARB
   (0.028175, 0.028267], which overlap: a share of 0.0282 gives 0.068508966 → 0.0685 and
   0.105887328 → 0.10588. Over all ten multi-position backstops on record, one share fits each
   only under truncation; rounding half-up, half-even or up leaves five of them without one. The
