@@ -2638,18 +2638,29 @@ impl Session {
         Ok(value)
     }
 
+    /// POSTs `body`. A `429` (the server's per-IP rate limit, shared by every client on the
+    /// machine, or an injected fault) was not processed, so it is sent again after a second, up
+    /// to [`RATE_LIMIT_RETRIES`] times; the bucket refills 20 weight a second.
     async fn post(&self, path: &str, body: &Value, admin: bool) -> Result<(u16, Value), String> {
-        let mut req = self.http.post(format!("{}{path}", self.cfg.url)).json(body);
-        if admin && let Some(token) = &self.cfg.admin_token {
-            req = req.bearer_auth(token);
+        let mut attempt = 0;
+        loop {
+            let mut req = self.http.post(format!("{}{path}", self.cfg.url)).json(body);
+            if admin && let Some(token) = &self.cfg.admin_token {
+                req = req.bearer_auth(token);
+            }
+            let r = req.send().await.map_err(unreachable_server)?;
+            let status = r.status().as_u16();
+            let text = r.text().await.map_err(|e| e.to_string())?;
+            if status == 429 && attempt < RATE_LIMIT_RETRIES {
+                attempt += 1;
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                continue;
+            }
+            return Ok((
+                status,
+                serde_json::from_str(&text).unwrap_or(Value::String(text)),
+            ));
         }
-        let r = req.send().await.map_err(unreachable_server)?;
-        let status = r.status().as_u16();
-        let text = r.text().await.map_err(|e| e.to_string())?;
-        Ok((
-            status,
-            serde_json::from_str(&text).unwrap_or(Value::String(text)),
-        ))
     }
 
     async fn info(&self, body: Value) -> Result<Value, String> {
@@ -3072,9 +3083,19 @@ fn unreachable_server(e: reqwest::Error) -> String {
     format!("cannot reach Shadowbook ({e}); is `shadowbook serve` running?")
 }
 
+/// How many times a `429` is retried, a second apart, before the tool reports it.
+const RATE_LIMIT_RETRIES: u32 = 5;
+
 fn check(status: u16, value: &Value) -> Result<(), String> {
     if (200..300).contains(&status) {
         Ok(())
+    } else if status == 429 {
+        Err(format!(
+            "rate limited (HTTP 429), still after {RATE_LIMIT_RETRIES} retries a second apart: \
+             the server applies mainnet's limit of 1200 request weight a minute per IP, and every \
+             bot and agent on this machine shares it. Nothing was done; wait and call again, \
+             make fewer calls, or start the server with --no-rate-limit"
+        ))
     } else {
         let detail = value.get("error").unwrap_or(value);
         Err(format!("HTTP {status}: {detail}"))
