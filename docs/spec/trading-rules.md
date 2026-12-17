@@ -834,15 +834,39 @@ Verified [LIVE] to all printed digits (10 decimals) on standard-mode accounts:
    fixture; the spelling nautilus_trader's Hyperliquid adapter parses from mainnet fills).
 
 Docs wording for step 1: "The orders are for the full size of the position" (below the 100k rule).
-For a cross account with several positions, which position goes first is not documented — UNVERIFIED.
+Seen on mainnet [LIVE, 2026-12-16, public `userFills` of the HLP vault's children and of the
+accounts they liquidated, `orderStatus` of the liquidation orders]:
+
+- **Every position at once.** Account `0x4a82…6ee2` held five cross shorts (BTC, ETH, XRP, VVV,
+  ZEC; 25k USDC in all). One liquidation sent five `LiquidationMarket` orders in the same block,
+  consecutive oids in asset-index order (0, 1, 25, 178, 214), each for the whole position, though
+  ETH alone (9568 USDC) would have restored the account. Shadowbook sends every position of the
+  scope, by asset id, in one pass.
+- **20% of a large position:** kPEPE short of 76,962,076 (about 285k USDC): `origSz` 15,392,415,
+  exactly a fifth.
+- **The bound:** `limitPx` is about 1.2× the fill's `markPx` for a buy (BTC 53679 over 44733,
+  PUMP 0.002933 over 0.002443, kPEPE 0.004456 over 0.003711); Shadowbook bounds at ±20% of the
+  mark. The order is `orderType` `"Market"`, `tif` `"LiquidationMarket"`, `reduceOnly` true.
+- **Book liquidation fills** read like any close: `dir` `"Close Short"`, `crossed` true, and the
+  liquidated user pays the taker fee (0.045% on all five orders above).
+- **Backstop fills** carry `method` `"backstop"`, `fee` `"0.0"`, and `dir`
+  `"Liquidated Cross Short"`, `"Liquidated Isolated Long"` and so on, on both sides (the
+  liquidator's fill repeats the liquidated position's description). The liquidated user's side is
+  `crossed` false, the liquidator's true.
+- **Backstop price:** not the mark. Account `0x0b69…26f2` (cross BTC and ETH shorts) was taken at
+  47102.1 over mark 46618.0 and 1459.2 over 1444.2: both 1.010385× the mark. That is the mark
+  moved against the trader by the share of notional the remaining equity covers, so the closes
+  themselves use up the equity and the trader keeps nothing. Shadowbook prices a backstop that
+  way (`policy::backstop_px`, rounded to the price decimals; any rounding residue is written off).
+  A second account (STRK short and ARB long) gave 1.02807× and 0.97173×, close to but not exactly
+  one share, so the venue's split across positions is not fully pinned down. A scope with
+  negative equity is closed at the mark and deleveraged (step 4).
 
 Traces left behind:
 
 - Fills carry a `liquidation` object: `{"liquidatedUser":"0x…","markPx":"84.955","method":"market"}`
   on **both** sides of the fill [LIVE fixture: seen on the maker counterparty]. `method` is
-  `"market"` for book liquidation; `"backstop"` for backstop is UNVERIFIED (recalled).
-- The liquidated user's fill `dir` is expected to read `"Liquidated Cross Long"` /
-  `"Liquidated Isolated Short"` etc. — UNVERIFIED (recalled; not in the fixtures).
+  `"market"` for book liquidation and `"backstop"` for backstop [LIVE, above].
 - The user's open orders are canceled with status `liquidatedCanceled` [DOCS status table].
 - Web-socket `userEvents` has a `liquidation` event (`lid`, `liquidator`, `liquidated_user`,
   `liquidated_ntl_pos`, `liquidated_account_value`) [RS types]; see the ws spec.
@@ -1114,8 +1138,9 @@ Closing these needs a testnet capture with a funded throwaway key (same route as
 4. ~~Is an oversized reduce-only order rejected or clipped (2.4)?~~ Clipped (testnet probe P1).
 5. Does the server use the request's `p` for `isMarket: true` triggers, or its own 10% bound (2.3)?
 6. Is the opening fee of an isolated position taken from the isolated margin (11.4)?
-7. Order in which a multi-position cross account is liquidated; `method` value for backstop;
-   liquidated-side `dir` strings (11.3).
+7. Answered 2026-12-16 from mainnet fills (11.3): every position at once by asset id,
+   `"backstop"`, `"Liquidated Cross Long"` style `dir` for backstops only. Still open: the exact
+   split of a multi-position backstop's price shift.
 8. `dir` strings for position flips and liquidations (12, 11.3).
 9. IP limiter: real bucket size and whether `userRole` really weighs 60 (13.1); `/exchange`
    response under an IP-limit breach.

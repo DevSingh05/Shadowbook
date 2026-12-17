@@ -2998,8 +2998,10 @@ impl Engine {
         self.next_tid += 1;
         let dir = match &liquidation {
             Some(l) if l.method == LiquidationMethod::Adl => policy::ADL_DIR.to_string(),
-            Some(l) => policy::liquidation_dir(l.isolated, start_position > zero),
-            None => change.dir,
+            Some(l) if l.method == LiquidationMethod::Backstop => {
+                policy::liquidation_dir(l.isolated, start_position > zero)
+            }
+            _ => change.dir,
         };
         let fill = Fill {
             coin,

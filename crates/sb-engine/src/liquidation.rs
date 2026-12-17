@@ -5,11 +5,13 @@
 //! equity is below its maintenance margin. A liquidatable account first has its open orders
 //! canceled (`liquidatedCanceled`), then:
 //!
-//! - below `2/3` of maintenance the backstop takes the positions at the mark and the remaining
-//!   margin (the cross balance, or the isolated margin) is zeroed;
-//! - otherwise each position is sent to the mirrored book as a market order, 20% of it when it is
-//!   larger than the partial threshold and the account is not in its 30 s cooldown; what the book
-//!   cannot absorb inside the slippage bound goes to the backstop.
+//! - below `2/3` of maintenance the backstop takes the positions at their marks moved against the
+//!   trader by the share of notional the equity covers, so the trader keeps nothing, and any
+//!   residue of the remaining margin (the cross balance, or the isolated margin) is zeroed;
+//! - otherwise every position is sent to the mirrored book as a market order in the same pass, by
+//!   asset id, 20% of it when it is larger than the partial threshold and the account is not in
+//!   its 30 s cooldown; what the book cannot absorb inside the slippage bound goes to the
+//!   backstop.
 //!
 //! A backstop of a scope whose equity is negative first auto-deleverages: each position is closed
 //! at the mark against the paper accounts holding the opposite side, best ADL rank first (see
@@ -100,9 +102,14 @@ impl Engine {
             })
             .map(|(c, p)| (c.clone(), p.szi, p.szi.abs() * self.mark_or_entry(c, p)))
             .collect();
-        if policy::LIQ_LARGEST_FIRST {
-            out.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
-        }
+        // By asset id, as mainnet orders them (`policy`, "Order of a multi-position cross
+        // liquidation").
+        out.sort_by_key(|(c, _, _)| {
+            (
+                self.assets.get(c).map_or(u32::MAX, |m| m.asset_id),
+                c.clone(),
+            )
+        });
         out
     }
 
@@ -157,13 +164,15 @@ impl Engine {
             adjustment += adj;
             method = LiquidationMethod::Backstop;
         } else {
+            // Every position of the scope gets its order in the same pass.
+            let in_cooldown = self
+                .accounts
+                .get(addr)
+                .and_then(|a| a.liq_cooldown_until)
+                .is_some_and(|t| self.now < t);
+            let mut any_partial = false;
             for (coin, szi, pos_ntl) in self.scope_positions(addr, &scope) {
                 let mark = self.reference_px(&coin).unwrap_or(pos_ntl / szi.abs());
-                let in_cooldown = self
-                    .accounts
-                    .get(addr)
-                    .and_then(|a| a.liq_cooldown_until)
-                    .is_some_and(|t| self.now < t);
                 let sz_decimals = self.assets.get(&coin).map_or(0, |m| m.sz_decimals);
                 let mut sz = szi.abs();
                 let mut partial = false;
@@ -185,15 +194,12 @@ impl Engine {
                     method = LiquidationMethod::Backstop;
                     break;
                 }
-                if partial {
-                    let until = self.now.saturating_add(policy::LIQ_COOLDOWN_MS);
-                    if let Some(a) = self.accounts.get_mut(addr) {
-                        a.liq_cooldown_until = Some(until);
-                    }
-                    break;
-                }
-                if !self.liquidatable(addr, &scope) {
-                    break;
+                any_partial |= partial;
+            }
+            if any_partial {
+                let until = self.now.saturating_add(policy::LIQ_COOLDOWN_MS);
+                if let Some(a) = self.accounts.get_mut(addr) {
+                    a.liq_cooldown_until = Some(until);
                 }
             }
             if policy::WRITE_OFF_NEGATIVE_AFTER_LIQUIDATION {
@@ -258,14 +264,24 @@ impl Engine {
         let zero = Decimal::ZERO;
         let dex = scope_dex(scope);
         let cash_start = self.accounts.get(addr).map_or(zero, |a| a.cash_of(&dex));
-        let adl = self
-            .scope_figures(addr, scope)
-            .is_some_and(|(equity, _, _)| policy::adl_applies(equity));
+        let figures = self.scope_figures(addr, scope);
+        let adl = figures.is_some_and(|(equity, _, _)| policy::adl_applies(equity));
+        // The share of notional the scope's equity covers: each position is taken that far
+        // beyond its mark ([`policy::backstop_px`]).
+        let share = figures
+            .filter(|(_, _, ntl)| *ntl > zero)
+            .map_or(zero, |(equity, _, ntl)| equity / ntl);
         let isolated = matches!(scope, Scope::Isolated(_));
         let mut closed = zero;
         for (coin, szi, ntl) in self.scope_positions(addr, scope) {
             let mark = self.reference_px(&coin).unwrap_or(ntl / szi.abs());
             let long = szi > zero;
+            let sz_decimals = self.assets.get(&coin).map_or(0, |m| m.sz_decimals);
+            let px = if adl {
+                mark
+            } else {
+                policy::backstop_px(long, mark, share, sz_decimals)
+            };
             let side = if long { Side::Ask } else { Side::Bid };
             let liquidation = OrderLiquidation {
                 method: LiquidationMethod::Backstop,
@@ -273,7 +289,7 @@ impl Engine {
                 isolated,
                 liquidated_user: None,
             };
-            let order = self.system_order(addr, &coin, side, mark, szi.abs(), liquidation, fx);
+            let order = self.system_order(addr, &coin, side, px, szi.abs(), liquidation, fx);
             let hash = format!("0x{:064x}", self.take_seq());
             let now = self.now;
             let mut left = szi.abs();
@@ -295,14 +311,16 @@ impl Engine {
                     };
                     let cp_order =
                         self.system_order(&cp, &coin, side.opposite(), mark, q, cp_liq, fx);
-                    self.fill(order.oid, mark, q, true, false, now, &hash, None, fx);
+                    self.fill(order.oid, mark, q, false, false, now, &hash, None, fx);
                     self.fill(cp_order.oid, mark, q, false, false, now, &hash, None, fx);
                     self.sweep_reduce_only(&cp, &coin, fx);
                     left -= q;
                 }
             }
             if left > zero {
-                self.fill(order.oid, mark, left, true, false, now, &hash, None, fx);
+                // [LIVE] the liquidated user's backstop fill is `crossed: false`, the
+                // liquidator's `true`.
+                self.fill(order.oid, px, left, false, false, now, &hash, None, fx);
             }
             closed += szi.abs() * mark;
         }

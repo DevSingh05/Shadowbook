@@ -2,6 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
+- Liquidations follow what mainnet fills show: a book liquidation sends every position of the account in one pass, by asset id (it used to send the largest first and stop once healthy), bounds its orders at 20% of the mark (was 10%), and its fills read `Close Long` / `Close Short` with the taker fee (they read `Liquidated Cross Long`). Backstop fills keep the `Liquidated …` direction, are `crossed: false` on the liquidated side, and are priced at the mark moved against the trader by the share of notional the equity covers, so the trader's equity goes in the closes instead of a balance adjustment.
 - Replays charge funding: for hours the recording has no settlement for, the engine samples the premium every 5 s from the replayed book's impact prices and settles `(P + clamp(0.0001 − P, ±0.0005)) / 8`, capped at 0.5%/h, a minute after the hour (`replay_funding`, on by default in replays; `--no-replay-funding`). Before, a replay over websocket recordings paid no funding at all.
 - Spot tokens with no USDC pair (mainnet: `AXL`, `STHYPE` against `USDH`, `RUBT` against `USDT0`) are valued through their quote's USDC pair in `portfolio` and account value; they counted as 0 before.
 - A vault withdrawal the vault's free margin cannot cover first cancels the vault's open orders with status `vaultWithdrawalCanceled`, as the info docs describe; it was refused while orders held the margin.

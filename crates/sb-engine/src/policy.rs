@@ -797,10 +797,14 @@ pub const LIQ_COOLDOWN_MS: u64 = 30_000;
 pub fn below_backstop(equity: Usd, maintenance: Usd) -> bool {
     equity * dec!(3) < maintenance * dec!(2)
 }
-/// Slippage bound of a book liquidation's market order around the mark. Not documented; the
-/// TP/SL market bound is reused. What the book cannot fill inside it goes to the backstop.
-pub const LIQ_SLIPPAGE: Decimal = dec!(0.1);
-/// `method` of a backstop liquidation fill (section 11.3: recalled).
+/// Slippage bound of a book liquidation's market order around the mark. Not documented. [LIVE]
+/// `LiquidationMarket` orders' `limitPx` over the fills' `markPx`: BTC 53679 / 44733 = 1.19999,
+/// PUMP 0.002933 / 0.002443 = 1.2006, kPEPE 0.004456 / 0.003711 = 1.2008 (2026-12-16); the small
+/// excess suggests the bound is taken from a price other than the mark. What the book cannot
+/// fill inside it goes to the backstop.
+pub const LIQ_SLIPPAGE: Decimal = dec!(0.2);
+/// `method` of a backstop liquidation fill (section 11.3). nautilus_trader's Hyperliquid adapter
+/// parses `liquidation.method` as `market` or `backstop` (`HyperliquidLiquidationMethod`).
 pub const BACKSTOP_METHOD: &str = "backstop";
 /// `orderType` and `tif` of a liquidation order. `LiquidationMarket` is a live `tif` value
 /// (`info.md` 5.4); the `orderType` that goes with it is not captured.
@@ -811,7 +815,10 @@ pub const LIQUIDATION_TIF: &str = "LiquidationMarket";
 /// in the spec; Shadowbook names no real address.
 pub const LIQUIDATOR_ADDRESS: &str = "0x0000000000000000000000000000000000000000";
 
-/// The liquidated account's fill `dir` (section 11.3: recalled).
+/// The liquidated account's fill `dir` in a backstop liquidation, which the liquidator's fill
+/// repeats. [LIVE] HLP liquidator children's fills with `method` `backstop` read
+/// `"Liquidated Cross Short"`, `"Liquidated Isolated Long"` and so on, as do the liquidated
+/// users' own. A book (`market`) liquidation fill reads like any other: `"Close Short"`.
 pub fn liquidation_dir(isolated: bool, was_long: bool) -> String {
     format!(
         "Liquidated {} {}",
@@ -820,10 +827,11 @@ pub fn liquidation_dir(isolated: bool, was_long: bool) -> String {
     )
 }
 
-/// Order in which a multi-position cross account is liquidated (open question 7): largest
-/// notional first, ties by coin name; the account is re-checked after each position and the
-/// liquidation stops once it is above maintenance again.
-pub const LIQ_LARGEST_FIRST: bool = true;
+// Order of a multi-position cross liquidation (open question 7). [LIVE] mainnet account
+// 0x4a82…6ee2 at 1797469329702: one liquidation order per position, all in the same block with
+// consecutive oids in asset-index order (BTC 0, ETH 1, XRP 25, VVV 178, ZEC 214), each for the
+// whole position, although ETH (9568 USDC) was the largest and closing it alone would have
+// restored the account. Shadowbook does the same: every position of the scope, by asset id.
 
 /// Which open orders a liquidation cancels (`liquidatedCanceled`, section 11.3): every open order
 /// for a cross liquidation, the coin's orders for an isolated one.
@@ -889,6 +897,20 @@ pub fn adl_rank(
     }
     let pnl = if long { mark / entry } else { entry / mark };
     Some(pnl * notional / account_value)
+}
+
+/// Price at which the backstop takes a position: the mark moved against the trader by
+/// `share = equity / notional` of the whole scope, so that the scope's equity is used up by the
+/// closes themselves, rounded to the asset's price decimals (`6 − szDecimals`, no significant-
+/// figure limit). [LIVE] account 0x0b69…26f2 backstopped at 1796560316892 with BTC and ETH
+/// shorts: fills at 47102.1 over mark 46618.0 and 1459.2 over mark 1444.2, both `1.010385`. A
+/// non-positive equity gives the mark.
+pub fn backstop_px(long: bool, mark: Px, share: Decimal, sz_decimals: u32) -> Px {
+    if share <= Decimal::ZERO {
+        return mark;
+    }
+    let sign = if long { -Decimal::ONE } else { Decimal::ONE };
+    (mark * (Decimal::ONE + sign * share)).round_dp(6u32.saturating_sub(sz_decimals))
 }
 
 /// `method` of an ADL counterparty's fill. Not in the spec: Shadowbook's own spelling.
