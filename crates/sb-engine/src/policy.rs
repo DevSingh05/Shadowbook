@@ -893,7 +893,8 @@ pub fn adl_rank(
 
 /// `method` of an ADL counterparty's fill. Not in the spec: Shadowbook's own spelling.
 pub const ADL_METHOD: &str = "adl";
-/// `dir` of an ADL counterparty's fill. Recalled, UNVERIFIED (no fixture has an ADL fill).
+/// `dir` of an ADL counterparty's fill. No fixture has one; nautilus_trader's Hyperliquid adapter
+/// parses the same spelling from mainnet fills (`HyperliquidFillDirection::AutoDeleveraging`).
 pub const ADL_DIR: &str = "Auto-Deleveraging";
 
 // ---------------------------------------------------------------------------------------------

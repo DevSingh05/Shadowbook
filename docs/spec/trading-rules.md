@@ -830,7 +830,8 @@ Verified [LIVE] to all printed digits (10 decimals) on standard-mode accounts:
    The maintenance margin is **not returned** in a backstop liquidation.
 4. **ADL.** If an account or isolated position goes negative, opposite-side traders are ranked by
    `(mark_price / entry_price) × (notional_position / account_value)` and closed at the previous
-   mark price [DOCS "Auto-deleveraging"].
+   mark price [DOCS "Auto-deleveraging"]. The counterparty's fill has `dir` `"Auto-Deleveraging"` (no
+   fixture; the spelling nautilus_trader's Hyperliquid adapter parses from mainnet fills).
 
 Docs wording for step 1: "The orders are for the full size of the position" (below the 100k rule).
 For a cross account with several positions, which position goes first is not documented — UNVERIFIED.
