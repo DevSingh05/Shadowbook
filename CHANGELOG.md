@@ -2,6 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
+- Freqtrade 2026.11 runs live (futures, isolated) against Shadowbook with only a ccxt URL override in its config: `tools/compat/freqtrade` (`run.sh`, `ft_flow.py`, a probe strategy) drives it through entries, leverage, stoploss on exchange, an added entry, a partial exit, a restart, a strategy session and funding, and reconciles its trades with Shadowbook's fills. No Shadowbook change was needed; the stop-cancel errors Freqtrade logs come from mainnet behaviour (`reduceOnlyCanceled`). Guides: `docs/quickstart/freqtrade.md`, `docs/compat/freqtrade.md`.
 - Support sub-accounts: `createSubAccount` (deterministic addresses, mainnet's 10 to 80 allowance, optional $100k volume rule), `subAccountModify`, `subAccountTransfer` (micro-USD), `subAccountSpotTransfer`, `usdClassTransfer` with ` subaccount:`, trading for a sub-account through `vaultAddress` by its master or the master's agents, and the `subAccounts` and `userRole` reads.
 - Add prop-firm challenge rules per account (`POST`/`GET /shadowbook/accounts/<addr>/rules`): max daily loss and max drawdown in USDC close positions (what the book cannot absorb is sent again every second) and lock the account to reduce-only on a breach; a profit target marks the challenge passed.
 - Step through books on the strategy clock. The bundled SDK backtest produces reproducible session files.
