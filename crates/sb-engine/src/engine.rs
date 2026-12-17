@@ -1648,7 +1648,12 @@ impl Engine {
             let cap = policy::OPEN_ORDER_BASE_CAP
                 .saturating_add(extra)
                 .min(policy::OPEN_ORDER_HARD_CAP);
-            if open >= cap || (open >= policy::OPEN_ORDER_BASE_CAP && req.reduce_only) {
+            // "When an order is placed with at least 1000 other open orders by the same user, it
+            // will be rejected if it is reduce-only or a trigger order" (rate-limits docs).
+            let is_trigger = matches!(req.kind, OrderKind::Trigger { .. });
+            if open >= cap
+                || (open >= policy::OPEN_ORDER_BASE_CAP && (req.reduce_only || is_trigger))
+            {
                 return Err(RejectReason::TooManyOpenOrders);
             }
         }

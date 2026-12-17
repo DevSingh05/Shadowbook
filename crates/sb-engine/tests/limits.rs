@@ -176,6 +176,61 @@ fn max_order_value_rejects_with_the_cap() {
 }
 
 // =============================================================================================
+// 5 / 13.3 Open-order cap
+// =============================================================================================
+
+/// "When an order is placed with at least 1000 other open orders by the same user, it will be
+/// rejected if it is reduce-only or a trigger order" (rate-limits docs). With $5M of volume the
+/// cap is 1001, so a plain limit order still fits where a trigger order does not.
+#[test]
+fn trigger_orders_are_refused_at_1000_open_orders() {
+    let mut h = H::new();
+    h.open(A, dec!(10000000));
+    with_volume(&mut h, &[], Some(dec!(5000000)));
+    for i in 0..1000u32 {
+        let px = dec!(50000) - Decimal::from(i);
+        h.resting(A, limit(BTC, Side::Bid, px, dec!(0.001), Tif::Gtc));
+    }
+    let stop_buy = OrderRequest {
+        kind: OrderKind::Trigger {
+            is_market: true,
+            trigger_px: dec!(65000),
+            tpsl: Tpsl::Sl,
+        },
+        ..limit(BTC, Side::Bid, dec!(65000), dec!(0.001), Tif::Gtc)
+    };
+    assert_eq!(h.err(A, stop_buy.clone()), policy::ERR_TOO_MANY_OPEN_ORDERS);
+    let reduce_only = OrderRequest {
+        reduce_only: true,
+        ..limit(BTC, Side::Ask, dec!(60000), dec!(0.001), Tif::Gtc)
+    };
+    assert_eq!(h.err(A, reduce_only), policy::ERR_TOO_MANY_OPEN_ORDERS);
+    // The 1001st plain order fits the volume-raised cap; the next one does not.
+    h.resting(A, limit(BTC, Side::Bid, dec!(48000), dec!(0.001), Tif::Gtc));
+    assert_eq!(
+        h.err(A, limit(BTC, Side::Bid, dec!(47999), dec!(0.001), Tif::Gtc)),
+        policy::ERR_TOO_MANY_OPEN_ORDERS
+    );
+    // Below 1000 open orders a trigger order rests again.
+    let first = h.e.open_orders(A)[0].oid;
+    let (o, _) = h.cmd(
+        A,
+        Command::Cancel {
+            cancels: vec![(BTC.into(), first)],
+        },
+    );
+    assert_eq!(o, CommandOutcome::Cancel(vec![CancelStatus::Success]));
+    let (o, _) = h.cmd(
+        A,
+        Command::Cancel {
+            cancels: vec![(BTC.into(), h.e.open_orders(A)[0].oid)],
+        },
+    );
+    assert_eq!(o, CommandOutcome::Cancel(vec![CancelStatus::Success]));
+    h.resting(A, stop_buy);
+}
+
+// =============================================================================================
 // 4.3 Open-interest caps
 // =============================================================================================
 

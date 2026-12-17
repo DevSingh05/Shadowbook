@@ -332,7 +332,9 @@ orders in those coins; a paper account cannot move real OI.
 | Unified / portfolio-margin accounts | 50,000 user actions per day | [DOCS "Account abstraction modes"] |
 
 Rejection string for the open-order cap is UNVERIFIED. Whether the cap counts untriggered trigger
-orders and bracket children is UNVERIFIED.
+orders and bracket children is UNVERIFIED. Shadowbook counts untriggered trigger orders and refuses
+a trigger order (reduce-only or not) and any reduce-only order once 1000 orders are open, even when
+volume has raised the cap above 1000 (test `trigger_orders_are_refused_at_1000_open_orders`).
 
 ---
 
