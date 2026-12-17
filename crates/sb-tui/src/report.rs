@@ -31,7 +31,8 @@ pub struct AccountReport {
     pub max_drawdown: f64,
     /// The same as a share of that peak, in percent.
     pub max_drawdown_pct: f64,
-    /// Fill rows (an order's fills at one moment count once).
+    /// Fills, as `userFills` lists them (an order eaten by several trades at one moment fills
+    /// in several pieces, each counted).
     pub fills: usize,
     /// Notional traded, in USDC.
     pub volume: f64,
@@ -440,7 +441,7 @@ fn account(model: &Model, a: &str, end: u64) -> Option<AccountReport> {
     let mut by = [0.0_f64; 5];
     let mut coins = BTreeSet::new();
     for r in model.fills_of(a) {
-        fills += 1;
+        fills += r.pieces;
         let ntl = f(r.px * r.sz);
         volume += ntl;
         fees += f(r.fee);

@@ -16,7 +16,9 @@ fn report_matches_the_demo_session() {
     assert_eq!(r.accounts.len(), 2);
     let a = &r.accounts[0];
     assert!(a.account.starts_with("0x4d9b"), "busiest account first");
-    assert_eq!(a.fills, 8);
+    // 14 fills as userFills lists them; scope shows them as 8 rows (an order's pieces at one
+    // moment merged).
+    assert_eq!(a.fills, 14);
     assert_eq!(a.coins, vec!["BTC".to_string()]);
     assert!((a.start_equity - 10_000.0).abs() < 1e-6);
     assert!((a.pnl - (a.end_equity - a.start_equity)).abs() < 1e-5);
@@ -50,7 +52,7 @@ fn report_matches_the_demo_session() {
     assert!(text.contains("queue~"), "{text}");
     assert!(text.contains("~ estimated"));
     let json = serde_json::to_value(&r).unwrap();
-    assert_eq!(json["accounts"][0]["fills"], 8);
+    assert_eq!(json["accounts"][0]["fills"], 14);
     assert!(json["accounts"][0]["winRatePct"].is_number());
     assert_eq!(json["accounts"][0]["trips"], 2);
     assert_eq!(json["accounts"][0]["tripWinRatePct"], 50.0);
