@@ -938,7 +938,8 @@ positions it stays inside the position's margin [DOCS].
 Closing trades: `closedPnl = side × (fill px − entryPx) × closed sz`, gross of fees (7.2); the fee
 is reported separately in `fee`. Opening trades: `closedPnl "0.0"`. `dir` values in the fixtures [LIVE]: `"Open Long"`,
 `"Open Short"`, `"Close Long"`, `"Close Short"`, and for spot `"Buy"` / `"Sell"`. A fill that flips
-a position is expected to read `"Long > Short"` / `"Short > Long"` — UNVERIFIED (recalled).
+a position reads `"Long > Short"` / `"Short > Long"` [LIVE: HLP Strategy A's `userFills`,
+2026-12-16, which also show `"Net Child Vaults"` for the parent vault netting its children].
 
 Empty account [LIVE]: all four summary numbers `"0.0"`, `crossMaintenanceMarginUsed "0.0"`,
 `withdrawable "0.0"`, `assetPositions []`.
@@ -1141,7 +1142,7 @@ Closing these needs a testnet capture with a funded throwaway key (same route as
 7. Answered 2026-12-16 from mainnet fills (11.3): every position at once by asset id,
    `"backstop"`, `"Liquidated Cross Long"` style `dir` for backstops only. Still open: the exact
    split of a multi-position backstop's price shift.
-8. `dir` strings for position flips and liquidations (12, 11.3).
+8. Answered 2026-12-16 (12, 11.3): flips read `"Long > Short"` / `"Short > Long"`.
 9. IP limiter: real bucket size and whether `userRole` really weighs 60 (13.1); `/exchange`
    response under an IP-limit breach.
 10. Funding cap: the docs say 0.5%/hour; never observed binding, so whether it clamps `F_hour`
