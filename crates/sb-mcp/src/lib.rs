@@ -21,7 +21,9 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
 pub mod outcomes;
+mod slim;
 mod tape;
+mod watch;
 
 /// Protocol revisions this server can speak, newest first.
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -34,7 +36,9 @@ HIP-4 outcome (prediction) markets: list_outcomes shows each question \
 with its Yes and No coins (#<n>), which trade in whole shares at prices between 0 and 1, paid \
 from spot USDC (transfer_usdc moves it). Use session_annotate to record why you made each \
 decision before the order; get_journal shows the notes next to the fills. The \
-shadowbook://rules resource lists the operator's limits and conventions.";
+shadowbook://rules resource lists the operator's limits and conventions. Instead of polling, \
+subscribe to shadowbook://orders, fills, account or journal: the server says when a fill lands \
+or an order changes state.";
 
 /// Where the server is and which key signs.
 #[derive(Debug, Clone)]
@@ -122,21 +126,47 @@ where
     W: AsyncWrite + Unpin,
 {
     let session = Session::new(cfg)?;
-    let mut lines = BufReader::new(reader).lines();
-    while let Some(line) = lines.next_line().await.map_err(|e| e.to_string())? {
-        if line.trim().is_empty() {
-            continue;
+    // Replies and pushed notifications (resource updates) share one writer.
+    let (out, mut queue) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    session.watch.set_sink(out.clone());
+    let read = async move {
+        let mut lines = BufReader::new(reader).lines();
+        let mut result = Ok(());
+        loop {
+            let line = match lines.next_line().await {
+                Ok(Some(line)) => line,
+                Ok(None) => break,
+                Err(e) => {
+                    result = Err(e.to_string());
+                    break;
+                }
+            };
+            if line.trim().is_empty() {
+                continue;
+            }
+            let reply = match serde_json::from_str::<Value>(&line) {
+                Ok(msg) => session.handle(&msg).await,
+                Err(e) => Some(rpc_error(
+                    &Value::Null,
+                    -32700,
+                    &format!("parse error: {e}"),
+                )),
+            };
+            if let Some(reply) = reply
+                && out.send(reply).is_err()
+            {
+                break;
+            }
         }
-        let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(msg) => session.handle(&msg).await,
-            Err(e) => Some(rpc_error(
-                &Value::Null,
-                -32700,
-                &format!("parse error: {e}"),
-            )),
-        };
-        if let Some(reply) = reply {
-            let mut text = reply.to_string();
+        // Closing every sender ends the writer once the queue is drained.
+        session.watch.stop();
+        drop(session);
+        drop(out);
+        result
+    };
+    let write = async {
+        while let Some(msg) = queue.recv().await {
+            let mut text = msg.to_string();
             text.push('\n');
             writer
                 .write_all(text.as_bytes())
@@ -144,8 +174,10 @@ where
                 .map_err(|e| e.to_string())?;
             writer.flush().await.map_err(|e| e.to_string())?;
         }
-    }
-    Ok(())
+        Ok::<(), String>(())
+    };
+    let (read, write) = tokio::join!(read, write);
+    read.and(write)
 }
 
 fn rpc_error(id: &Value, code: i64, message: &str) -> Value {
@@ -169,6 +201,8 @@ pub struct Session {
     meta: Mutex<std::collections::HashMap<String, (std::time::Instant, Value)>>,
     /// Public trade tapes kept for `get_order_flow`.
     tapes: tape::Tapes,
+    /// Resource subscriptions and the websocket that tells us when to push updates.
+    watch: watch::Watch,
 }
 
 /// How long a `meta` answer is reused. New listings appear within this.
@@ -214,7 +248,19 @@ impl Session {
             notes: Mutex::new(Vec::new()),
             meta: Mutex::new(Default::default()),
             tapes: Default::default(),
+            watch: Default::default(),
         })
+    }
+
+    /// The server's websocket URL.
+    fn ws_url(&self) -> String {
+        format!(
+            "{}/ws",
+            self.cfg
+                .url
+                .replacen("https://", "wss://", 1)
+                .replacen("http://", "ws://", 1)
+        )
     }
 
     /// The paper account's address (the master account, whose key signs).
@@ -255,7 +301,7 @@ impl Session {
                     "protocolVersion": version,
                     "capabilities": {
                         "tools": {"listChanged": false},
-                        "resources": {"listChanged": false, "subscribe": false},
+                        "resources": {"listChanged": false, "subscribe": true},
                         "prompts": {"listChanged": false},
                     },
                     "serverInfo": {
@@ -276,14 +322,16 @@ impl Session {
                 };
                 let (mime, text) = match uri {
                     RULES_URI => ("text/markdown", self.rules_text()),
-                    ACCOUNT_URI | JOURNAL_URI => {
-                        let tool = if uri == ACCOUNT_URI {
-                            "get_account"
-                        } else {
-                            "get_journal"
+                    ACCOUNT_URI | JOURNAL_URI | ORDERS_URI | FILLS_URI => {
+                        let tool = match uri {
+                            ACCOUNT_URI => "get_account",
+                            JOURNAL_URI => "get_journal",
+                            ORDERS_URI => "get_open_orders",
+                            _ => "get_user_fills",
                         };
                         match self.call_tool(tool, &json!({})).await {
                             Ok(mut v) => {
+                                slim::slim(tool, &mut v);
                                 v["paper"] = json!(true);
                                 ("application/json", v.to_string())
                             }
@@ -295,6 +343,21 @@ impl Session {
                     }
                 };
                 json!({"contents": [{"uri": uri, "mimeType": mime, "text": text}]})
+            }
+            "resources/subscribe" | "resources/unsubscribe" => {
+                let Some(uri) = params.get("uri").and_then(Value::as_str) else {
+                    return Some(rpc_error(id, -32602, &format!("{method} needs a uri")));
+                };
+                if !resource_list().iter().any(|r| r["uri"] == uri) {
+                    return Some(rpc_error(id, -32002, &format!("resource not found: {uri}")));
+                }
+                if method == "resources/subscribe" {
+                    self.watch.subscribe(uri);
+                    self.watch.follow(&self.ws_url(), &self.user());
+                } else {
+                    self.watch.unsubscribe(uri);
+                }
+                json!({})
             }
             "prompts/list" => json!({"prompts": prompt_list()}),
             "prompts/get" => {
@@ -312,8 +375,20 @@ impl Session {
                 if !tool_list().iter().any(|t| t["name"] == name) {
                     return Some(rpc_error(id, -32602, &format!("unknown tool {name}")));
                 }
-                let args = params.get("arguments").cloned().unwrap_or(json!({}));
-                match self.call_tool(name, &args).await {
+                let mut args = params.get("arguments").cloned().unwrap_or(json!({}));
+                let verbose = args
+                    .as_object_mut()
+                    .and_then(|m| m.remove("verbose"))
+                    .is_some_and(|v| v == true);
+                let result = self.call_tool(name, &args).await.map(|mut v| {
+                    if !verbose {
+                        slim::slim(name, &mut v);
+                    }
+                    v
+                });
+                // use_account and friends can change whose updates the subscriptions follow.
+                self.watch.follow(&self.ws_url(), &self.user());
+                match result {
                     Ok(mut value) => {
                         if let Some(obj) = value.as_object_mut() {
                             obj.insert("paper".into(), Value::Bool(true));
@@ -934,13 +1009,7 @@ impl Session {
             .and_then(Value::as_u64)
             .unwrap_or(10)
             .clamp(1, 60);
-        let ws_url = format!(
-            "{}/ws",
-            self.cfg
-                .url
-                .replacen("https://", "wss://", 1)
-                .replacen("http://", "ws://", 1)
-        );
+        let ws_url = self.ws_url();
         let started = tape::ensure(&self.tapes, &ws_url, &coin, now_ms());
         // Seed with what the server has now; the stream adds every trade from here on.
         let recent = self
@@ -2050,14 +2119,22 @@ impl Session {
         // Take-profit and stop-loss legs make a `normalTpsl` bracket: they wait for the parent
         // to fill, then protect what it opened.
         let mut legs = Vec::new();
+        // A market order's price is its slippage limit, 5% through the mid by default; it fills
+        // near the mid, so that is the entry a leg must be on the right side of.
+        let is_market = order_type == "market" && trigger_px.is_none();
+        let (entry, entry_name) = if is_market && (given("take_profit") || given("stop_loss")) {
+            (self.mid(&coin).await?, "the mid")
+        } else {
+            (px, "the entry price")
+        };
         for (key, tpsl) in [("take_profit", "tp"), ("stop_loss", "sl")] {
             if given(key) {
                 let leg_px = decimal_arg(args, key)?;
                 let lp: Decimal = leg_px.parse().unwrap_or_default();
                 // On the right side of the entry, or the leg fires at once.
                 let wrong = match (tpsl, is_buy) {
-                    ("tp", true) | ("sl", false) => lp <= px,
-                    _ => lp >= px,
+                    ("tp", true) | ("sl", false) => lp <= entry,
+                    _ => lp >= entry,
                 };
                 if wrong && trigger_px.is_none() {
                     let want = if (tpsl == "tp") == is_buy {
@@ -2066,7 +2143,8 @@ impl Session {
                         "below"
                     };
                     return Err(format!(
-                        "{key} {leg_px} must be {want} the entry price {price} for a {} order",
+                        "{key} {leg_px} must be {want} {entry_name} {} for a {} order",
+                        entry.normalize(),
                         if is_buy { "buy" } else { "sell" }
                     ));
                 }
@@ -4077,6 +4155,8 @@ const MAX_BATCH: usize = 20;
 const RULES_URI: &str = "shadowbook://rules";
 const ACCOUNT_URI: &str = "shadowbook://account";
 const JOURNAL_URI: &str = "shadowbook://journal";
+const ORDERS_URI: &str = "shadowbook://orders";
+const FILLS_URI: &str = "shadowbook://fills";
 
 /// The resources: the venue's rules and limits, and live views of the account and journal.
 pub fn resource_list() -> Vec<Value> {
@@ -4089,6 +4169,12 @@ pub fn resource_list() -> Vec<Value> {
                "mimeType": "application/json"}),
         json!({"uri": JOURNAL_URI, "name": "journal", "title": "Trade journal",
                "description": "Recent trades with the notes that explain them (same as get_journal).",
+               "mimeType": "application/json"}),
+        json!({"uri": ORDERS_URI, "name": "orders", "title": "Open orders",
+               "description": "Resting orders of the active account (same as get_open_orders).",
+               "mimeType": "application/json"}),
+        json!({"uri": FILLS_URI, "name": "fills", "title": "Recent fills",
+               "description": "Fills of the active account, newest first (same as get_user_fills).",
                "mimeType": "application/json"}),
     ]
 }
@@ -4158,6 +4244,28 @@ fn obj(props: Value, required: &[&str]) -> Value {
 
 /// The tools, with JSON Schemas for their arguments.
 pub fn tool_list() -> Vec<Value> {
+    let mut tools = tool_list_raw();
+    for t in &mut tools {
+        let name = t["name"].as_str().unwrap_or_default().to_string();
+        if let Some((_, note)) = slim::NOTES.iter().find(|(n, _)| *n == name)
+            && let Some(d) = t["description"].as_str()
+        {
+            t["description"] = json!(format!("{d} {note}"));
+        }
+        if let Some(props) = t["inputSchema"]["properties"].as_object_mut() {
+            props.insert(
+                "verbose".into(),
+                json!({"type": "boolean", "description": slim::VERBOSE_DOC}),
+            );
+        } else {
+            t["inputSchema"]["properties"] =
+                json!({"verbose": {"type": "boolean", "description": slim::VERBOSE_DOC}});
+        }
+    }
+    tools
+}
+
+fn tool_list_raw() -> Vec<Value> {
     let coin = json!({"type": "string", "description": "Market name, case-sensitive: a perp (BTC, ETH), a builder-dex perp (xyz:XYZ100), a spot pair by its API name (PURR/USDC, @107), or an outcome side #<n> from list_outcomes"});
     let dec = |d: &str| json!({"type": ["string", "number"], "description": d});
     let read_only = json!({"readOnlyHint": true, "openWorldHint": false});
