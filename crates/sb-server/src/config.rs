@@ -114,7 +114,8 @@ pub enum ReplayPace {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReplayConfig {
-    /// A recording in the `fixtures/ws/*.all.jsonl` format.
+    /// A directory made by `shadowbook record`, or one recording in the
+    /// `fixtures/ws/*.all.jsonl` format.
     pub recording: PathBuf,
     /// Pacing.
     #[serde(default = "default_pace")]
@@ -214,9 +215,9 @@ pub struct ServerConfig {
     pub record_checkpoint_secs: u64,
     /// Replay a recording instead of connecting to mainnet.
     pub replay: Option<ReplayConfig>,
-    /// Inclusive exchange-time start of an hourly replay (epoch ms).
+    /// Inclusive exchange-time start of the replayed range of a recording directory (epoch ms).
     pub replay_from_ms: Option<u64>,
-    /// Exclusive exchange-time end of an hourly replay (epoch ms).
+    /// Exclusive exchange-time end of that range (epoch ms).
     pub replay_to_ms: Option<u64>,
     /// A coin with no upstream frame for this long is stale: orders in it are refused.
     pub stale_after_ms: u64,

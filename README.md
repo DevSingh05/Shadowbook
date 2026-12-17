@@ -263,6 +263,8 @@ shadowbook sessions --dir rec/
 shadowbook replay latest --dir rec/  # re-runs the log; exits 1 at the first divergence
 ```
 
+That log is of one run. To collect market data to test on later, `shadowbook record BTC ETH --out data/markets` records the public feed for hours or days into one compressed file per coin per hour, and `shadowbook serve --replay data/markets --from 2026-12-17T14:00:00Z --to 2026-12-17T16:00:00Z` replays any window of it, gaps included ([recording quickstart](docs/quickstart/recording.md)).
+
 Bots can pin their reasoning to the tape. A note with a `cloid` is linked to the order carrying it (at once if that order is already placed); without one, to the next order request the address sends after the note:
 
 ```sh

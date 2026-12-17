@@ -25,7 +25,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Record one public market into a new directory of hourly gzip files.
+    /// Record public markets for hours or days: one gzip file per coin per hour.
+    ///
+    /// Reads mainnet's public market data only. Runs until stopped (Ctrl-C or SIGTERM close
+    /// the files cleanly), reconnects by itself, and marks every stretch it missed as a gap.
+    /// `shadowbook serve --replay DIR --from T --to T` replays any window of the result.
     Record(record::RecordArgs),
 
     /// Run the server.
@@ -248,6 +252,9 @@ Examples:
   shadowbook serve --replay fixtures/ws/BTC.all.jsonl --replay-pace fast
       Offline: run against a recording. No network is used.
 
+  shadowbook serve --replay data/markets --from 2026-12-17T14:00:00Z --to 2026-12-17T16:00:00Z
+      Offline: two hours of a directory made by `shadowbook record`.
+
   shadowbook serve --config shadowbook.toml --starting-balance 50000 -v
 
 Config file (TOML), every key optional:
@@ -422,14 +429,22 @@ struct ServeArgs {
     #[arg(long, action = ArgAction::SetTrue, conflicts_with = "record")]
     no_record: bool,
 
-    /// Run against a recording (fixtures/ws/*.all.jsonl format) instead of mainnet.
+    /// Run against a recording instead of mainnet: a directory made by `shadowbook record`,
+    /// or a single file of websocket frames (fixtures/ws/*.all.jsonl format).
     #[arg(long, value_name = "RECORDING")]
     replay: Option<PathBuf>,
-    /// First exchange timestamp (epoch ms) to include from an hourly archive.
-    #[arg(long, requires = "replay")]
+    /// Start of the replayed range of a recording directory, UTC, inclusive:
+    /// 2026-12-17T14:00:00Z, 2026-12-17, or epoch milliseconds [default: its first event].
+    #[arg(long, value_name = "TIME", requires = "replay", value_parser = sb_feed::archive::parse_time)]
+    from: Option<u64>,
+    /// End of the replayed range, UTC, exclusive [default: its last event].
+    #[arg(long, value_name = "TIME", requires = "replay", value_parser = sb_feed::archive::parse_time)]
+    to: Option<u64>,
+    /// --from in epoch milliseconds (the 0.1.0 name).
+    #[arg(long, requires = "replay", conflicts_with = "from", hide = true)]
     replay_from_ms: Option<u64>,
-    /// End exchange timestamp (epoch ms, exclusive) of an archive replay.
-    #[arg(long, requires = "replay")]
+    /// --to in epoch milliseconds (the 0.1.0 name).
+    #[arg(long, requires = "replay", conflicts_with = "to", hide = true)]
     replay_to_ms: Option<u64>,
 
     /// How a replay is paced [default: recorded].
@@ -664,8 +679,13 @@ fn build_config(args: &ServeArgs) -> anyhow::Result<ServerConfig> {
             info_fixtures: base.and_then(|r| r.info_fixtures),
         });
     }
-    cfg.replay_from_ms = args.replay_from_ms.or(cfg.replay_from_ms);
-    cfg.replay_to_ms = args.replay_to_ms.or(cfg.replay_to_ms);
+    cfg.replay_from_ms = args.from.or(args.replay_from_ms).or(cfg.replay_from_ms);
+    cfg.replay_to_ms = args.to.or(args.replay_to_ms).or(cfg.replay_to_ms);
+    if let (Some(from), Some(to)) = (cfg.replay_from_ms, cfg.replay_to_ms)
+        && to <= from
+    {
+        anyhow::bail!("--to must be later than --from");
+    }
     if let Some(replay) = &mut cfg.replay {
         if let Some(p) = args.replay_pace {
             replay.pace = match p {

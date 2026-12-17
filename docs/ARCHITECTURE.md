@@ -21,7 +21,7 @@ For bots that decide in seconds or minutes (LLM agents, grid and swing bots). No
 | `sb-types` | Hyperliquid wire types: info requests and responses, exchange actions, websocket messages. Serde only. | `sb-core` |
 | `sb-signing` | msgpack action hash, EIP-712 typed data, signer recovery for L1 and user-signed actions. Works on raw JSON so the hash matches the key order the client signed. | none |
 | `sb-engine` | The deterministic simulator: accounts, order book view, queue model, matching, fees, funding, margin, liquidations. Uses its own domain types, not wire types. | `sb-core` |
-| `sb-feed` | Mainnet websocket and REST client. Turns live data into `MarketEvent`s. Reconnects and resyncs, with a warm standby connection so losing one costs no gap. Can also replay a recording. | `sb-core` |
+| `sb-feed` | Mainnet websocket and REST client. Turns live data into `MarketEvent`s. Reconnects and resyncs, with a warm standby connection so losing one costs no gap. Can also replay a recording, and record the public feed into hourly files for `shadowbook record` (`archive`). | `sb-core` |
 | `sb-server` | HTTP `/info`, `/exchange` and `/ws`. Verifies signatures, maps signer to paper account, calls the engine, proxies pure market-data requests upstream. | all above |
 | `sb-recorder` | Flight Recorder: append-only event log and replay. | `sb-engine` |
 | `sb-tui` | Telemetry scrubber terminal UI. | `sb-recorder` |
