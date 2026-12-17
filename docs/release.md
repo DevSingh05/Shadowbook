@@ -92,12 +92,20 @@ With a Cargo older than 1.90, publish one at a time in this order: `shadowbook-c
 `shadowbook-recorder`, `shadowbook-server`, `shadowbook-tui`, `shadowbook-mcp`, `shadowbook`
 (`cargo publish -p <name>` each).
 
+crates.io limits how many brand-new crates an account publishes in a burst: the first release got
+five through, then HTTP 429 and one more about every ten minutes. Later versions are updates and
+are not limited the same way. On a 429, rerun `cargo publish -p <name>` for the rest, in order.
+
 ## 5. MCP Registry
 
 The registry checks that the crate's README on crates.io shows
 `mcp-name: io.github.DevSingh05/shadowbook` as visible text (crates.io drops HTML comments).
 The README's Links section has it, so publish crates.io first. The name is case-sensitive and
 must match the GitHub login `DevSingh05`.
+
+A registry version can be published once and never changed, so publish after both crates.io and
+the bundle are live; a package added later waits for the next version. The login token expires
+after a few minutes, so log in right before `publish`.
 
 ```sh
 brew install mcp-publisher               # or the release binary, see the registry's quickstart
