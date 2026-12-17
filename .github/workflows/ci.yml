@@ -200,7 +200,7 @@ jobs:
       - uses: taiki-e/install-action@cargo-llvm-cov
       - uses: Swatinem/rust-cache@v2
       - run: |
-          cargo llvm-cov --locked -p sb-engine -p sb-server --summary-only | tee "$RUNNER_TEMP/coverage.txt"
+          cargo llvm-cov --locked -p shadowbook-engine -p shadowbook-server --summary-only | tee "$RUNNER_TEMP/coverage.txt"
           {
             echo '### Engine and server coverage'
             echo '```text'

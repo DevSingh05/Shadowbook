@@ -2,6 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
+- Ready for the MCP Registry, Glama and mcp.so: `server.json` (cargo package `shadowbook`, `io.github.DevSingh05/shadowbook`), `glama.json`, an MCP bundle manifest with a launcher that picks the binary per machine (`packaging/mcpb`, packed by `tools/mcpb.sh` from the release binaries), and the publishing steps in `docs/release.md`. The crates are named `shadowbook-*` for crates.io (`sb-core` is taken there); library names are unchanged. `cargo publish --dry-run --workspace` packages and builds all ten.
 - Replay: `allMids` falls back to the middle of the book when a recording has no context or `bbo` frames, so market orders are priced off the book the engine fills against.
 - Support sub-accounts: `createSubAccount` (deterministic addresses, mainnet's 10 to 80 allowance, optional $100k volume rule), `subAccountModify`, `subAccountTransfer` (micro-USD), `subAccountSpotTransfer`, `usdClassTransfer` with ` subaccount:`, trading for a sub-account through `vaultAddress` by its master or the master's agents, and the `subAccounts` and `userRole` reads.
 - Add prop-firm challenge rules per account (`POST`/`GET /shadowbook/accounts/<addr>/rules`): max daily loss and max drawdown in USDC close positions (what the book cannot absorb is sent again every second) and lock the account to reduce-only on a breach; a profit target marks the challenge passed.

@@ -1,0 +1,21 @@
+#!/bin/sh
+# Starts `shadowbook mcp` from an MCP bundle: picks the binary for this machine and turns the
+# bundle's settings (environment variables, empty when unset) into flags.
+set -eu
+dir=$(cd "$(dirname "$0")" && pwd)
+case "$(uname -s)-$(uname -m)" in
+  Darwin-arm64) target=aarch64-apple-darwin ;;
+  Darwin-x86_64) target=x86_64-apple-darwin ;;
+  Linux-x86_64) target=x86_64-unknown-linux-gnu ;;
+  Linux-aarch64 | Linux-arm64) target=aarch64-unknown-linux-gnu ;;
+  *) echo "shadowbook: no binary for $(uname -s) $(uname -m) in this bundle" >&2; exit 1 ;;
+esac
+bin="$dir/bin/shadowbook-$target"
+set -- mcp "$@"
+[ -n "${SHADOWBOOK_URL:-}" ] && set -- "$@" --url "$SHADOWBOOK_URL"
+[ -n "${SHADOWBOOK_MAX_ORDER_NOTIONAL:-}" ] && set -- "$@" --max-order-notional "$SHADOWBOOK_MAX_ORDER_NOTIONAL"
+[ -n "${SHADOWBOOK_MAX_POSITION_NOTIONAL:-}" ] && set -- "$@" --max-position-notional "$SHADOWBOOK_MAX_POSITION_NOTIONAL"
+[ -n "${SHADOWBOOK_COINS:-}" ] && set -- "$@" --coins "$SHADOWBOOK_COINS"
+# An unset token reaches us as an empty string; the binary reads the variable itself.
+[ -n "${SHADOWBOOK_ADMIN_TOKEN:-}" ] || unset SHADOWBOOK_ADMIN_TOKEN
+exec "$bin" "$@"
