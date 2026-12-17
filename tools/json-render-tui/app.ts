@@ -470,11 +470,11 @@ const chaosActive = (ch: Json) =>
 
 function header(s: Snap, W: number) {
   const feed = s.health.feed ?? {};
-  const live = feed.connected || feed.mode === "replay";
+  const live = feed.connected || feed.state === "idle" || feed.mode === "replay";
   const chaosOn = chaosActive(s.chaos?.settings);
   const acct = `account ${short(s.user)}`;
   const replay = feed.mode === "replay";
-  const badge = replay ? " ▶ REPLAY " : live ? " ● LIVE " : " ○ RECONNECTING ";
+  const badge = replay ? " ▶ REPLAY " : feed.state === "idle" ? " ○ IDLE " : live ? " ● LIVE " : " ○ RECONNECTING ";
   const soft = BG === P.alert ? mix(P.cream, P.alert, 0.3) : P.mute;
   return hs(
     [
@@ -637,7 +637,7 @@ function fillsTab(s: Snap, W: number, H: number) {
   const cols = (c: string[]) => `${c[0].padEnd(13)}${c[1].padEnd(15)}${c[2].padStart(10)}${c[3].padStart(10)}${c[4].padStart(11)}   `;
   const list = s.fills.slice(0, Math.max(3, H - rows - 10)).map((f: Json) => {
     const buy = f.side === "B", pnl = Number(f.closedPnl);
-    const a = cols([new Date(f.time).toLocaleTimeString(), f.dir, pxf(f.px), String(f.sz), num(Number(f.px) * Number(f.sz), 2)]);
+    const a = cols([new Date(f.time).toISOString().slice(11, 19), f.dir, pxf(f.px), String(f.sz), num(Number(f.px) * Number(f.sz), 2)]);
     return hs(
       [
         t(a.slice(0, 13), { fg: P.mute, size: 13 }),
@@ -660,7 +660,7 @@ function fillsTab(s: Snap, W: number, H: number) {
       title("Trade tape", `fills on the price path · fees ${num(st.feesPaid, 4)} · realized ${signed(st.realized)}`),
       canvas(chart.shapes, rows),
       gap(),
-      t(cols(["time", "direction", "price", "size", "notional"]) + "liquidity".padEnd(14) + "fee".padStart(9) + "closed PnL".padStart(12) + "   order", { fg: P.mute, size: 1 }),
+      t(cols(["time UTC", "direction", "price", "size", "notional"]) + "liquidity".padEnd(14) + "fee".padStart(9) + "closed PnL".padStart(12) + "   order", { fg: P.mute, size: 1 }),
       ...list,
     ],
     {},
@@ -1018,7 +1018,7 @@ function healthTab(s: Snap, W: number, alert: boolean) {
     : ch.lostReplyRate > 0 ? [Math.round(ch.lostReplyRate * 100), "of orders and cancels carried out but", "answered with an error: did it go through?"]
     : ch.wsErrorFrameRate > 0 ? [Math.round(ch.wsErrorFrameRate * 100), "of websocket posts get a stray error", "frame first, with no request id"]
     : [0, "of HTTP requests answered with a", "mainnet-style error, to test the bot"];
-  const live = f.connected || f.mode === "replay";
+  const live = f.connected || f.state === "idle" || f.mode === "replay";
   const hero = alert ? (rate ? `${rate}%` : "0") : String(f.gaps ?? 0);
   const tw = Math.floor((W - 6) / 4);
   const small = (label: string, value: string) =>
@@ -1185,7 +1185,7 @@ function build(s: Snap, { tab, metrics, coin, window, sort }: View) {
   seq = 0;
   focus(s, coin);
   const { W, H } = dims();
-  const chaosOn = chaosActive(s.chaos?.settings) || !(s.health.feed?.connected || s.health.feed?.mode === "replay");
+  const chaosOn = chaosActive(s.chaos?.settings) || !(s.health.feed?.connected || s.health.feed?.state === "idle" || s.health.feed?.mode === "replay");
   BG = tab === "health" && chaosOn ? P.alert : P.bg;
   header(s, W);
   for (const x of TABS) if (x.value !== tab) t("", {}, x.value);
