@@ -1,0 +1,36 @@
+# Shadowbook next to a bot. The bot here is the official Python SDK end-to-end script
+# (tools/e2e_python_sdk.py); put your own bot image in its place and point it at
+# http://shadowbook:3001.
+#
+#   docker compose up --build --abort-on-container-exit --exit-code-from bot
+#
+# Live mainnet market data; accounts and orders persist in the `shadowbook-data` volume.
+# Offline, on the bundled BTC recording instead (what CI runs):
+#
+#   docker compose -f compose.yaml -f docker/compose.replay.yaml up --build \
+#     --abort-on-container-exit --exit-code-from bot
+
+services:
+  shadowbook:
+    build: .
+    image: shadowbook:local
+    ports:
+      - "127.0.0.1:3001:3001" # the host's own SDKs keep using http://127.0.0.1:3001
+    volumes:
+      - shadowbook-data:/data
+    environment:
+      # Set to use the admin API (/shadowbook/*) from outside the container.
+      SHADOWBOOK_ADMIN_TOKEN: ${SHADOWBOOK_ADMIN_TOKEN:-}
+    stop_grace_period: 30s # time for the final snapshot on shutdown
+
+  bot:
+    build:
+      context: .
+      dockerfile: docker/bot.Dockerfile
+    depends_on:
+      - shadowbook
+    environment:
+      SHADOWBOOK_URL: http://shadowbook:3001
+
+volumes:
+  shadowbook-data:

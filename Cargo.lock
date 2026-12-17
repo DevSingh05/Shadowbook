@@ -2524,141 +2524,12 @@ dependencies = [
  "futures-util",
  "rust_decimal",
  "rust_decimal_macros",
- "sb-core",
- "sb-engine",
- "sb-feed",
  "serde_json",
+ "shadowbook-core",
+ "shadowbook-engine",
+ "shadowbook-feed",
  "tokio",
  "tokio-tungstenite 0.30.0",
-]
-
-[[package]]
-name = "sb-core"
-version = "0.1.0"
-dependencies = [
- "rust_decimal",
- "serde",
-]
-
-[[package]]
-name = "sb-engine"
-version = "0.1.0"
-dependencies = [
- "rust_decimal",
- "rust_decimal_macros",
- "sb-core",
- "sb-types",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "sb-feed"
-version = "0.1.0"
-dependencies = [
- "flate2",
- "futures-util",
- "reqwest",
- "rust_decimal",
- "sb-core",
- "sb-types",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite 0.30.0",
- "tracing",
-]
-
-[[package]]
-name = "sb-mcp"
-version = "0.1.0"
-dependencies = [
- "getrandom 0.3.4",
- "reqwest",
- "rust_decimal",
- "sb-server",
- "sb-signing",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "sb-recorder"
-version = "0.1.0"
-dependencies = [
- "flate2",
- "rust_decimal",
- "rust_decimal_macros",
- "sb-core",
- "sb-engine",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tracing",
-]
-
-[[package]]
-name = "sb-server"
-version = "0.1.0"
-dependencies = [
- "axum",
- "bytes",
- "futures-util",
- "reqwest",
- "rust_decimal",
- "sb-core",
- "sb-engine",
- "sb-feed",
- "sb-recorder",
- "sb-signing",
- "sb-types",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite 0.30.0",
- "tracing",
-]
-
-[[package]]
-name = "sb-signing"
-version = "0.1.0"
-dependencies = [
- "k256",
- "serde",
- "serde_json",
- "sha3",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "sb-tui"
-version = "0.1.0"
-dependencies = [
- "crossterm",
- "ratatui",
- "rust_decimal",
- "sb-core",
- "sb-engine",
- "sb-recorder",
- "serde",
- "serde_json",
- "unicode-width",
-]
-
-[[package]]
-name = "sb-types"
-version = "0.1.0"
-dependencies = [
- "base64 0.23.1",
- "miniz_oxide",
- "rmp-serde",
- "rust_decimal",
- "sb-core",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2868,17 +2739,148 @@ dependencies = [
  "anyhow",
  "clap",
  "rust_decimal",
- "sb-feed",
- "sb-mcp",
- "sb-recorder",
- "sb-server",
- "sb-tui",
  "serde",
  "serde_json",
+ "shadowbook-feed",
+ "shadowbook-mcp",
+ "shadowbook-recorder",
+ "shadowbook-server",
+ "shadowbook-tui",
  "tokio",
  "toml",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "shadowbook-core"
+version = "0.1.0"
+dependencies = [
+ "rust_decimal",
+ "serde",
+]
+
+[[package]]
+name = "shadowbook-engine"
+version = "0.1.0"
+dependencies = [
+ "rust_decimal",
+ "rust_decimal_macros",
+ "serde",
+ "serde_json",
+ "shadowbook-core",
+ "shadowbook-types",
+]
+
+[[package]]
+name = "shadowbook-feed"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "futures-util",
+ "reqwest",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "shadowbook-core",
+ "shadowbook-types",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tracing",
+]
+
+[[package]]
+name = "shadowbook-mcp"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "getrandom 0.3.4",
+ "reqwest",
+ "rust_decimal",
+ "serde_json",
+ "shadowbook-server",
+ "shadowbook-signing",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+]
+
+[[package]]
+name = "shadowbook-recorder"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "rust_decimal",
+ "rust_decimal_macros",
+ "serde",
+ "serde_json",
+ "shadowbook-core",
+ "shadowbook-engine",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "shadowbook-server"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "futures-util",
+ "reqwest",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "shadowbook-core",
+ "shadowbook-engine",
+ "shadowbook-feed",
+ "shadowbook-recorder",
+ "shadowbook-signing",
+ "shadowbook-types",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tracing",
+]
+
+[[package]]
+name = "shadowbook-signing"
+version = "0.1.0"
+dependencies = [
+ "k256",
+ "serde",
+ "serde_json",
+ "sha3",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "shadowbook-tui"
+version = "0.1.0"
+dependencies = [
+ "crossterm",
+ "ratatui",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "shadowbook-core",
+ "shadowbook-engine",
+ "shadowbook-recorder",
+ "unicode-width",
+]
+
+[[package]]
+name = "shadowbook-types"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "miniz_oxide",
+ "rmp-serde",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "shadowbook-core",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

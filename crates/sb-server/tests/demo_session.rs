@@ -4,7 +4,7 @@
 //! `fixtures/`. Run it on purpose:
 //!
 //! ```text
-//! SB_WRITE_DEMO=1 cargo test -p sb-server --test demo_session -- --ignored --nocapture
+//! SB_WRITE_DEMO=1 cargo test -p shadowbook-server --test demo_session -- --ignored --nocapture
 //! ```
 //!
 //! It refuses to overwrite an existing `fixtures/sessions/demo`; move that to `archive/` first.

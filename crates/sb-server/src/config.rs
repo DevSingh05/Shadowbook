@@ -173,6 +173,10 @@ pub struct ServerConfig {
     /// Refuse `createSubAccount` until the master traded mainnet's $100,000 (docs, Trading →
     /// Sub-accounts). Off by default: a fresh paper account has no volume.
     pub sub_account_volume_requirement: bool,
+    /// Refuse `scheduleCancel` until the account traded mainnet's $1,000,000 (`Cannot set
+    /// scheduled cancel time until enough volume traded`). Off by default: a fresh paper account
+    /// has no volume.
+    pub schedule_cancel_volume_requirement: bool,
     /// Charge mainnet's 10000 USDC `createVault` fee (vault leader docs). Off by default: a
     /// fresh paper account would spend most of its balance on it.
     pub vault_create_fee: bool,
@@ -263,6 +267,7 @@ impl Default for ServerConfig {
             latency_jitter_ms: None,
             address_rate_limit: true,
             sub_account_volume_requirement: false,
+            schedule_cancel_volume_requirement: false,
             vault_create_fee: false,
             cancel_share: Decimal::new(5, 1),
             impact_share: Decimal::ZERO,

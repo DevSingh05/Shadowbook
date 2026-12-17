@@ -124,7 +124,7 @@ async fn create_deposit_trade_and_read_a_vault() {
     let r = t.exchange(&follower.l1(modify.clone())).await;
     assert_eq!(
         r,
-        json!({"status": "err", "response": "Only leader can perform this vault action"})
+        json!({"status": "err", "response": "Only leader can perform this vault action."})
     );
     assert_eq!(t.exchange(&leader.l1(modify)).await, ok());
     let late = json!({"type": "vaultTransfer", "vaultAddress": vault, "isDeposit": true, "usd": 1_000_000u64});

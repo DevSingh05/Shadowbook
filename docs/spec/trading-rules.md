@@ -155,7 +155,9 @@ TWAP as Shadowbook runs it:
   have `hash` 0x00…0 [DOCS] and carry `twapId` in `userFills` and `userTwapSliceFills`.
 - **Responses** [DOCS, exchange-endpoint]: `{"running":{"twapId":N}}`, `"success"` and `{"error":…}`
   inside `data.status`.
-  - Assumed texts: `TWAP order value must be at least $100.` and `Invalid TWAP size.`
+  - From the node's error table (`exchange.md` 13.3): `TWAP order value too small. Min is $100.`,
+    and `Reduce-only TWAP order would increase position.` for a reduce-only TWAP with no position
+    or on the position's own side. Assumed: `Invalid TWAP size.`
   - The twapId comes from the order-id sequence.
 - **`twapHistory`** (shape from the TypeScript SDK's `TwapHistoryResponse`): an `activated` row
   when a TWAP starts and a `finished` / `terminated` row when it ends. `time` is in seconds, and
@@ -181,7 +183,8 @@ mark update. Assumptions, since the docs are silent on them [ASSUMED]:
 - The level is `best × (1 ∓ pct)` or `best ∓ px`, rounded away from the mark to a valid perp price
   (5 significant figures, `6 − szDecimals` decimals), so it never fires early.
 - `pct` must carry a `%` sign and lie strictly between 0% and 100%; `px` must be positive and below
-  the mark for a sell. Anything else is `{"status":"err","response":"Invalid trailing stop retracement."}`.
+  the mark for a sell. Anything else is `{"status":"err","response":"Trailing stop retracement is invalid."}`
+  (the node table's text, `exchange.md` 13.3; which values it refuses is still assumed).
 - In the order views it is a `"Stop Market"` order (no trailing-specific `orderType` is documented),
   and it is canceled with `cancel` / `cancelByCloid` like any trigger order.
 - A spot asset is `"Trailing stops are only available for perp markets."`; a per-order rejection
@@ -281,6 +284,20 @@ What "reference price" is (mark, oracle or mid) is UNVERIFIED. The SDK's 5% mark
 server's 10% TP/SL slippage are both far inside the band, so a simulator that implements the 80%
 rule against mark covers every realistic client.
 
+**The band is not symmetric.** The node's band gate (release #115, reconstructed from the binary in
+github.com/lalalune/hyperliquid-source, `research/work-items/RE-004-order-band-gates-115`) admits
+`r = px / ref − 1` when `0.8 > |r|`, or when `r > 0` and `r ≤ 1 / (1 − 0.8) − 1 = 4`: "80% away"
+is measured from the order price above the reference, so an order may sit up to **5×** the
+reference, and down to 0.2× below it. Live evidence (`frontendOpenOrders` of leaderboard accounts
+and `candleSnapshot`, 2026-12-16): resting HYPE asks at 143.62–150.0 placed when HYPE traded near
+62.3 (2.3–2.4×), and a MELANIA ask at 0.37 placed when it traded at most 0.195 (1.9×). Shadowbook
+refuses above 5× and below 0.2× the reference.
+
+Unexplained: a SOL bid at 10.0 was placed (GTC, plain user) when SOL traded near 53.9, i.e. 0.186×,
+below the 0.2× edge. The node calls an exemption test before the band and the vote key is named
+`max_order_distance_from_anchor`, so the reference may be an anchor price rather than the mark, or
+some orders may be exempt; neither is modelled.
+
 ### 4.2 Maximum order value
 
 [DOCS "Contract specifications"], confirmed by [LIVE] `{"type":"maxMarketOrderNtls"}` →
@@ -294,7 +311,8 @@ cap):
 | 10 – 19 | $2,000,000 | $20,000,000 |
 | < 10 | $500,000 | $5,000,000 |
 
-Limit cap = 10 × market cap [DOCS]. Rejection string UNVERIFIED. Which API orders count as "market"
+Limit cap = 10 × market cap [DOCS]. Rejection string: `Order value too large. Max is $<cap>.`, from
+the node's error table (`exchange.md` 13.3). Which API orders count as "market"
 (only `FrontendMarket`, or any marketable IOC) is UNVERIFIED.
 
 ### 4.3 Open-interest caps
@@ -328,11 +346,13 @@ orders in those coins; a paper account cannot move real OI.
 | Position size limit | "N/A" — no per-address position limit | [DOCS "Contract specifications"] |
 | Position vs leverage | A position's notional may not reach a margin tier whose max leverage is below the user's set leverage: `Order would cause position to exceed margin tier limit at current leverage` (`perpMaxPositionRejected`) | [DOCS]; tiers in section 10 |
 | Builder approvals | 10 active per user | [DOCS "Builder codes"] |
-| `scheduleCancel` | time ≥ now + 5 s; 10 triggers per UTC day | [DOCS] exchange endpoint |
+| `scheduleCancel` | time ≥ now + 5 s; 10 triggers per UTC day; $1,000,000 traded volume | [DOCS] exchange endpoint; volume from a mainnet reply (`exchange.md` 11.6) |
 | Unified / portfolio-margin accounts | 50,000 user actions per day | [DOCS "Account abstraction modes"] |
 
 Rejection string for the open-order cap is UNVERIFIED. Whether the cap counts untriggered trigger
-orders and bracket children is UNVERIFIED.
+orders and bracket children is UNVERIFIED. Shadowbook counts untriggered trigger orders and refuses
+a trigger order (reduce-only or not) and any reduce-only order once 1000 orders are open, even when
+volume has raised the cap above 1000 (test `trigger_orders_are_refused_at_1000_open_orders`).
 
 ---
 
@@ -942,7 +962,7 @@ null
 | When exhausted | one request every **10 seconds** |
 | Cancels | separate, larger allowance: `min(limit + 100000, limit × 2)` — cancels still work when orders are throttled |
 | Stale `expiresAfter` | costs 5× (`exchange.md` section 9) |
-| Buying headroom | `reserveRequestWeight` action: 0.0005 USDC per request, paid from the perp balance [DOCS exchange endpoint] |
+| Buying headroom | `reserveRequestWeight` action: 0.0005 USDC per request, paid from the perp balance [DOCS exchange endpoint]; `destination` pays for another existing user |
 | Congestion | block space limited to the previous day's maker share; not relevant to a simulator |
 
 Observable state — `{"type":"userRateLimit","user":…}` [LIVE]:
@@ -965,6 +985,16 @@ Response when exceeded — third-party capture only [CCXT], shape `status: "err"
 
 UNVERIFIED against a primary source; note `10436 ≈ 10000 + 437.92` rounded down, consistent with
 the cap formula.
+
+Reserved requests (Shadowbook). `reserveRequestWeight` takes `weight × 0.0005` USDC from the
+signer's cross perp balance (first dex) and credits `weight` requests to the signer or to
+`destination`. The info docs define the counters as `nRequestsUsed = max(0, used − reserved)` and
+`nRequestsSurplus = max(0, reserved − used)`; the limit compares `used − reserved` with the cap.
+The action is counted but never throttled, since it is how a throttled address buys its way out
+(`hyperliquid-python-sdk` issue 178 asks for exactly that). A balance that cannot pay, or
+`weight: 0`, answers `Insufficient balance to reserve request weight.` (the node's text,
+`exchange.md` 13.3); a `destination` that is no account answers Shadowbook's own
+`Destination user 0x… does not exist.`
 
 ### 13.3 Open-order caps
 

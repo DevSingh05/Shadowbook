@@ -254,7 +254,7 @@ async fn speaks_mcp_over_a_byte_stream() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 46, "{names:?}");
+    assert_eq!(names.len(), 54, "{names:?}");
     assert!(names.contains(&"place_order") && names.contains(&"paper_queue_position"));
 
     // End of input ends the server.
@@ -991,7 +991,13 @@ async fn challenge_status_reads_the_operator_rules_and_transfers_reach_spot() {
         "{account}"
     );
     let (v, err) = call(&s, "transfer_usdc", json!({"amount": "5", "to": "moon"})).await;
-    assert!(err && v.as_str().unwrap().contains("spot or perp"), "{v}");
+    assert!(
+        err && v
+            .as_str()
+            .unwrap()
+            .contains("not spot, perp or a builder dex"),
+        "{v}"
+    );
     server.shutdown().await.expect("server stops");
 }
 
@@ -1423,6 +1429,410 @@ async fn resources_and_prompts_and_guardrails_that_say_what_fits() {
     server.shutdown().await.expect("server stops");
 }
 
+/// A replay of `recording` with the repository's `/info` captures (spot and builder-dex metas),
+/// once `coin`'s book is in.
+async fn server_on(recording: PathBuf, coin: &str) -> Server {
+    let cfg = ServerConfig {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        replay: Some(ReplayConfig {
+            recording,
+            pace: ReplayPace::Fast,
+            speed: 1.0,
+            info_fixtures: Some(repo().join("fixtures/info")),
+        }),
+        ..ServerConfig::default()
+    };
+    let server = Server::start(cfg).await.expect("server starts");
+    for _ in 0..3000 {
+        if server.state().rt.feed_ended() && server.state().market.cache().book(coin).is_some() {
+            return server;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the replay did not finish");
+}
+
+/// The HYPE/USDC spot book (`@107`): best bid 71.8, best ask 71.844.
+fn spot_recording() -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "sb-mcp-spot-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("HYPE.jsonl");
+    let levels = json!([
+        [{"px": "71.8", "sz": "100.0", "n": 3}, {"px": "71.79", "sz": "50.0", "n": 1}],
+        [{"px": "71.844", "sz": "100.0", "n": 2}, {"px": "71.85", "sz": "100.0", "n": 4}]
+    ]);
+    let lines = [
+        json!({"recv_ms": 1795215807884.0, "msg": {"channel": "subscriptionResponse", "data": {
+            "method": "subscribe", "subscription": {"type": "l2", "c": "@107"}}}}),
+        json!({"recv_ms": 1795215807885.0, "msg": {"channel": "l2", "data": {"s": {
+            "coin": "@107", "time": 1795215807265_u64, "levels": levels}}}}),
+    ];
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_batch_is_one_action_with_an_answer_per_order() {
+    let server = server().await;
+    let s = session(&server, 0x51);
+    let mid: f64 = ok(&s, "get_market", json!({"coin": "BTC"})).await["midPx"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let px = |f: f64| format!("{}", (mid * f).round());
+    // Two resting bids and a post-only bid through the ask, which the exchange rejects.
+    let batch = ok(
+        &s,
+        "place_orders",
+        json!({"orders": [
+            {"coin": "BTC", "side": "buy", "size": "0.001", "price": px(0.97)},
+            {"coin": "BTC", "side": "buy", "size": "0.001", "price": px(0.96)},
+            {"coin": "BTC", "side": "buy", "size": "0.001", "price": px(1.03), "tif": "Alo"},
+        ]}),
+    )
+    .await;
+    assert_eq!(batch["sent"], 3, "{batch}");
+    assert_eq!(batch["rejected"], 1, "{batch}");
+    let results: Vec<&str> = batch["orders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["result"].as_str().unwrap())
+        .collect();
+    assert_eq!(results, ["resting", "resting", "rejected"], "{batch}");
+    let open = ok(&s, "get_open_orders", json!({})).await;
+    assert_eq!(open["orders"].as_array().unwrap().len(), 2, "{open}");
+
+    // A bracket is refused, and so is a batch with one bad order: nothing is sent.
+    let (v, err) = call(
+        &s,
+        "place_orders",
+        json!({"orders": [{"coin": "BTC", "side": "buy", "size": "0.001", "price": px(0.95), "stop_loss": px(0.9)}]}),
+    )
+    .await;
+    assert!(
+        err && v.as_str().unwrap().contains("use place_order"),
+        "{v}"
+    );
+    let (v, err) = call(
+        &s,
+        "place_orders",
+        json!({"orders": [
+            {"coin": "BTC", "side": "buy", "size": "0.001", "price": px(0.95)},
+            {"coin": "BTC", "side": "up", "size": "0.001", "price": px(0.95)},
+        ]}),
+    )
+    .await;
+    assert!(err && v.as_str().unwrap().starts_with("order 1:"), "{v}");
+    let open = ok(&s, "get_open_orders", json!({})).await;
+    assert_eq!(open["orders"].as_array().unwrap().len(), 2, "{open}");
+    server.shutdown().await.expect("server stops");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_batch_counts_every_order_against_the_open_order_cap() {
+    let server = server().await;
+    let s = Session::new(McpConfig {
+        url: format!("http://{}", server.local_addr()),
+        key: [0x52; 32],
+        admin_token: None,
+        limits: sb_mcp::RiskLimits {
+            max_open_orders: Some(2),
+            ..Default::default()
+        },
+    })
+    .unwrap();
+    let mid: f64 = ok(&s, "get_market", json!({"coin": "BTC"})).await["midPx"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let order = |f: f64| json!({"coin": "BTC", "side": "buy", "size": "0.001", "price": format!("{}", (mid * f).round())});
+    let (v, err) = call(
+        &s,
+        "place_orders",
+        json!({"orders": [order(0.97), order(0.96), order(0.95)]}),
+    )
+    .await;
+    assert!(
+        err && v.as_str().unwrap().contains("max_open_orders"),
+        "{v}"
+    );
+    ok(
+        &s,
+        "place_orders",
+        json!({"orders": [order(0.97), order(0.96)]}),
+    )
+    .await;
+    server.shutdown().await.expect("server stops");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_vault_is_created_joined_traded_and_measured() {
+    let server = server().await;
+    let leader = session(&server, 0x53);
+    let follower = session(&server, 0x54);
+    let made = ok(
+        &leader,
+        "create_vault",
+        json!({"name": "Momentum", "description": "BTC momentum on paper", "initial_usd": 500}),
+    )
+    .await;
+    let vault = made["vault"].as_str().unwrap().to_lowercase();
+    let listed = ok(&leader, "list_vaults", json!({})).await;
+    assert_eq!(listed["leading"][0]["name"], "Momentum", "{listed}");
+
+    ok(&follower, "get_account", json!({})).await;
+    let dep = ok(
+        &follower,
+        "vault_transfer",
+        json!({"vault": vault, "direction": "deposit", "amount": "300"}),
+    )
+    .await;
+    assert_eq!(dep["usd"], "300", "{dep}");
+    // Deposits are locked for a day: the exchange's own reason comes back.
+    let (v, err) = call(
+        &follower,
+        "vault_transfer",
+        json!({"vault": vault, "direction": "withdraw", "amount": "100"}),
+    )
+    .await;
+    assert!(err && v.as_str().unwrap().starts_with("rejected:"), "{v}");
+
+    let info = ok(&leader, "get_vault", json!({"vault": "momentum"})).await;
+    assert_eq!(info["youLead"], true, "{info}");
+    assert_eq!(info["accountValue"], "800.0", "{info}");
+    assert_eq!(info["followers"].as_array().unwrap().len(), 2, "{info}");
+    assert!(info["performance"].is_object(), "{info}");
+    let theirs = ok(&follower, "get_vault", json!({"vault": vault})).await;
+    assert_eq!(theirs["youLead"], false);
+    assert_eq!(theirs["yourStake"]["vaultEquity"], "300.0", "{theirs}");
+
+    // The leader trades the vault through use_account.
+    let used = ok(&leader, "use_account", json!({"account": "Momentum"})).await;
+    assert_eq!(used["address"], vault.as_str());
+    ok(
+        &leader,
+        "place_order",
+        json!({"coin": "BTC", "side": "buy", "size": "0.002"}),
+    )
+    .await;
+    let acct = ok(&leader, "get_account", json!({})).await;
+    assert_eq!(acct["address"], vault.as_str());
+    assert_eq!(acct["positions"][0]["szi"], "0.002", "{acct}");
+    ok(&leader, "use_account", json!({"account": "master"})).await;
+    let mine = ok(&leader, "get_account", json!({})).await;
+    assert!(mine["positions"].as_array().unwrap().is_empty(), "{mine}");
+    server.shutdown().await.expect("server stops");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn spot_pairs_are_listed_bought_and_sold() {
+    let server = server_on(spot_recording(), "@107").await;
+    let s = session(&server, 0x55);
+    let spot = ok(&s, "list_markets", json!({"market": "spot", "limit": 500})).await;
+    let hype = spot["markets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["coin"] == "@107")
+        .unwrap_or_else(|| panic!("{spot}"));
+    assert_eq!(hype["pair"], "HYPE/USDC");
+    let (v, err) = call(&s, "get_market", json!({"coin": "HYPE/USDC"})).await;
+    assert!(err && v.as_str().unwrap().contains("trades as @107"), "{v}");
+    let m = ok(&s, "get_market", json!({"coin": "@107"})).await;
+    assert_eq!(m["base"], "HYPE", "{m}");
+    assert_eq!(m["szDecimals"], 2);
+    assert_eq!(m["midPx"], "71.822", "{m}");
+
+    let (v, err) = call(
+        &s,
+        "place_order",
+        json!({"coin": "@107", "side": "buy", "size": "1", "stop_loss": "60"}),
+    )
+    .await;
+    assert!(err && v.as_str().unwrap().contains("spot pair"), "{v}");
+    let (v, err) = call(
+        &s,
+        "place_order",
+        json!({"coin": "@107", "side": "buy", "size": "1"}),
+    )
+    .await;
+    assert!(err && v.as_str().unwrap().contains("transfer_usdc"), "{v}");
+    ok(&s, "transfer_usdc", json!({"amount": "500", "to": "spot"})).await;
+    let bought = ok(
+        &s,
+        "place_order",
+        json!({"coin": "@107", "side": "buy", "size": "2.5"}),
+    )
+    .await;
+    assert_eq!(statuses(&bought)[0]["filled"]["totalSz"], "2.5", "{bought}");
+    let acct = ok(&s, "get_account", json!({})).await;
+    let held = acct["spotBalances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["coin"] == "HYPE")
+        .unwrap_or_else(|| panic!("{acct}"));
+    // The buy's fee is paid in HYPE: 2.5 x 0.07% = 0.00175.
+    assert_eq!(held["total"], "2.49825", "{acct}");
+    // Closing sells what fits the 2-decimal size step; the dust is left.
+    let closed = ok(&s, "close_position", json!({"coin": "@107"})).await;
+    assert_eq!(closed["closed"], "2.49", "{closed}");
+    let (v, err) = call(&s, "close_position", json!({"coin": "@107"})).await;
+    assert!(err && v.as_str().unwrap().contains("rounds to 0"), "{v}");
+    let (v, err) = call(&s, "set_leverage", json!({"coin": "@107", "leverage": 2})).await;
+    assert!(err && v.as_str().unwrap().contains("spot pair"), "{v}");
+    server.shutdown().await.expect("server stops");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_builder_dex_perp_is_funded_and_traded_on_its_own_dex() {
+    let server = server_on(
+        repo().join("fixtures/ws/xyz_XYZ100.all.jsonl"),
+        "xyz:XYZ100",
+    )
+    .await;
+    let s = session(&server, 0x56);
+    let dexes = ok(&s, "list_markets", json!({"market": "dexes"})).await;
+    assert!(
+        dexes["dexes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["dex"] == "xyz"),
+        "{dexes}"
+    );
+    let xyz = ok(&s, "list_markets", json!({"market": "xyz", "limit": 300})).await;
+    assert!(
+        xyz["markets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["coin"] == "xyz:XYZ100"),
+        "{xyz}"
+    );
+    let m = ok(&s, "get_market", json!({"coin": "xyz:XYZ100"})).await;
+    assert_eq!(m["dex"], "xyz", "{m}");
+    assert_eq!(m["szDecimals"], 4);
+
+    // Without collateral on the dex the exchange refuses for margin.
+    let (v, err) = call(
+        &s,
+        "place_order",
+        json!({"coin": "xyz:XYZ100", "side": "buy", "size": "0.01"}),
+    )
+    .await;
+    assert!(
+        err && v.as_str().unwrap().contains("Insufficient margin"),
+        "{v}"
+    );
+    let moved = ok(&s, "transfer_usdc", json!({"amount": "1000", "to": "xyz"})).await;
+    assert_eq!(moved["token"], "USDC", "{moved}");
+    let (v, err) = call(&s, "transfer_usdc", json!({"amount": "1", "to": "nodex"})).await;
+    assert!(
+        err && v
+            .as_str()
+            .unwrap()
+            .contains("not spot, perp or a builder dex"),
+        "{v}"
+    );
+    ok(
+        &s,
+        "place_order",
+        json!({"coin": "xyz:XYZ100", "side": "buy", "size": "0.01"}),
+    )
+    .await;
+    let acct = ok(&s, "get_account", json!({})).await;
+    assert!(acct["positions"].as_array().unwrap().is_empty(), "{acct}");
+    assert_eq!(acct["marginSummary"]["accountValue"], "9000.0", "{acct}");
+    let dex = &acct["builderDexes"][0];
+    assert_eq!(dex["dex"], "xyz", "{acct}");
+    assert_eq!(dex["positions"][0]["coin"], "xyz:XYZ100", "{acct}");
+    assert_eq!(dex["positions"][0]["szi"], "0.01");
+    let closed = ok(&s, "close_position", json!({"coin": "xyz:XYZ100"})).await;
+    assert_eq!(closed["closed"], "0.01", "{closed}");
+    // Back to the main perp account.
+    ok(
+        &s,
+        "transfer_usdc",
+        json!({"amount": "100", "from": "xyz", "to": "perp"}),
+    )
+    .await;
+    let acct = ok(&s, "get_account", json!({})).await;
+    assert_eq!(acct["marginSummary"]["accountValue"], "9100.0", "{acct}");
+    server.shutdown().await.expect("server stops");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rate_limit_server_time_and_order_flow() {
+    let server = server().await;
+    let s = session(&server, 0x57);
+    let rl = ok(&s, "get_rate_limit", json!({})).await;
+    assert_eq!(rl["requestsCap"], 10000, "{rl}");
+    let before = rl["requestsUsed"].as_u64().unwrap();
+    ok(
+        &s,
+        "place_order",
+        json!({"coin": "BTC", "side": "buy", "size": "0.002"}),
+    )
+    .await;
+    let rl = ok(&s, "get_rate_limit", json!({})).await;
+    assert!(rl["requestsUsed"].as_u64().unwrap() > before, "{rl}");
+    assert!(
+        rl["requestsCap"].as_u64().unwrap() > 10000,
+        "volume adds budget: {rl}"
+    );
+
+    let t = ok(&s, "get_server_time", json!({})).await;
+    assert_eq!(t["mode"], "replay", "{t}");
+    assert!(t["exchangeMs"].as_u64().unwrap() > 0, "{t}");
+
+    let flow = ok(
+        &s,
+        "get_order_flow",
+        json!({"coin": "BTC", "window_secs": 3600, "buckets": 4}),
+    )
+    .await;
+    let n = flow["trades"].as_u64().unwrap();
+    assert!(n > 0, "{flow}");
+    let num = |v: &Value| v.as_str().unwrap().parse::<f64>().unwrap();
+    let buy = num(&flow["aggressiveBuy"]["size"]);
+    let sell = num(&flow["aggressiveSell"]["size"]);
+    assert!((buy - sell - num(&flow["delta"])).abs() < 1e-9, "{flow}");
+    assert_eq!(
+        flow["aggressiveBuy"]["trades"].as_u64().unwrap()
+            + flow["aggressiveSell"]["trades"].as_u64().unwrap(),
+        n
+    );
+    let path = flow["cvdPath"].as_array().unwrap();
+    assert_eq!(path.len(), 4);
+    assert!(
+        (num(&path[3]["cvd"]) - num(&flow["delta"])).abs() < 1e-9,
+        "{flow}"
+    );
+    // The tape is kept: a second call sees at least as many trades.
+    let again = ok(
+        &s,
+        "get_order_flow",
+        json!({"coin": "BTC", "window_secs": 3600}),
+    )
+    .await;
+    assert!(again["trades"].as_u64().unwrap() >= n, "{again}");
+    let (v, err) = call(&s, "get_order_flow", json!({"coin": "btc"})).await;
+    assert!(err && v.as_str().unwrap().contains("case-sensitive"), "{v}");
+    server.shutdown().await.expect("server stops");
+}
+
 /// Every client on the machine shares the server's per-IP limit. When another bot has spent it,
 /// a tool waits for the bucket to refill instead of failing with a bare `HTTP 429: null`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1445,32 +1855,5 @@ async fn a_spent_rate_limit_is_waited_out() {
     assert!(limited, "the budget was spent");
     let market = ok(&s, "get_market", json!({"coin": "BTC"})).await;
     assert_eq!(market["coin"], "BTC");
-    server.shutdown().await.expect("server stops");
-}
-
-/// A builder-dex perp or a spot pair is named as such, not called "not a perpetual".
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn hip3_and_spot_coins_get_a_clear_refusal() {
-    let server = server().await;
-    let s = session(&server, 0x52);
-    let (v, err) = call(&s, "get_market", json!({"coin": "xyz:XYZ100"})).await;
-    assert!(err);
-    assert!(
-        v.as_str()
-            .unwrap()
-            .contains("builder-dex (HIP-3) perpetual"),
-        "{v}"
-    );
-    let (v, err) = call(
-        &s,
-        "place_order",
-        json!({"coin": "@107", "side": "buy", "size": 1}),
-    )
-    .await;
-    assert!(err);
-    assert!(v.as_str().unwrap().contains("is a spot pair"), "{v}");
-    let (v, err) = call(&s, "get_market", json!({"coin": "btc"})).await;
-    assert!(err);
-    assert!(v.as_str().unwrap().contains("case-sensitive"), "{v}");
     server.shutdown().await.expect("server stops");
 }

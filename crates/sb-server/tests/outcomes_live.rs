@@ -1,6 +1,6 @@
 //! HIP-4 outcome markets against the live mainnet feed: buy shares of an outcome side, see them
 //! as a `+enc` balance, sell them back. Needs the network, so it is opt-in:
-//! `cargo test -p sb-server --test outcomes_live -- --ignored --nocapture`.
+//! `cargo test -p shadowbook-server --test outcomes_live -- --ignored --nocapture`.
 
 mod common;
 

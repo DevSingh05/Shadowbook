@@ -103,6 +103,18 @@ jobs:
         if: failure()
         run: cat server.log
 
+  # The Dockerfile and the compose example still build. Nothing is pushed anywhere.
+  docker:
+    name: Docker image builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Server image
+        run: docker build -t shadowbook:ci .
+      - name: Compose example (server and bot images)
+        run: docker compose -f compose.yaml -f docker/compose.replay.yaml build
+
   # Model-checks the TLA+ specs in docs/formal. TLC exits non-zero on a violation.
   formal:
     name: TLA+ models (TLC)
@@ -200,7 +212,7 @@ jobs:
       - uses: taiki-e/install-action@cargo-llvm-cov
       - uses: Swatinem/rust-cache@v2
       - run: |
-          cargo llvm-cov --locked -p sb-engine -p sb-server --summary-only | tee "$RUNNER_TEMP/coverage.txt"
+          cargo llvm-cov --locked -p shadowbook-engine -p shadowbook-server --summary-only | tee "$RUNNER_TEMP/coverage.txt"
           {
             echo '### Engine and server coverage'
             echo '```text'

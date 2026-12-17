@@ -1,16 +1,20 @@
 [package]
-name = "sb-recorder"
+name = "shadowbook-recorder"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+description = "Shadowbook's Flight Recorder: an append-only session log and deterministic replay"
+
+[lib]
+name = "sb_recorder"
 
 [dependencies]
 flate2 = "1.1.10"
 rust_decimal = "1.43.0"
-sb-core = { version = "0.1.0", path = "../sb-core" }
-sb-engine = { version = "0.1.0", path = "../sb-engine" }
+sb-core = { package = "shadowbook-core", version = "0.1.0", path = "../sb-core" }
+sb-engine = { package = "shadowbook-engine", version = "0.1.0", path = "../sb-engine" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["raw_value", "preserve_order"] }
 thiserror = "2.0.21"

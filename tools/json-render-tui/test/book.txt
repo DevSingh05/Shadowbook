@@ -1,5 +1,5 @@
  ◆ SHADOWBOOK  / BTC-PERP · paper exchange on a recording (offline)  ▶ REPLAY   recording finished · book frozen at its end                               account 0xababab…abab
-   Overview    Order book    Fills    Accounts    Health & chaos    Customize    Help
+   Overview    Order book    Fills    Accounts    Leaderboard    Account detail    Health & chaos    Customize    Help
    BTC
  BTC order book  20 levels · ▶ yours           Depth  cumulative size by price · bids left, asks right
       price        size      total             ▀▀▀▀

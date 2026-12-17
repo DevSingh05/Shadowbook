@@ -1,12 +1,29 @@
-//! Session capital, kept twice: for the default perp clearinghouse, and for the whole account
-//! (every perp dex plus spot, as [`Engine::total_equity`] values it). Derived from inputs and
-//! successful results so old recordings work without a checkpoint format change.
+//! Session capital: each account's opening value and the money that moved in or out since,
+//! so PnL is the change in value that trading made. Derived from inputs and successful results
+//! so old recordings work without a checkpoint format change.
 //!
-//! A transfer between the account's own balances (perp to spot, first dex to a builder dex) is a
-//! flow for the perp ledger and not for the whole-account one.
+//! Three ledgers are kept, one per value they are measured against:
+//!
+//! - **first** ([`SessionCapital::get`]): the first perp dex's account value. Deposits,
+//!   `usdClassTransfer` and `sendAsset` in or out of the first dex, sub-account transfers of
+//!   first-dex USDC and every vault move are flows.
+//! - **perp** ([`SessionCapital::perp`]): every perp dex together ([`Engine::perp_value`]).
+//!   Moves between two perp dexes are not flows; moves to or from spot, vaults and
+//!   sub-accounts are.
+//! - **total** ([`SessionCapital::total`]): perps, spot and vault shares
+//!   ([`Engine::total_value`]). `usdClassTransfer`, `sendAsset` to oneself and vault deposits
+//!   and withdrawals are moves inside the account; deposits, sub-account transfers (spot tokens
+//!   at their USDC price) and, for the vault account itself, what its holders put in or take
+//!   out are flows.
+//!
+//! Funding, fees, liquidations and outcome settlement are none of these: they change the value
+//! and so the PnL, exactly once.
+//!
+//! The ledger also counts each account's traded volume the way mainnet's `portfolio` does
+//! ([`SessionCapital::volume`]): every fill, taker or maker, at `px × sz` rounded down to the cent.
 use crate::Input;
 use rust_decimal::Decimal;
-use sb_engine::{Command, CommandOutcome, Effect, Engine, Pool};
+use sb_engine::{Command, CommandOutcome, Effect, Engine, Pool, TokenRef};
 use std::collections::BTreeMap;
 
 /// One account since session start or its last reset.
@@ -25,15 +42,93 @@ impl Capital {
     }
 }
 
+/// The three ledgers of one account.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Ledgers {
+    first: Capital,
+    perp: Capital,
+    total: Capital,
+    /// Volume of every fill and of the perp fills.
+    vlm: (Decimal, Decimal),
+}
+
+impl Ledgers {
+    fn opened(start: Decimal) -> Self {
+        let c = Capital {
+            start,
+            net: Decimal::ZERO,
+        };
+        Self {
+            first: c,
+            perp: c,
+            total: c,
+            vlm: Default::default(),
+        }
+    }
+
+    fn add(&mut self, d: Delta) {
+        self.first.net += d.first;
+        self.perp.net += d.perp;
+        self.total.net += d.total;
+    }
+}
+
+/// A flow into one account, per ledger.
+#[derive(Debug, Default, Clone, Copy)]
+struct Delta {
+    first: Decimal,
+    perp: Decimal,
+    total: Decimal,
+}
+
+impl Delta {
+    fn all(x: Decimal) -> Self {
+        Self {
+            first: x,
+            perp: x,
+            total: x,
+        }
+    }
+
+    /// USDC of the first dex that leaves the account's perps but stays its own (a vault).
+    fn kept(x: Decimal) -> Self {
+        Self {
+            first: x,
+            perp: x,
+            total: Decimal::ZERO,
+        }
+    }
+
+    fn neg(self) -> Self {
+        Self {
+            first: -self.first,
+            perp: -self.perp,
+            total: -self.total,
+        }
+    }
+}
+
 #[derive(Debug)]
 enum Flow {
     Open(Decimal),
     Fund(Decimal),
-    Deposit(Decimal),
-    /// USDC of the first perp dex moved from the account to its sub-account or a vault `sub`
-    /// (negative: back from it). A vault withdrawal pays exactly the amount asked for.
+    /// A move between the account's own balances.
+    Move {
+        from: Pool,
+        to: Pool,
+        amount: Decimal,
+    },
+    /// `amount` of `token` in `pool` from the account to its sub-account `sub` (negative: back).
     ToSubAccount {
         sub: String,
+        pool: Pool,
+        token: String,
+        amount: Decimal,
+    },
+    /// USDC of the first perp dex from the account into the vault `vault` (negative: out). A
+    /// vault withdrawal pays exactly the amount asked for.
+    ToVault {
+        vault: String,
         amount: Decimal,
     },
     /// A full vault withdrawal (`usd: 0`): the amount is known once it ran.
@@ -47,22 +142,11 @@ enum Flow {
     },
 }
 
-/// Which ledger a flow moves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Scope {
-    Both,
-    /// Between the first perp dex and another balance of the same account.
-    PerpOnly,
-    /// Between a balance other than the first perp dex and another account.
-    TotalOnly,
-}
-
 /// The same observer runs in the live server and while walking a recording.
 #[derive(Debug, Default)]
 pub struct SessionCapital {
-    accounts: BTreeMap<String, Capital>,
-    totals: BTreeMap<String, Capital>,
-    pending: BTreeMap<u64, (String, Flow, Scope)>,
+    accounts: BTreeMap<String, Ledgers>,
+    pending: BTreeMap<u64, (String, Flow)>,
 }
 
 impl SessionCapital {
@@ -70,34 +154,54 @@ impl SessionCapital {
     pub fn new(engine: &Engine) -> Self {
         let mut ledger = Self::default();
         for a in engine.account_addresses() {
-            let start = engine.clearinghouse_state(a).margin_summary.account_value;
+            let at = |v: Decimal| Capital {
+                start: v,
+                net: Decimal::ZERO,
+            };
             ledger.accounts.insert(
                 a.to_owned(),
-                Capital {
-                    start,
-                    net: Decimal::ZERO,
-                },
-            );
-            ledger.totals.insert(
-                a.to_owned(),
-                Capital {
-                    start: engine.total_equity(a).unwrap_or(start),
-                    net: Decimal::ZERO,
+                Ledgers {
+                    first: at(engine.clearinghouse_state(a).margin_summary.account_value),
+                    perp: at(engine.perp_value(a)),
+                    total: at(engine.total_value(a)),
+                    vlm: Default::default(),
                 },
             );
         }
         ledger
     }
 
-    /// Opening balance and net flows of the default perp clearinghouse at the current step.
+    /// Opening balance and net flows of the first perp dex at the current step.
     pub fn get(&self, address: &str) -> Capital {
-        self.accounts.get(address).copied().unwrap_or_default()
+        self.accounts
+            .get(address)
+            .map(|l| l.first)
+            .unwrap_or_default()
     }
 
-    /// Opening balance and net flows of the whole account (every perp dex and spot); its PnL is
-    /// taken against [`Engine::total_equity`].
+    /// Opening value and net flows of every perp dex together ([`Engine::perp_value`]).
+    pub fn perp(&self, address: &str) -> Capital {
+        self.accounts
+            .get(address)
+            .map(|l| l.perp)
+            .unwrap_or_default()
+    }
+
+    /// Opening value and net flows of the whole account ([`Engine::total_value`]).
     pub fn total(&self, address: &str) -> Capital {
-        self.totals.get(address).copied().unwrap_or_default()
+        self.accounts
+            .get(address)
+            .map(|l| l.total)
+            .unwrap_or_default()
+    }
+
+    /// Volume traded since the session started (or the account's reset): `(every fill, perp
+    /// fills)`, each fill's `px × sz` rounded down to the cent, taker and maker alike.
+    pub fn volume(&self, address: &str) -> (Decimal, Decimal) {
+        self.accounts
+            .get(address)
+            .map(|l| l.vlm)
+            .unwrap_or_default()
     }
 
     /// Observe one input after application. A queued transfer counts on success,
@@ -106,77 +210,45 @@ impl SessionCapital {
         let initial = engine.config().starting_balance;
         match input {
             Input::ResetAccount { address, balance } => {
-                self.pending.retain(|_, (a, _, _)| a != address);
-                for ledger in [&mut self.accounts, &mut self.totals] {
-                    ledger.insert(
-                        address.clone(),
-                        Capital {
-                            start: balance.unwrap_or(initial),
-                            net: Decimal::ZERO,
-                        },
-                    );
-                }
+                self.pending.retain(|_, (a, _)| a != address);
+                self.accounts
+                    .insert(address.clone(), Ledgers::opened(balance.unwrap_or(initial)));
             }
             Input::MoveAccount { from, to }
                 if !engine.has_account(from) && engine.has_account(to) =>
             {
-                for ledger in [&mut self.accounts, &mut self.totals] {
-                    if let Some(entry) = ledger.remove(from) {
-                        ledger.insert(to.clone(), entry);
-                    }
+                if let Some(entry) = self.accounts.remove(from) {
+                    self.accounts.insert(to.clone(), entry);
                 }
-                for (a, _, _) in self.pending.values_mut() {
+                for (a, _) in self.pending.values_mut() {
                     if a == from {
                         a.clone_from(to);
                     }
                 }
             }
             Input::Execute(s) | Input::Submit(s) => {
-                let mut scope = Scope::Both;
                 let flow = match &s.command {
                     Command::CreateAccount { balance } => Flow::Open(balance.unwrap_or(initial)),
                     Command::Fund { amount } => Flow::Fund(*amount),
                     Command::Transfer {
-                        from: Pool::Perp(d),
-                        amount,
-                        ..
-                    } if d.is_empty() => {
-                        scope = Scope::PerpOnly;
-                        Flow::Deposit(-*amount)
-                    }
-                    Command::Transfer {
-                        to: Pool::Perp(d),
-                        amount,
-                        ..
-                    } if d.is_empty() => {
-                        scope = Scope::PerpOnly;
-                        Flow::Deposit(*amount)
-                    }
+                        from, to, amount, ..
+                    } => Flow::Move {
+                        from: from.clone(),
+                        to: to.clone(),
+                        amount: *amount,
+                    },
                     Command::SubAccountTransfer {
                         sub,
                         is_deposit,
-                        pool: Pool::Perp(d),
+                        pool,
+                        token: TokenRef { name, .. },
                         amount,
-                        ..
-                    } if d.is_empty() => Flow::ToSubAccount {
+                    } => Flow::ToSubAccount {
                         sub: sub.clone(),
+                        pool: pool.clone(),
+                        token: name.clone(),
                         amount: if *is_deposit { *amount } else { -*amount },
                     },
-                    // USDC moved to or from a sub-account on spot or a builder dex. Other spot
-                    // tokens have no fixed USDC value and are left out.
-                    Command::SubAccountTransfer {
-                        sub,
-                        is_deposit,
-                        token,
-                        amount,
-                        ..
-                    } if token.name == "USDC" => {
-                        scope = Scope::TotalOnly;
-                        Flow::ToSubAccount {
-                            sub: sub.clone(),
-                            amount: if *is_deposit { *amount } else { -*amount },
-                        }
-                    }
                     Command::VaultTransfer {
                         vault,
                         is_deposit: false,
@@ -188,12 +260,12 @@ impl SessionCapital {
                         vault,
                         is_deposit,
                         amount,
-                    } => Flow::ToSubAccount {
-                        sub: vault.clone(),
+                    } => Flow::ToVault {
+                        vault: vault.clone(),
                         amount: if *is_deposit { *amount } else { -*amount },
                     },
-                    Command::CreateVault { vault, initial, .. } => Flow::ToSubAccount {
-                        sub: vault.clone(),
+                    Command::CreateVault { vault, initial, .. } => Flow::ToVault {
+                        vault: vault.clone(),
                         amount: *initial,
                     },
                     Command::VaultDistribute { vault, amount } => Flow::Distribute {
@@ -202,8 +274,7 @@ impl SessionCapital {
                     },
                     _ => return,
                 };
-                self.pending
-                    .insert(s.request_id, (s.account.clone(), flow, scope));
+                self.pending.insert(s.request_id, (s.account.clone(), flow));
             }
             _ => {}
         }
@@ -213,6 +284,18 @@ impl SessionCapital {
     pub fn results(&mut self, effects: &[Effect], engine: &Engine) -> bool {
         let mut changed = false;
         for effect in effects {
+            if let Effect::Fill { account, fill } = effect {
+                let v = sb_engine::portfolio::fill_vlm(fill.px * fill.sz);
+                let entry = self
+                    .accounts
+                    .entry(account.clone())
+                    .or_insert_with(|| Ledgers::opened(engine.config().starting_balance));
+                entry.vlm.0 += v;
+                if !engine.is_spot(&fill.coin) {
+                    entry.vlm.1 += v;
+                }
+                continue;
+            }
             let Effect::CommandResult {
                 request_id,
                 account,
@@ -222,90 +305,106 @@ impl SessionCapital {
             else {
                 continue;
             };
-            let pending = self.pending.remove(request_id).map(|(_, f, s)| (f, s));
+            let flow = self.pending.remove(request_id).map(|(_, f)| f);
             if !engine.has_account(account) {
                 continue;
             }
             let ok = matches!(outcome, CommandOutcome::Default);
-            let (flow, scope) = match pending {
-                Some((f, s)) => (Some(f), s),
-                None => (None, Scope::Both),
-            };
-            for (ledger, applies) in [
-                (&mut self.accounts, scope != Scope::TotalOnly),
-                (&mut self.totals, scope != Scope::PerpOnly),
-            ] {
-                changed |= apply(
-                    ledger,
-                    account,
-                    flow.as_ref().filter(|_| applies),
-                    flow.as_ref(),
-                    ok,
-                    engine,
-                );
+            if !self.accounts.contains_key(account) {
+                changed = true;
+                let start = match flow {
+                    Some(Flow::Open(balance)) => balance,
+                    Some(Flow::Fund(_)) if ok => Decimal::ZERO,
+                    _ => engine.config().starting_balance,
+                };
+                self.accounts
+                    .insert(account.clone(), Ledgers::opened(start));
             }
+            if !ok {
+                continue;
+            }
+            // Flows into the account itself and into the other account involved.
+            let (mine, other): (Delta, Option<(String, Delta)>) = match flow {
+                Some(Flow::Fund(amount)) => (Delta::all(amount), None),
+                Some(Flow::Move { from, to, amount }) => {
+                    let first = |p: &Pool| matches!(p, Pool::Perp(d) if d.is_empty());
+                    let perp = |p: &Pool| matches!(p, Pool::Perp(_));
+                    let side = |inside: bool| if inside { amount } else { Decimal::ZERO };
+                    let d = Delta {
+                        first: side(first(&to)) - side(first(&from)),
+                        perp: side(perp(&to)) - side(perp(&from)),
+                        total: Decimal::ZERO,
+                    };
+                    (d, None)
+                }
+                Some(Flow::ToSubAccount {
+                    sub,
+                    pool,
+                    token,
+                    amount,
+                }) => {
+                    let d = match &pool {
+                        Pool::Perp(dex) => Delta {
+                            first: if dex.is_empty() {
+                                amount
+                            } else {
+                                Decimal::ZERO
+                            },
+                            perp: amount,
+                            total: amount,
+                        },
+                        // A spot token counts at its USDC price when it moves.
+                        Pool::Spot => Delta {
+                            first: Decimal::ZERO,
+                            perp: Decimal::ZERO,
+                            total: amount * engine.token_px(&token).unwrap_or_default(),
+                        },
+                    };
+                    (d.neg(), Some((sub, d)))
+                }
+                Some(Flow::ToVault { vault, amount }) => {
+                    (Delta::kept(-amount), Some((vault, Delta::all(amount))))
+                }
+                Some(Flow::WithdrawAll { vault }) => {
+                    let paid = engine
+                        .vault(&vault)
+                        .and_then(|v| v.holders.get(account))
+                        .map_or(Decimal::ZERO, |h| h.last_withdrawal);
+                    (Delta::kept(paid), Some((vault, Delta::all(-paid))))
+                }
+                Some(Flow::Distribute { vault, amount }) => {
+                    // Every holder's shares shrank by the same factor, so the proportions
+                    // after the payout are the ones it was paid by. A holder's USDC rises as
+                    // its vault equity falls: a flow for its perps, none for its whole value.
+                    if let Some(v) = engine.vault(&vault).filter(|v| !v.total_shares.is_zero()) {
+                        for (holder, h) in &v.holders {
+                            let paid = amount * h.shares / v.total_shares;
+                            self.accounts
+                                .entry(holder.clone())
+                                .or_default()
+                                .add(Delta::kept(paid));
+                        }
+                    }
+                    self.accounts
+                        .entry(vault)
+                        .or_default()
+                        .add(Delta::all(-amount));
+                    changed = true;
+                    continue;
+                }
+                Some(Flow::Open(_)) | None => continue,
+            };
+            if let Some(entry) = self.accounts.get_mut(account) {
+                entry.add(mine);
+            }
+            if let Some((to, d)) = other {
+                // A sub-account or vault opens empty, so it starts at zero.
+                self.accounts.entry(to).or_default().add(d);
+            }
+            changed = true;
         }
         changed
     }
-}
-
-/// One command's result on one ledger: opens the account's entry when it is new (from `opened`,
-/// the flow whatever the ledger) and books `flow` when it succeeded.
-fn apply(
-    ledger: &mut BTreeMap<String, Capital>,
-    account: &str,
-    flow: Option<&Flow>,
-    opened: Option<&Flow>,
-    ok: bool,
-    engine: &Engine,
-) -> bool {
-    let mut changed = false;
-    let entry = ledger.entry(account.to_string()).or_insert_with(|| {
-        changed = true;
-        Capital {
-            start: match opened {
-                Some(Flow::Open(balance)) => *balance,
-                Some(Flow::Fund(_)) if ok => Decimal::ZERO,
-                _ => engine.config().starting_balance,
-            },
-            net: Decimal::ZERO,
-        }
-    });
-    match flow {
-        Some(Flow::Deposit(delta) | Flow::Fund(delta)) if ok => {
-            entry.net += *delta;
-            changed = true;
-        }
-        Some(Flow::ToSubAccount { sub, amount }) if ok => {
-            entry.net -= *amount;
-            // A sub-account opens empty, so it starts at zero.
-            ledger.entry(sub.clone()).or_default().net += *amount;
-            changed = true;
-        }
-        Some(Flow::WithdrawAll { vault }) if ok => {
-            let paid = engine
-                .vault(vault)
-                .and_then(|v| v.holders.get(account))
-                .map_or(Decimal::ZERO, |h| h.last_withdrawal);
-            entry.net += paid;
-            ledger.entry(vault.clone()).or_default().net -= paid;
-            changed = true;
-        }
-        Some(Flow::Distribute { vault, amount }) if ok => {
-            // Every holder's shares shrank by the same factor, so the proportions after the
-            // payout are the ones it was paid by.
-            if let Some(v) = engine.vault(vault).filter(|v| !v.total_shares.is_zero()) {
-                for (holder, h) in &v.holders {
-                    ledger.entry(holder.clone()).or_default().net +=
-                        *amount * h.shares / v.total_shares;
-                }
-            }
-            ledger.entry(vault.clone()).or_default().net -= *amount;
-            changed = true;
-        }
-        _ => {}
-    }
-    changed
 }
 
 #[cfg(test)]

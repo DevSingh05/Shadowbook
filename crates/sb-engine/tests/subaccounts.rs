@@ -148,7 +148,7 @@ fn volume_requirement_when_configured() {
     h.open(A, dec!(1000));
     assert_eq!(
         error(create(&mut h, A, S1, "a")),
-        "Cannot create sub-accounts until enough volume traded"
+        "Cannot create sub-accounts until enough volume traded. Required: $100000. Traded: $0."
     );
 }
 
@@ -246,7 +246,7 @@ fn rename_checks_owner_and_name() {
     };
     assert_eq!(
         error(h.cmd(B, rename(S1, "z")).0),
-        format!("Sub-account {S1} is not registered to {B}")
+        format!("Sub-account {S1} is not registered to {B}.")
     );
     assert_eq!(
         error(h.cmd(A, rename(S1, "b")).0),

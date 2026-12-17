@@ -1,0 +1,14 @@
+# Override for compose.yaml: replay the bundled BTC recording instead of the live feed. No
+# network is needed once the images are built, and nothing is persisted.
+services:
+  shadowbook:
+    command:
+      - serve
+      - --listen
+      - 0.0.0.0:3001
+      - --replay
+      - /fixtures/ws/BTC.all.jsonl
+      - --no-persist
+    volumes:
+      # Relative to compose.yaml's directory (the project directory), not this file's.
+      - ./fixtures:/fixtures:ro

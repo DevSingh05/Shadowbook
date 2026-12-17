@@ -26,9 +26,7 @@ use rust_decimal::Decimal;
 use sb_core::{Side, TimeMs, Usd};
 use serde::{Deserialize, Serialize};
 
-use std::collections::BTreeSet;
-
-use crate::engine::{Account, Engine, MS_PER_DAY, coin_dex};
+use crate::engine::{Account, Engine, MS_PER_DAY};
 use crate::policy;
 use crate::types::*;
 
@@ -142,41 +140,9 @@ pub const ERR_CHALLENGE_LIMIT: &str = "Shadowbook: challenge limits must be posi
 impl Engine {
     /// Challenge equity of an account (see the module documentation).
     pub(crate) fn challenge_equity_of(&self, acct: &Account) -> Usd {
-        // Every perp dex the account holds money or positions on: the first one and each
-        // builder (HIP-3) dex, so moving USDC between them is neither a deposit nor a loss.
-        let mut dexes: BTreeSet<&str> = acct
-            .dex_cash
-            .keys()
-            .map(String::as_str)
-            .chain(acct.positions.keys().map(|c| coin_dex(c)))
-            .collect();
-        dexes.insert("");
-        let mut equity: Usd = dexes
-            .into_iter()
-            .map(|dex| self.totals_in(acct, dex).account_value())
-            .sum();
-        for (token, b) in &acct.spot {
-            if b.total.is_zero() {
-                continue;
-            }
-            if token == "USDC" {
-                equity += b.total;
-                continue;
-            }
-            let px = self
-                .assets
-                .iter()
-                .find(|(_, m)| {
-                    m.spot
-                        .as_ref()
-                        .is_some_and(|p| p.base.name == *token && p.quote.name == "USDC")
-                })
-                .and_then(|(coin, _)| self.reference_px(coin));
-            if let Some(px) = px {
-                equity += b.total * px;
-            }
-        }
-        equity
+        // Every perp dex (the first and each builder dex), so moving USDC between them is
+        // neither a deposit nor a loss, plus spot.
+        self.perp_value_of(acct) + self.spot_value_of(acct)
     }
 
     /// Challenge equity of `address`, `None` for an unknown account.
@@ -184,13 +150,6 @@ impl Engine {
         self.accounts
             .get(address)
             .map(|a| self.challenge_equity_of(a))
-    }
-
-    /// The whole account's value: every perp dex plus spot USDC and USDC-quoted spot tokens at
-    /// their price (the challenge equity). `None` for an unknown account. Mainnet's `portfolio`
-    /// windows without the `perp` prefix, and its leaderboard, count the same.
-    pub fn total_equity(&self, address: &str) -> Option<Usd> {
-        self.challenge_equity(address)
     }
 
     /// The account's challenge, if rules are set.

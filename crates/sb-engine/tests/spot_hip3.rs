@@ -240,7 +240,7 @@ fn spot_builder_fee_is_charged_on_sells_only() {
         },
     );
     assert!(
-        matches!(&o, CommandOutcome::Order(s) if matches!(&s[0], PlaceStatus::Error { message, .. } if message == policy::ERR_BUILDER_FEE)),
+        matches!(&o, CommandOutcome::Order(s) if matches!(&s[0], PlaceStatus::Error { message, .. } if message == policy::ERR_BUILDER_FEE_TOO_HIGH)),
         "{o:?}"
     );
 }
@@ -284,10 +284,8 @@ fn spot_validation_uses_base_size_decimals_and_eight_price_decimals() {
     // Spot has nothing to reduce.
     let mut ro = limit(HYPE, Side::Ask, dec!(80), dec!(1), Tif::Gtc);
     ro.reduce_only = true;
-    assert_eq!(
-        h.err(A, ro),
-        "Reduce only order would increase position. asset=10107"
-    );
+    // Spot has nothing to reduce: the node's own text for it.
+    assert_eq!(h.err(A, ro), "Reduce-only is invalid for spot trading.");
 }
 
 #[test]
