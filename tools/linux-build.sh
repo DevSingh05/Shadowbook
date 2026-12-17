@@ -42,7 +42,7 @@ docker run --rm --platform "$platform" \
       rustup update stable --no-self-update
     fi
     rustc -vV | grep -Fx "host: $TARGET"
-    ldd --version | head -1
+    ldd --version | sed -n 1p   # not `head -1`: it closes the pipe early and pipefail turns that into exit 141
     cd /src
     cargo build --release --locked -p shadowbook
     install -m 0755 -o "$HOST_UID" -g "$HOST_GID" /cache/target/release/shadowbook "/out/shadowbook-$TARGET"
