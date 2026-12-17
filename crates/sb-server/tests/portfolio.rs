@@ -229,3 +229,93 @@ async fn leaderboard_ranks_by_window_pnl_and_shows_display_names() {
         .status();
     assert_eq!(s.as_u16(), 400);
 }
+
+fn user_signed(w: &Wallet, mut action: Value) -> Value {
+    let n = nonce();
+    action["hyperliquidChain"] = json!("Testnet");
+    action["signatureChainId"] = json!("0x66eee");
+    action["nonce"] = json!(n);
+    w.user_signed(action, n)
+}
+
+fn last(w: &Value, key: &str) -> Decimal {
+    dec(&w[key].as_array().unwrap().last().unwrap()[1])
+}
+
+/// The two `portfolio` series: the plain windows value perps, spot and vault shares, the `perp`
+/// ones every perp dex. On the leaderboard a sub-account is part of its master's row, a vault
+/// is a row of its own, moving money is never PnL, and equal rows are ordered by address.
+#[tokio::test]
+async fn portfolio_values_spot_and_vaults_and_the_leaderboard_rolls_up_sub_accounts() {
+    let t = start().await;
+    let master = Wallet::new(173, Source::Testnet);
+    // 1000 of the 10000 to spot, a sub-account with 500, a vault with 1000.
+    let r = t
+        .exchange(&user_signed(
+            &master,
+            json!({"type": "usdClassTransfer", "amount": "1000", "toPerp": false}),
+        ))
+        .await;
+    assert_eq!(r["status"], "ok", "{r}");
+    let r = t
+        .exchange(&master.l1(json!({"type": "createSubAccount", "name": "bot"})))
+        .await;
+    let sub = r["response"]["data"].as_str().unwrap().to_string();
+    let r = t
+        .exchange(
+            &master.l1(json!({"type": "subAccountTransfer", "subAccountUser": sub,
+            "isDeposit": true, "usd": 500_000_000u64})),
+        )
+        .await;
+    assert_eq!(r["status"], "ok", "{r}");
+    let n = nonce();
+    let create = json!({"type": "createVault", "name": "Paper vault", "description": "a paper test vault",
+        "initialUsd": 1_000_000_000u64, "nonce": n});
+    let r = t.exchange(&master.l1_with(create, n, None)).await;
+    assert_eq!(r["status"], "ok", "{r}");
+    let vault = r["response"]["data"].as_str().unwrap().to_string();
+
+    let p = t
+        .info(json!({"type": "portfolio", "user": master.address}))
+        .await;
+    // Total: 10000 - 500 to the sub-account = 9500 (7500 perp + 1000 spot + 1000 in the vault).
+    assert_eq!(
+        last(window(&p, "allTime"), "accountValueHistory"),
+        Decimal::from(9500)
+    );
+    assert_eq!(
+        last(window(&p, "perpAllTime"), "accountValueHistory"),
+        Decimal::from(7500)
+    );
+    for w in ["day", "allTime", "perpDay", "perpAllTime"] {
+        assert_eq!(last(window(&p, w), "pnlHistory"), Decimal::ZERO, "{w}");
+    }
+    // An address in capitals reads the same account.
+    let upper = format!("0x{}", master.address[2..].to_ascii_uppercase());
+    let p2 = t.info(json!({"type": "portfolio", "user": upper})).await;
+    assert_eq!(p2, p);
+
+    let board = t.get("/shadowbook/leaderboard").await;
+    let rows = board["leaderboardRows"].as_array().unwrap();
+    let addresses: Vec<&str> = rows
+        .iter()
+        .map(|r| r["ethAddress"].as_str().unwrap())
+        .collect();
+    assert!(!addresses.contains(&sub.as_str()), "{board}");
+    let row = rows
+        .iter()
+        .find(|r| r["ethAddress"] == master.address)
+        .unwrap();
+    // The master's row holds the sub-account's 500: 10000.
+    assert_eq!(row["accountValue"], "10000.0", "{board}");
+    for w in row["windowPerformances"].as_array().unwrap() {
+        assert_eq!(w[1]["pnl"], "0.0", "{w}");
+        assert_eq!(w[1]["roi"], "0.0", "{w}");
+    }
+    let vault_row = rows.iter().find(|r| r["ethAddress"] == vault).unwrap();
+    assert_eq!(vault_row["accountValue"], "1000.0");
+    // Every row has PnL 0: the order is by address.
+    let mut sorted = addresses.clone();
+    sorted.sort_unstable();
+    assert_eq!(addresses, sorted);
+}

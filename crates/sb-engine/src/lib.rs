@@ -51,6 +51,7 @@ pub mod liquidation;
 pub mod market;
 pub mod outcome;
 pub mod policy;
+pub mod portfolio;
 pub mod queue;
 pub mod rules;
 pub mod subaccount;
