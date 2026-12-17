@@ -14,8 +14,8 @@
 //!
 //! PnL is `value - start - net flows` ([`SessionCapital`]), so deposits and transfers are not
 //! profit. Volume is the ledger's: each fill, taker or maker, at `px × sz` rounded down to the
-//! cent. History is kept for the session: after a restart it starts again from the restored
-//! accounts.
+//! cent. The history and the ledger are saved in the server's snapshot (`--data-dir`), so after
+//! a restart they continue where they stopped; without a data directory they start again.
 //!
 //! The formulas, checked against mainnet (`docs/spec/info.md`, `portfolio`):
 //!
@@ -33,6 +33,7 @@ use rust_decimal::Decimal;
 use sb_engine::Engine;
 use sb_recorder::SessionCapital;
 use sb_types::info as winfo;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::format;
@@ -45,7 +46,7 @@ const DAY: u64 = 24 * HOUR;
 pub const STEP_MS: u64 = 15 * MINUTE;
 
 /// One series of one sample.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Point {
     /// Account value.
     pub value: Decimal,
@@ -56,7 +57,7 @@ pub struct Point {
 }
 
 /// One sample of one account.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sample {
     /// Exchange time, ms.
     pub t: u64,
@@ -104,8 +105,9 @@ impl Sample {
     }
 }
 
-/// Samples of every account.
-#[derive(Debug, Default)]
+/// Samples of every account. Kept in the server's snapshot with the session ledger, so the
+/// history continues across a restart.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct PortfolioHistory {
     next_at: u64,
     accounts: BTreeMap<String, Vec<Sample>>,
