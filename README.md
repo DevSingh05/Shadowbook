@@ -67,6 +67,7 @@ Other clients need a little more. See [Works with](#works-with).
 Other ways to get the binary:
 
 - `tools/install.sh` from a checkout uses stable Rust ([rustup](https://rustup.rs)) when available. Without Cargo it looks for a matching [release](https://github.com/DevSingh05/Shadowbook/releases) for macOS or Linux (glibc), on Intel/AMD x86-64 or ARM64, and checks its SHA-256 digest before installing. Until the first version is tagged, use Cargo.
+- `pip install shadowbook` puts the same binary in a Python environment, with a pytest fixture. See [Python](#python), below.
 - [Docker](#docker), below.
 
 ```sh
@@ -94,6 +95,27 @@ shadowbook scope               # the newest session; or: shadowbook scope --live
 Run it from the directory you started `serve` in: live runs record to `./data/recordings` there. Scope opens at the end of the session, so every fill is on screen; space replays from the start, shift+←/→ jump between fills and notes, `q` quits. For the numbers without the UI (PnL, drawdown, fees, PnL net of fees, round trips with win rate, profit factor and holding time, Sharpe and Sortino ratios of hourly returns, how much volume came from estimated queue fills), run `shadowbook report`, or `shadowbook report --json` in scripts and CI.
 
 A new address gets a paper account with 10000 USDC the first time it signs or reads its balance. No network? `shadowbook serve --replay fixtures/ws/BTC.all.jsonl --record data/recordings` runs against a bundled recording. Step-by-step guides per client are in [docs/quickstart/](docs/quickstart/).
+
+## Python
+
+```sh
+pip install "shadowbook[hyperliquid]"      # the binary, a pytest fixture, and the official SDK
+shadowbook serve
+```
+
+No Rust needed: the wheel carries the binary for macOS (Apple silicon and Intel) and for Linux on x86-64 and ARM64 with glibc 2.39 or newer (Ubuntu 24.04, Debian 13). Plain `pip install shadowbook` has no dependencies.
+
+The package also starts an exchange for your tests. Each test below gets its own server on a free port, replaying a BTC recording that ships in the wheel: offline, the same prices on every run, stopped when the test ends.
+
+```python
+def test_market_buy_fills(shadowbook_clients):
+    info, exchange, wallet, address = shadowbook_clients
+    order = exchange.market_open("BTC", True, 0.001)
+    assert "filled" in order["response"]["data"]["statuses"][0]
+    assert info.user_fills(address)[0]["coin"] == "BTC"
+```
+
+`shadowbook_url` is the bare URL for any other client, and `with shadowbook.serve() as sb:` does the same outside pytest. Guide: [docs/quickstart/pytest.md](docs/quickstart/pytest.md).
 
 ## Docker
 

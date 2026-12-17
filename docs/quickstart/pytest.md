@@ -1,0 +1,113 @@
+# Quickstart: pytest fixture and one-line test server
+
+`pip install shadowbook` gives a Python project the `shadowbook` binary, a function that starts a local paper exchange, and a pytest fixture built on it. No Rust, no server to start by hand, no network: by default the exchange replays a BTC recording that ships in the package, so a test sees the same book and the same fill prices on every run.
+
+Verified 2026-12-17 with the 0.1.0 wheels, `hyperliquid-python-sdk` 0.24.1 and pytest 9.2.0: on macOS arm64 (Python 3.9, 3.12), on Linux arm64 and x86-64 (Python 3.12, Debian 13), and the Intel macOS wheel under Rosetta (the tests that need no SDK). `packaging/pypi/tests/test_package.py` holds every example on this page as a test.
+
+## 1. Install
+
+```sh
+pip install "shadowbook[hyperliquid]" pytest
+```
+
+The `hyperliquid` extra adds the official `hyperliquid-python-sdk`. Without it the package has no dependencies, and `shadowbook_url` works with any client.
+
+Wheels carry the binary for macOS 11+ on Apple silicon, macOS 10.12+ on Intel, and Linux on x86-64 and ARM64 with glibc 2.39 or newer (Ubuntu 24.04, Debian 13). On an older Linux, on Alpine or on Windows, pip finds no wheel: use [Docker](../../README.md#docker) or `cargo install shadowbook` there.
+
+## 2. Write a test
+
+Save as `test_bot.py`:
+
+```python
+def test_market_buy_fills(shadowbook_clients):
+    info, exchange, wallet, address = shadowbook_clients
+
+    order = exchange.market_open("BTC", True, 0.001)
+    filled = order["response"]["data"]["statuses"][0]["filled"]
+    assert filled["totalSz"] == "0.001"
+
+    fills = info.user_fills(address)
+    assert fills[0]["coin"] == "BTC" and fills[0]["dir"] == "Open Long"
+    assert info.user_state(address)["assetPositions"][0]["position"]["szi"] == "0.001"
+```
+
+```sh
+pytest test_bot.py
+```
+
+pytest finds the fixtures by itself; there is nothing to import or register. Each test gets its own server on its own free port, with a new throwaway wallet and a paper account of 10000 USDC. A server starts in well under a second.
+
+## The fixtures
+
+| Fixture | Gives |
+|---|---|
+| `shadowbook_url` | The base URL, e.g. `http://127.0.0.1:52811`. Put it where your bot has `https://api.hyperliquid.xyz` |
+| `shadowbook_clients` | `(info, exchange, wallet, address)` from the official SDK with a new wallet. Skips the test when the SDK is not installed |
+| `shadowbook_server` | The `shadowbook.Server` behind the other two: `.url`, `.ws_url`, `.port`, `.pid`, `.log`, `.health()`, `.info(body)`, `.admin(method, path, body)`, `.clients(wallet)` |
+| `shadowbook_serve` | A factory for tests that need more than one server, or their own options. Every server it started stops after the test |
+
+Testing your own bot usually needs only the URL:
+
+```python
+def test_my_bot_opens_a_position(shadowbook_url):
+    bot = MyBot(base_url=shadowbook_url, private_key=TEST_KEY)
+    bot.step()
+    assert bot.position("BTC") > 0
+```
+
+Options go on a marker and are the arguments of `shadowbook.serve`:
+
+```python
+import pytest
+
+@pytest.mark.shadowbook("ETH", args=["--starting-balance", "250"])
+def test_small_account(shadowbook_clients):
+    info, exchange, wallet, address = shadowbook_clients
+    assert info.user_state(address)["marginSummary"]["accountValue"] == "250.0"
+```
+
+Two exchanges in one test:
+
+```python
+def test_two_exchanges(shadowbook_serve):
+    a, b = shadowbook_serve(), shadowbook_serve("ETH")
+    assert a.port != b.port
+```
+
+## Outside pytest
+
+```python
+import shadowbook
+
+with shadowbook.serve() as sb:
+    info, exchange, wallet, address = sb.clients()
+    print(sb.url, exchange.market_open("BTC", True, 0.001))
+```
+
+`shadowbook.serve(...)` takes:
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `replay` | `"BTC"` | A bundled recording (`"BTC"` or `"ETH"`, about 190 s of mainnet data each) or the path of your own in the `fixtures/ws/*.all.jsonl` format |
+| `live` | `False` | `True` mirrors Hyperliquid mainnet's live market data instead. Needs network; only public market data is read |
+| `pace` | `"fast"` | `"fast"`: the whole recording is applied before the server is ready, and the book then rests at its last frame. `"recorded"`: the book moves in real time. `"strategy"`: the book waits at the first frame until `sb.admin("POST", "/shadowbook/clock/advance", {})` |
+| `port` | `0` | `0` picks a free port |
+| `args` | `()` | More `shadowbook serve` flags, such as `["--default-source", "mainnet"]` for ccxt (see [configuration](../configuration.md)) |
+| `timeout` | `30` | Seconds to wait until the server is ready; `ShadowbookError` with the server's log after that |
+| `binary` | installed one | Path of another `shadowbook` binary. The `SHADOWBOOK_BIN` environment variable does the same |
+
+`shadowbook.clients(url, wallet=None, websocket=False, account_address=None, **sdk_options)` builds the SDK clients for any URL. `wallet` is a private key, an `eth_account` account, or nothing for a new key. With `websocket=True`, `info` opens the websocket so `info.subscribe` works; call `info.disconnect_websocket()` at the end.
+
+## What to rely on
+
+- **Same prices every run.** With the default `pace="fast"` the book is the recording's last frame. Two servers fill the same market order at the same price. Timestamps are wall-clock, so do not assert on `time`.
+- **Nothing on disk.** The server runs with `--no-persist` unless `args` names `--data-dir`, `--record` or `--config`.
+- **Nothing leaves the machine** in replay mode. Use a throwaway key anyway; `shadowbook_clients` makes one per test.
+- **No orphan servers.** A server stops when its test or `with` block ends, pass or fail, and when the interpreter exits. If the Python process is killed outright (`kill -9`, `os._exit`, a crash in a C extension), a small watchdog process notices and stops the server. The package's tests kill their parent four ways and check.
+- **The binary is the real one.** `shadowbook --version`, `shadowbook serve`, `shadowbook mcp` and the rest work from the same install; `python -m shadowbook` runs it too.
+
+## Notes
+
+- A `SHADOWBOOK_ADMIN_TOKEN` in your environment is not passed to test servers, so the admin API stays open to loopback callers; pass `--admin-token` in `args` if you want one.
+- HIP-3, spot and HIP-4 coins need the SDK setup in the [Python SDK quickstart](python-sdk.md#hip-3-markets-spot-and-hip-4-outcomes). The bundled recordings carry BTC and ETH books only.
+- With pytest-xdist every worker starts its own servers on free ports, so tests run in parallel without sharing state.

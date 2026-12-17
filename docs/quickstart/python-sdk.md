@@ -20,6 +20,8 @@ shadowbook serve --replay fixtures/ws/BTC.all.jsonl --record data/recordings
 
 Leave it running and open a second terminal.
 
+Without Rust: `pip install shadowbook` installs the same binary. For tests, the package starts and stops a server per test; see the [pytest quickstart](pytest.md).
+
 ## 2. Install the SDK
 
 ```sh

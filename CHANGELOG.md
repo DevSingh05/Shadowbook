@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Python package: `pip install shadowbook` installs the binary from a platform wheel (macOS arm64 and x86-64, Linux x86-64 and ARM64 with glibc 2.39+), with `shadowbook.serve()` to start a paper exchange on a free port in one line (offline replay of a bundled BTC or ETH recording by default, or live), the pytest fixtures `shadowbook_url`, `shadowbook_server`, `shadowbook_clients` and `shadowbook_serve`, and `shadowbook.clients()` for the official Python SDK (optional extra `shadowbook[hyperliquid]`). A server stops with its test, and a watchdog stops it when the Python process is killed. `tools/pypi.sh` builds the four wheels from the release binaries; CI builds and tests one on every push. Guide: [docs/quickstart/pytest.md](docs/quickstart/pytest.md).
 - MCP over HTTP serves many agents on one endpoint without cross-talk. A request names its client by a per-client bearer token (`--http-clients clients.toml`: `[clients.<name>]` with `token` and optional limits) or by the `Shadowbook-Client` header or `_meta["io.github.devsingh05.shadowbook/client"]`.
   - Each named client has its own paper account (a key created on first use in `<key file>.clients/`, mode 0600), active sub-account, journal (kept on disk), subscriptions, halt and limits, on both protocol eras.
   - Its handshake sessions and stateless requests share that state, and a reconnect keeps the account.

@@ -48,6 +48,52 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # The PyPI wheels, one per target, from the binaries built above. Built and tested on
+  # every run and kept as a workflow artifact; uploading to PyPI is a manual step
+  # (docs/release.md, "PyPI") and nothing here has a PyPI token.
+  wheels:
+    name: Python wheels (built and tested, not uploaded)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: shadowbook-*
+          merge-multiple: true
+          path: bin
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build the four wheels
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version=${GITHUB_REF_NAME#v}
+          else
+            version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          fi
+          echo "version=$version" >> "$GITHUB_ENV"
+          tools/pypi.sh "$version" bin wheels
+          set -- wheels/*.whl
+          test "$#" -eq 4
+          pip install twine
+          twine check --strict wheels/*.whl
+      - name: Install the Linux x86-64 wheel and run its tests
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install "$(ls wheels/*manylinux*x86_64.whl)" hyperliquid-python-sdk==0.24.0 pytest
+          tests="$PWD/packaging/pypi/tests"
+          cd "$RUNNER_TEMP"
+          test "$(venv/bin/shadowbook --version)" = "shadowbook $version"
+          venv/bin/python -m pytest -q -p no:cacheprovider "$tests"
+          ! pgrep -f 'venv/bin/shadowbook serve'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: python-wheels
+          path: wheels/*.whl
+          if-no-files-found: error
+
   publish:
     needs: build
     if: github.event_name == 'push' && github.ref_type == 'tag'

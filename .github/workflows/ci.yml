@@ -72,6 +72,24 @@ jobs:
       - name: Official Python SDK, unmodified
         run: python tools/e2e_python_sdk.py --base-url http://127.0.0.1:3001
 
+      # The wheel `pip install shadowbook` would give, made from this build's binary and
+      # installed into a clean environment: the command, the pytest fixtures, two servers
+      # at once, and no server left behind by a crashed test. Nothing is uploaded.
+      - name: PyPI wheel installs, pytest fixture trades through the SDK
+        timeout-minutes: 5
+        run: |
+          mkdir -p "$RUNNER_TEMP/wheel-bin"
+          cp target/release/shadowbook "$RUNNER_TEMP/wheel-bin/shadowbook-x86_64-unknown-linux-gnu"
+          version=$(./target/release/shadowbook --version | cut -d' ' -f2)
+          SB_PYPI_ALLOW_MISSING=1 tools/pypi.sh "$version" "$RUNNER_TEMP/wheel-bin" "$RUNNER_TEMP/wheels"
+          python -m venv "$RUNNER_TEMP/wheel-venv"
+          "$RUNNER_TEMP/wheel-venv/bin/pip" install "$(ls "$RUNNER_TEMP"/wheels/*.whl)" hyperliquid-python-sdk==0.24.0 pytest
+          tests="$PWD/packaging/pypi/tests"
+          cd "$RUNNER_TEMP"
+          test "$(wheel-venv/bin/shadowbook --version)" = "shadowbook $version"
+          wheel-venv/bin/python -m pytest -q -p no:cacheprovider "$tests"
+          ! pgrep -f 'wheel-venv/bin/shadowbook serve'
+
       - name: Terminal dashboard draws a frame
         working-directory: tools/json-render-tui
         run: |
