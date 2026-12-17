@@ -226,6 +226,14 @@ pub enum Command {
         /// Target leverage, `1..=maxLeverage`; not necessarily an integer.
         leverage: Decimal,
     },
+    /// `reserveRequestWeight`: buy `weight` extra requests at [`policy::RESERVE_REQUEST_COST`]
+    /// each from the perp balance, for the signer or for `destination`.
+    ReserveRequestWeight {
+        /// Requests to reserve.
+        weight: u64,
+        /// The account credited; `None` is the signer.
+        destination: Option<Address>,
+    },
     /// Cancel all open orders at `time`, or remove the schedule with `None`.
     ScheduleCancel {
         /// When to cancel everything.

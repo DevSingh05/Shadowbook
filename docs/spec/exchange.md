@@ -678,7 +678,7 @@ of a basis point — `0` when not approved [LIVE].
 | `twapOrder` | L1 | `{"type":"twapOrder","twap":{"a":N,"b":B,"s":"…","r":B,"m":minutes,"t":randomize}}` | [DOCS] |
 | `twapCancel` | L1 | `{"type":"twapCancel","a":asset,"t":twapId}` | [DOCS] |
 | `trailingStop` | L1 | `{"type":"trailingStop","asset":N,"isBuy":B,"sz":"…","reduceOnly":B,"retracement":{"pct":"1.234%"}\|{"px":"…"},"activationPx":"…"\|null}` | [DOCS] |
-| `reserveRequestWeight` | L1 | `{"type":"reserveRequestWeight","weight":N}` plus optional `"destination"` (skipped in hashing when unset) | [DOCS] |
+| `reserveRequestWeight` | L1 | `{"type":"reserveRequestWeight","weight":N}` plus optional `"destination"` (skipped in hashing when unset); implemented, `trading-rules.md` 13.2 | [DOCS] |
 | `setReferrer` | L1 | `{"type":"setReferrer","code":"…"}` | [PY][RS] |
 | `createSubAccount` | L1 | `{"type":"createSubAccount","name":"…"}` | [PY] |
 | `subAccountTransfer` | L1 | `{"type":"subAccountTransfer","subAccountUser":"0x…","isDeposit":B,"usd":N}` | [PY] |

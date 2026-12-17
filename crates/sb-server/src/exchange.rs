@@ -1559,7 +1559,24 @@ async fn l1_action(
             };
             respond_trailing(state.rt.submit(account, command, tx_hash, timeout).await)
         }
-        L1Action::ReserveRequestWeight { .. } => unsupported("reserveRequestWeight"),
+        L1Action::ReserveRequestWeight {
+            weight,
+            destination,
+        } => {
+            let destination = match destination {
+                None | Some(Value::Null) => None,
+                Some(Value::String(d)) => match sb_types::HexAddress::parse(&d) {
+                    Ok(a) => Some(a.as_str().to_string()),
+                    Err(_) => return Reply::e422(),
+                },
+                Some(_) => return Reply::e422(),
+            };
+            let command = eng::Command::ReserveRequestWeight {
+                weight,
+                destination,
+            };
+            respond(state.rt.submit(account, command, tx_hash, timeout).await)
+        }
         L1Action::ClaimRewards => err(eng::policy::ERR_NO_REWARDS),
         L1Action::AgentSetAbstraction { abstraction } => {
             set_abstraction(state, account, &abstraction).await

@@ -962,7 +962,7 @@ null
 | When exhausted | one request every **10 seconds** |
 | Cancels | separate, larger allowance: `min(limit + 100000, limit × 2)` — cancels still work when orders are throttled |
 | Stale `expiresAfter` | costs 5× (`exchange.md` section 9) |
-| Buying headroom | `reserveRequestWeight` action: 0.0005 USDC per request, paid from the perp balance [DOCS exchange endpoint] |
+| Buying headroom | `reserveRequestWeight` action: 0.0005 USDC per request, paid from the perp balance [DOCS exchange endpoint]; `destination` pays for another existing user |
 | Congestion | block space limited to the previous day's maker share; not relevant to a simulator |
 
 Observable state — `{"type":"userRateLimit","user":…}` [LIVE]:
@@ -985,6 +985,16 @@ Response when exceeded — third-party capture only [CCXT], shape `status: "err"
 
 UNVERIFIED against a primary source; note `10436 ≈ 10000 + 437.92` rounded down, consistent with
 the cap formula.
+
+Reserved requests (Shadowbook). `reserveRequestWeight` takes `weight × 0.0005` USDC from the
+signer's cross perp balance (first dex) and credits `weight` requests to the signer or to
+`destination`. The info docs define the counters as `nRequestsUsed = max(0, used − reserved)` and
+`nRequestsSurplus = max(0, reserved − used)`; the limit compares `used − reserved` with the cap.
+The action is counted but never throttled, since it is how a throttled address buys its way out
+(`hyperliquid-python-sdk` issue 178 asks for exactly that). A balance that cannot pay, or
+`weight: 0`, answers `Insufficient balance to reserve request weight.` (the node's text,
+`exchange.md` 13.3); a `destination` that is no account answers Shadowbook's own
+`Destination user 0x… does not exist.`
 
 ### 13.3 Open-order caps
 

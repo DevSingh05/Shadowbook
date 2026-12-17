@@ -105,6 +105,10 @@ pub struct EngineConfig {
     pub schedule_cancel_min_volume: Usd,
 }
 
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
+}
+
 fn is_false(b: &bool) -> bool {
     !*b
 }
@@ -152,17 +156,14 @@ fn address_limit(a: &mut Account, cancels: bool, now: TimeMs) -> Option<String> 
     } else {
         cap
     };
-    if a.n_requests <= limit {
+    let used = a.n_requests.saturating_sub(a.reserved_requests);
+    if used <= limit {
         return None;
     }
     if a.throttled_at
         .is_some_and(|t| now < t.saturating_add(policy::RATE_LIMIT_THROTTLED_INTERVAL_MS))
     {
-        return Some(policy::err_too_many_requests(
-            a.n_requests,
-            limit,
-            a.cum_vlm,
-        ));
+        return Some(policy::err_too_many_requests(used, limit, a.cum_vlm));
     }
     a.throttled_at = Some(now);
     None
@@ -301,6 +302,9 @@ pub struct Account {
     pub daily_vlm: BTreeMap<u64, (Usd, Usd)>,
     /// Requests counted for `userRateLimit`.
     pub n_requests: u64,
+    /// Requests bought with `reserveRequestWeight`: they offset `n_requests`.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub reserved_requests: u64,
     /// When a request last went through on the one-per-10-seconds allowance of an exhausted
     /// address rate limit (trading-rules 13.2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1181,7 +1185,11 @@ impl Engine {
             if self.config.address_rate_limit
                 && !matches!(
                     command,
-                    Command::SetFeeDiscounts { .. } | Command::SetChallengeRules { .. }
+                    Command::SetFeeDiscounts { .. }
+                        | Command::SetChallengeRules { .. }
+                        // Buying requests is how a throttled address gets out (docs: "Instead
+                        // of trading to increase the address based rate limits").
+                        | Command::ReserveRequestWeight { .. }
                 )
             {
                 let cancels = matches!(
@@ -1311,6 +1319,10 @@ impl Engine {
                     Err(e) => CommandOutcome::Error(e.into()),
                 }
             }
+            Command::ReserveRequestWeight {
+                weight,
+                destination,
+            } => self.reserve_request_weight(account, weight, destination),
             Command::ScheduleCancel { time } => {
                 let min = self.config.schedule_cancel_min_volume;
                 if let Some(a) = self.accounts.get(account)
@@ -3896,17 +3908,49 @@ impl Engine {
         }
     }
 
-    /// Request counters (`userRateLimit`): `nRequestsCap = 10000 + floor(cumVlm)`.
+    /// Request counters (`userRateLimit`): `nRequestsCap = 10000 + floor(cumVlm)`; reserved
+    /// requests offset the count ("nRequestsUsed: max(0, cumulative_used minus reserved)",
+    /// "nRequestsSurplus: max(0, reserved minus cumulative_used)", info-endpoint docs).
     pub fn rate_limit(&self, address: &str) -> RateLimitView {
-        let (cum_vlm, used) = self
+        let (cum_vlm, used, reserved) = self
             .accounts
             .get(address)
-            .map_or((Decimal::ZERO, 0), |a| (a.cum_vlm, a.n_requests));
+            .map_or((Decimal::ZERO, 0, 0), |a| {
+                (a.cum_vlm, a.n_requests, a.reserved_requests)
+            });
         RateLimitView {
             cum_vlm,
-            n_requests_used: used,
+            n_requests_used: used.saturating_sub(reserved),
             n_requests_cap: policy::request_cap(cum_vlm),
-            n_requests_surplus: 0,
+            n_requests_surplus: reserved.saturating_sub(used),
         }
+    }
+
+    /// `reserveRequestWeight`: the cost leaves the signer's cross perp balance (first dex) and
+    /// the requests go to `destination`, which must already exist (exchange-endpoint docs).
+    fn reserve_request_weight(
+        &mut self,
+        account: &Address,
+        weight: u64,
+        destination: Option<Address>,
+    ) -> CommandOutcome {
+        let to = destination.unwrap_or_else(|| account.clone());
+        if !self.accounts.contains_key(&to) {
+            return CommandOutcome::Error(policy::err_reserve_destination(&to));
+        }
+        let cost = Decimal::from(weight) * policy::RESERVE_REQUEST_COST;
+        let available = self.accounts.get(account).map_or(Decimal::ZERO, |a| {
+            self.totals_in(a, "").cross_transferable()
+        });
+        if weight == 0 || cost > available {
+            return CommandOutcome::Error(policy::ERR_RESERVE_BALANCE.into());
+        }
+        if let Some(a) = self.accounts.get_mut(account) {
+            *a.cash_mut("") -= cost;
+        }
+        if let Some(a) = self.accounts.get_mut(&to) {
+            a.reserved_requests = a.reserved_requests.saturating_add(weight);
+        }
+        CommandOutcome::Default
     }
 }

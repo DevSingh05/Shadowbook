@@ -980,3 +980,19 @@ pub const ERR_REFERRER_SET: &str = "Referrer already set";
 pub const ERR_NO_REWARDS: &str = "No rewards to claim";
 /// `setDisplayName` over [`DISPLAY_NAME_MAX_CHARS`].
 pub const ERR_DISPLAY_NAME_LONG: &str = "User display name too long";
+
+// ---------------------------------------------------------------------------------------------
+// reserveRequestWeight (exchange-endpoint docs, "Reserve Additional Actions")
+// ---------------------------------------------------------------------------------------------
+
+/// "reserving additional actions for 0.0005 USDC per request. The cost is paid from the Perps
+/// balance."
+pub const RESERVE_REQUEST_COST: Decimal = dec!(0.0005);
+/// The perp balance cannot pay (or `weight` is 0). [NODE]
+pub const ERR_RESERVE_BALANCE: &str = "Insufficient balance to reserve request weight.";
+
+/// A `destination` that is not an account ("The destination user must already exist"). The
+/// node's text for it is not known; this is Shadowbook's.
+pub fn err_reserve_destination(destination: &str) -> String {
+    format!("Destination user {destination} does not exist.")
+}
