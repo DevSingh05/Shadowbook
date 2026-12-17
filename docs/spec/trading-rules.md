@@ -776,7 +776,7 @@ a model for a normal user.
 | Initial margin to place an order | `sz × px / leverage` must be available. Buying power uses **mark**: `maxTradeSz = availableToTrade × leverage / markPx` | [LIVE `activeAssetData`: `4075.68564 = 12048745.676451 × 20 / 59125.0`] |
 | Maintenance margin rate | `mmr = 1 / (2 × maxLeverage_of_tier)` — "half of the initial margin at max leverage" | [DOCS] |
 | Maintenance margin | `positionValue × mmr − maintenance_deduction` | [DOCS "Margin tiers"] |
-| Transfer requirement | `max(initial_margin_required, 0.1 × total_position_value)` must remain after any withdrawal / transfer / isolated-margin removal | [DOCS]; [LIVE] (section 12) |
+| Transfer requirement | `max(initial_margin_required, 0.1 × total_position_value)` must remain after any withdrawal / transfer / isolated-margin removal. [LIVE] 2026-12-17: the max is taken **per cross position**, and on a builder dex there is no 10% floor (below) | [DOCS]; [LIVE] (section 12) |
 | Order rejected for margin | `Insufficient margin to place order.` (`perpMarginRejected`); resting order canceled later at match time: `marginCanceled` | [DOCS] |
 
 "Margin checks happen on the opening of a new order, and again for the resting side at the matching
@@ -790,6 +790,16 @@ of an existing position, and was lower than that for another account with restin
 where it had no position. A model consistent with both: an order reserves `sz × px / leverage` only
 for the part that would increase the position beyond its current size; reducing orders reserve
 nothing. Orders that reduce a position never need margin.
+
+**`withdrawable`, per position** [LIVE 2026-12-17, the 6 standard-mode accounts of 11.2]:
+`withdrawable = max(0, crossAccountValue − Σ_cross positions max(ntl/leverage, ntl/10) − order
+reserve)`. The three accounts without resting orders match to 1e-6 (one holding 3x and 40x
+positions sits 2,848.47 below the account-level `max(Σ margin, Σ ntl / 10)`); the two with a few
+orders match once each order's increase × limit px / leverage is added (10.06 for one ZEC bid,
+1,660.95 for a DOGE flip and an ETHFI add); the market maker with 802 orders, read in a separate
+request from its state, lands within 85 of 2.49M. On `xyz` (unified accounts, 11.2a) a 20x cross
+account's `withdrawable` is `accountValue − Σ ntl/leverage`: no 10% floor. Shadowbook:
+`policy::transfer_margin`.
 
 ### 10.2 Margin tiers
 
@@ -904,12 +914,13 @@ to 1e-6, other positions held at their marks. So:
 - The first attempt, `spot USDC total − crossMaintenanceMarginUsed` of the first dex only, matched
   the 9 accounts with nothing on builder dexes and missed the other 7 by exactly the other dexes'
   maintenance plus the isolated margins.
-- Spot USDC `hold` is `max(Σ cross totalMarginUsed, Σ cross totalNtlPos / 10) + Σ isolated
-  marginUsed`, sums over every dex (the transfer requirement of 10.1, pooled), to the cent on 10
-  of the 16 accounts; per-dex maxima miss two of them. Of the other 6, three had open perp orders,
-  and three with no open orders at all held 154k, 344k and 785k more; that part is unexplained.
-  The perp `accountValue` each dex reports for a unified account does not follow from the
-  balance either. Neither is modelled.
+- Spot USDC `hold` is what every USDC dex keeps back from a transfer (10.1): per first-dex cross
+  position `max(ntl / leverage, ntl / 10)`, per builder-dex cross position `ntl / leverage`, plus
+  every isolated `marginUsed`. To the cent on 14 of the 16 accounts; the other two had resting
+  perp orders (one BTC order: 10,661.56 more). Pooled or per-dex account-level maxima match only
+  10. Shadowbook reports `hold` this way (`Engine::unified_perp_usdc`), plus the order reserve.
+- The perp `accountValue` each dex reports for a unified account does not follow from the
+  balance (it depends on how USDC moved between the sides) and is not modelled.
 
 Shadowbook (`policy::UNIFIED_CROSS_POOL`): a unified account's cross liquidation check, its
 `liquidationPx` and its liquidation scope cover the first dex, every USDC builder dex it holds a
@@ -1047,7 +1058,7 @@ identity below was recomputed on live accounts.
 | `marginSummary.totalMarginUsed` | `Σ position.marginUsed` | exact |
 | `crossMarginSummary.*` | Same four, restricted to the cross account: cross balance and cross positions only. | `marginSummary.accountValue = crossMarginSummary.accountValue + Σ isolated marginUsed`: `13.451301 + 7.17973 = 20.631031` |
 | `crossMaintenanceMarginUsed` | `Σ maintenance margin` over cross positions (section 10) | BTC only: `605.14542/80 = 7.564317` |
-| `withdrawable` | `max(0, crossAccountValue − max(crossTotalMarginUsed, 0.1 × crossTotalNtlPos))`, further reduced by margin reserved for resting orders (10.1) | `334.40944 − max(332.800404, 332.800404) = 1.609036` exact; `3074.052821 − 1246.465552 = 1827.587269` exact |
+| `withdrawable` | `max(0, crossAccountValue − Σ_cross positions max(marginUsed, 0.1 × positionValue))` on the first dex (no 10% floor on a builder dex), further reduced by margin reserved for resting orders (10.1) | `334.40944 − max(332.800404, 332.800404) = 1.609036` exact; `3074.052821 − 1246.465552 = 1827.587269` exact |
 | `time` | Server ms timestamp of the snapshot | |
 | `position.szi` | Signed size, string | |
 | `position.entryPx` | Size-weighted average entry. Updated only by trades that increase `|szi|`; unchanged by reducing trades [DOCS "Entry price and pnl"]. `null`-ability for flat positions: flat positions are simply absent. | |

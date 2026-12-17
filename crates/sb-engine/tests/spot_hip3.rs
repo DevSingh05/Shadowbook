@@ -375,8 +375,9 @@ fn a_builder_dex_has_its_own_collateral() {
     assert_eq!(x.margin_summary.account_value, dec!(999.271625));
     assert_eq!(x.asset_positions.len(), 1);
     assert_eq!(x.asset_positions[0].coin, XYZ);
-    // Transfer requirement: max(2537 / 20, 2537 / 10) = 253.7.
-    assert_eq!(x.withdrawable, dec!(745.571625));
+    // Transfer requirement on a builder dex: the initial margin, 2537 / 20 = 126.85, with no 10%
+    // floor (policy `transfer_margin`).
+    assert_eq!(x.withdrawable, dec!(872.421625));
     // The first dex shows only its own balance and no positions.
     let main = h.e.clearinghouse_state(A);
     assert_eq!(main.margin_summary.account_value, dec!(9000));
@@ -384,16 +385,16 @@ fn a_builder_dex_has_its_own_collateral() {
     assert_eq!(main.withdrawable, dec!(9000));
     // Sending back is limited by the transfer requirement.
     assert_eq!(
-        transfer(&mut h, perp("xyz"), perp(""), dec!(745.58)),
+        transfer(&mut h, perp("xyz"), perp(""), dec!(872.43)),
         CommandOutcome::Error(policy::ERR_INSUFFICIENT_TRANSFER.into())
     );
     assert_eq!(
-        transfer(&mut h, perp("xyz"), perp(""), dec!(745)),
+        transfer(&mut h, perp("xyz"), perp(""), dec!(872)),
         CommandOutcome::Default
     );
     assert_eq!(
         h.e.clearinghouse_state(A).margin_summary.account_value,
-        dec!(9745)
+        dec!(9872)
     );
 }
 

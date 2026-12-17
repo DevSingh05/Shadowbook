@@ -520,9 +520,16 @@ async fn unified_account_reports_perp_margin_as_spot_hold() {
         .info(json!({"type": "spotClearinghouseState", "user": w.address}))
         .await;
     let usdc = balance(&s, "USDC");
+    // What the position keeps back from a transfer: at 20x the 10% floor, 590.895 / 10, not its
+    // 29.54475 of margin, as live unified accounts at 20x show.
     assert_eq!(
         dec(&usdc["hold"]),
-        dec(&cs["marginSummary"]["totalMarginUsed"]),
+        dec(&cs["marginSummary"]["totalNtlPos"]) / Decimal::from(10),
+        "{s} {cs}"
+    );
+    assert_eq!(
+        dec(&usdc["hold"]),
+        dec(&cs["marginSummary"]["accountValue"]) - dec(&cs["withdrawable"]),
         "{s} {cs}"
     );
     // Mark to market: the total moves with unrealized PnL.

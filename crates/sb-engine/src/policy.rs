@@ -895,6 +895,25 @@ pub fn liquidation_dir(isolated: bool, was_long: bool) -> String {
 // whole position, although ETH (9568 USDC) was the largest and closing it alone would have
 // restored the account. Shadowbook does the same: every position of the scope, by asset id.
 
+/// What one cross position keeps back from a transfer (`withdrawable`, withdrawals, class and dex
+/// transfers; trading-rules 10.1): `max(initial margin, 10% of notional)` on the first dex, the
+/// initial margin alone on a builder dex. Resting orders' reserve comes on top.
+///
+/// [LIVE] 2026-12-17: `withdrawable = crossAccountValue − Σ this − order reserve` to the cent on
+/// all 6 standard-mode accounts read (the one with 802 resting orders, fetched apart from its
+/// state, within 85 of 2.49M). The account-level `max(Σ initial, 10% of Σ notional)` Shadowbook
+/// used before missed by 2,848.47 on an account with no orders, holding 3x and 40x positions.
+/// The spot USDC `hold` of 14 of 16 unified accounts is the same sum over every dex plus the
+/// isolated margins, and an `xyz` cross account's `withdrawable` there is `accountValue − Σ initial`
+/// (a 20x position, no 10% floor).
+pub fn transfer_margin(dex: &str, initial: Usd, notional: Usd) -> Usd {
+    if dex.is_empty() {
+        initial.max(notional / Decimal::TEN)
+    } else {
+        initial
+    }
+}
+
 /// Unified accounts: one cross margin check over every USDC perp dex (trading-rules 11.2a).
 /// [LIVE] 2026-12-17, 16 `unifiedAccount` accounts read with `spotClearinghouseState` and the
 /// `clearinghouseState` of all 11 dexes fetched together: the `liquidationPx` of all 95 cross

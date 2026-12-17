@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `withdrawable` and every transfer check keep `max(margin, 10% of notional)` back per cross position on the first dex, and only the margin on a builder dex, as live accounts show; Shadowbook took one account-wide max, which overstated `withdrawable` (by 2,848 on one live account). A unified account's spot USDC `hold` is the same sum over every USDC dex plus isolated margins and order reserve (14 of 16 live accounts to the cent), and its `total` adds every USDC dex's account value.
 - Backstop prices are truncated to the price decimals instead of rounded to nearest. That is the only rounding under which every multi-position backstop on record has one common share; it closes the 2e-4 STRK/ARB gap.
 - Builder-dex coins at their open-interest cap are refused like first-dex ones: the server mirrors `perpsAtOpenInterestCap` for every dex, not just the first. On mainnet a builder dex's list follows its per-asset streaming caps (`assetToStreamingOiCap`, equal to `perpDexLimits.coinToOiCap`) against one-sided open interest.
 - Unified accounts are liquidated on one pooled cross check: the first dex, every USDC builder dex and the spot USDC that orders hold, with one maintenance sum, which is what the `liquidationPx` of 95 live cross positions on 16 unified accounts solves to within 1e-6. `liquidationPx` follows it, and the pooled liquidation cancels spot orders too. Asset metadata carries the dex's `collateralToken`.
