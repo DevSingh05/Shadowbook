@@ -416,11 +416,21 @@ impl Market {
                         "lastError": s.last_error,
                     })
                 };
+                // The upstream websocket opens on the first coin a request needs, so before
+                // that `connected` is false without anything being wrong: `state` says which.
+                let state = if feed.connected() {
+                    "connected"
+                } else if coins.is_empty() {
+                    "idle"
+                } else {
+                    "disconnected"
+                };
                 let mut connections = vec![connection("primary", &s)];
                 connections.extend(s.standby.as_deref().map(|b| connection("standby", b)));
                 serde_json::json!({
                     "mode": "live",
                     "connected": feed.connected(),
+                    "state": state,
                     "connections": connections,
                     "suppressedGaps": s.suppressed_gaps,
                     "duplicatesDropped": s.duplicates_dropped,

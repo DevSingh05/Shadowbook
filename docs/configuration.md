@@ -241,7 +241,7 @@ Served under `/shadowbook/` on the same listener. Loopback callers only, unless 
 
 | Method and path | Body |
 |---|---|
-| `GET /shadowbook/health` | |
+| `GET /shadowbook/health` | In live mode `feed.state` is `idle` until a request needs a coin (the upstream websocket opens then, so `feed.connected` is `false` without anything being wrong), then `connected`, or `disconnected` while it is down and coins wait for it |
 | `GET /shadowbook/config` | |
 | `GET /shadowbook/accounts` | Each row includes `startEquity`, `netDeposits` and `pnl` for the default perp clearinghouse since startup or the last reset |
 | `POST /shadowbook/accounts` | `{address, balance?}` |

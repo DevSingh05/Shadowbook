@@ -163,6 +163,9 @@ async fn live_mode_subscribes_on_first_use_proxies_raw_and_refuses_stale_coins()
     };
     let health = t.get("/shadowbook/health").await;
     assert_eq!(health["feed"]["mode"], "live");
+    // No coin is needed yet, so no connection is open: idle, not a fault.
+    assert_eq!(health["feed"]["connected"], false);
+    assert_eq!(health["feed"]["state"], "idle");
     assert!(
         up.subscribed.lock().unwrap().is_empty(),
         "nothing is subscribed before first use"
@@ -203,6 +206,7 @@ async fn live_mode_subscribes_on_first_use_proxies_raw_and_refuses_stale_coins()
     let health = t.get("/shadowbook/health").await;
     assert_eq!(health["feed"]["coins"][0]["coin"], "BTC");
     assert_eq!(health["feed"]["coins"][0]["fresh"], true);
+    assert_eq!(health["feed"]["state"], "connected");
     // A market-data request subscribes on first use too.
     let eth = t.info(json!({"type": "l2Book", "coin": "ETH"})).await;
     assert_eq!(eth["levels"][1][0]["px"], "101.0");
