@@ -1309,6 +1309,71 @@ fn schedule_cancel_cancels_everything_at_its_time() {
     assert_eq!(h.status(A, oid), OrderStatus::Open);
 }
 
+/// The node's texts: too early, and the eleventh schedule of a UTC day once ten fired; with the
+/// volume gate on, `scheduleCancel` (set or clear) needs $1M traded, as on mainnet.
+#[test]
+fn schedule_cancel_daily_limit_and_volume_gate() {
+    let mut h = H::new();
+    h.open(A, dec!(10000));
+    let (o, _) = h.cmd(A, Command::ScheduleCancel { time: Some(5999) });
+    assert_eq!(
+        o,
+        CommandOutcome::Error(
+            "Scheduled cancel time too early, must be at least 5 seconds from now.".into()
+        )
+    );
+    let mut t = 1000;
+    for _ in 0..10 {
+        assert_eq!(
+            h.cmd(A, Command::ScheduleCancel { time: Some(t + 5000) }).0,
+            CommandOutcome::Default
+        );
+        t += 5000;
+        h.ev(MarketEvent::Clock { time_ms: t });
+    }
+    let (o, _) = h.cmd(A, Command::ScheduleCancel { time: Some(t + 5000) });
+    assert_eq!(
+        o,
+        CommandOutcome::Error(
+            "Too many scheduled cancels triggered for the day. Limit is 10.".into()
+        )
+    );
+    // Clearing is still allowed, and the next UTC day starts a new count.
+    assert_eq!(
+        h.cmd(A, Command::ScheduleCancel { time: None }).0,
+        CommandOutcome::Default
+    );
+    let next_day = 86_400_000 + 1000;
+    h.ev(MarketEvent::Clock { time_ms: next_day });
+    assert_eq!(
+        h.cmd(
+            A,
+            Command::ScheduleCancel {
+                time: Some(next_day + 5000)
+            }
+        )
+        .0,
+        CommandOutcome::Default
+    );
+
+    let mut h = H::with(EngineConfig {
+        schedule_cancel_min_volume: policy::SCHEDULE_CANCEL_VOLUME,
+        ..EngineConfig::default()
+    });
+    h.open(A, dec!(10000));
+    // 0.01 BTC at 59119 = 591.19 USDC of volume.
+    h.place(A, limit(BTC, Side::Bid, dec!(59119), dec!(0.01), Tif::Ioc));
+    for time in [Some(60_000), None] {
+        assert_eq!(
+            h.cmd(A, Command::ScheduleCancel { time }).0,
+            CommandOutcome::Error(
+                "Cannot set scheduled cancel time until enough volume traded. Required: $1000000. Traded: $591.19."
+                    .into()
+            )
+        );
+    }
+}
+
 #[test]
 fn feed_gap_tags_fills_as_resync_until_the_next_sample() {
     let mut h = H::new();

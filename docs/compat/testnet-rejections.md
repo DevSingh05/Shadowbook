@@ -72,7 +72,7 @@ proceeds; "AC=off" means `auto_create = false`. `<addr>` is the lowercase signer
 | 19 | zero size `s:"0"` | same as 01 | AC=on: `Order has zero size.` | ordering match; string UNVERIFIED |
 | 20 | zero price `p:"0"` | same as 01 | AC=on: `Order has invalid price.` | ordering match; string UNVERIFIED |
 | 21 | trailing zero `p:"50000.0"` | 200 `… 0xdadb…735b does not exist.` (**different signer**: server hashed `"50000"`) | hashes the raw text, recovers the real signer, accepts the order | **mismatch** |
-| 22 | scheduleCancel 1 s ahead | same as 01 | AC=on: `Scheduled cancel time must be at least 5 seconds in the future.` | ordering match; string UNVERIFIED |
+| 22 | scheduleCancel 1 s ahead | same as 01 | AC=on: `Scheduled cancel time must be at least 5 seconds in the future.` (now the node table's `Scheduled cancel time too early, must be at least 5 seconds from now.`) | ordering match |
 | 23 | noop | same as 01 | AC=on: accepted | match (AC=off) |
 | 24 | order with empty `orders` | same as 01 | AC=on: `Empty batch.` | ordering match; string UNVERIFIED |
 | 25 | unknown action type `fooBar` | 422 text `Failed to deserialize the JSON body into the target type` | 200 `Unsupported action type "fooBar": Shadowbook does not implement it.` | **mismatch** |

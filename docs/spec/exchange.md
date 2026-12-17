@@ -575,6 +575,19 @@ after the current time. Once the time comes, all open orders will be canceled an
 will be incremented. The max number of triggers per day is 10. This trigger count is reset at 00:00
 UTC." [DOCS]
 
+Refusals (whole-request `err`):
+
+| Case | String | Source |
+| --- | --- | --- |
+| Account traded less than $1,000,000 (set **or** clear) | `Cannot set scheduled cancel time until enough volume traded. Required: $1000000. Traded: $373.47205.` | mainnet reply quoted in ccxt `hyperliquid.ts`; nktkas SDK testnet test asserts the prefix for both forms |
+| `time` under 5 s ahead | `Scheduled cancel time too early, must be at least 5 seconds from now.` | node error table [NODE] |
+| A `time` after 10 triggers this UTC day | `Too many scheduled cancels triggered for the day. Limit is 10.` | [NODE]; that it is checked when a time is set is Shadowbook's reading |
+
+[NODE] is the node's error-message table as reconstructed from the release #115 binary in
+github.com/lalalune/hyperliquid-source (`src/action-wire/src/error_display/messages.rs`, read
+2026-12-16). The volume gate is off by default (`schedule_cancel_volume_requirement`,
+`configuration.md`) because a fresh paper account has no volume.
+
 ### 11.7 `updateLeverage`
 
 ```json

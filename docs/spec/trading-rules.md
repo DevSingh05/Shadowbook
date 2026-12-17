@@ -328,7 +328,7 @@ orders in those coins; a paper account cannot move real OI.
 | Position size limit | "N/A" — no per-address position limit | [DOCS "Contract specifications"] |
 | Position vs leverage | A position's notional may not reach a margin tier whose max leverage is below the user's set leverage: `Order would cause position to exceed margin tier limit at current leverage` (`perpMaxPositionRejected`) | [DOCS]; tiers in section 10 |
 | Builder approvals | 10 active per user | [DOCS "Builder codes"] |
-| `scheduleCancel` | time ≥ now + 5 s; 10 triggers per UTC day | [DOCS] exchange endpoint |
+| `scheduleCancel` | time ≥ now + 5 s; 10 triggers per UTC day; $1,000,000 traded volume | [DOCS] exchange endpoint; volume from a mainnet reply (`exchange.md` 11.6) |
 | Unified / portfolio-margin accounts | 50,000 user actions per day | [DOCS "Account abstraction modes"] |
 
 Rejection string for the open-order cap is UNVERIFIED. Whether the cap counts untriggered trigger

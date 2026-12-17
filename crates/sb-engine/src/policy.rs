@@ -106,9 +106,34 @@ pub const ERR_STRICT_ISOLATED: &str = "Margin cannot be removed from a strict is
 /// A cancel with `f: true` that names a trigger order (`exchange.md` 11.2 states the rule, not the
 /// string). Wording is Shadowbook's own.
 pub const ERR_FAST_CANCEL_TRIGGER: &str = "Orders with f: true cannot cancel trigger orders.";
-/// `scheduleCancel` time too close (section 5 gives the rule, not the string).
+/// `scheduleCancel` time too close (section 5). The text is the node's error table (release #115,
+/// reconstructed in github.com/lalalune/hyperliquid-source,
+/// `src/action-wire/src/error_display/messages.rs`).
 pub const ERR_SCHEDULE_TOO_SOON: &str =
-    "Scheduled cancel time must be at least 5 seconds in the future.";
+    "Scheduled cancel time too early, must be at least 5 seconds from now.";
+/// Traded volume mainnet requires before `scheduleCancel` (set or clear): $1,000,000, from a
+/// mainnet reply quoted in ccxt's `hyperliquid.ts` (`Required: $1000000. Traded: $373.47205.`) and
+/// the node's error table. Applied when `EngineConfig::schedule_cancel_min_volume` is set to it.
+pub const SCHEDULE_CANCEL_VOLUME: Decimal = dec!(1000000);
+
+/// `scheduleCancel` before the account traded `required` (see [`SCHEDULE_CANCEL_VOLUME`]). The
+/// nktkas SDK's testnet test asserts the prefix for both a set and a cleared time.
+pub fn err_schedule_cancel_volume(required: Decimal, traded: Decimal) -> String {
+    format!(
+        "Cannot set scheduled cancel time until enough volume traded. Required: ${}. Traded: ${}.",
+        required.normalize(),
+        traded.normalize()
+    )
+}
+
+/// Setting a `scheduleCancel` time after the day's [`SCHEDULE_CANCEL_MAX_PER_DAY`] triggers
+/// (node error table; when mainnet checks it is Shadowbook's reading: at set time, since a trigger
+/// itself has no reply).
+pub fn err_schedule_cancel_daily_limit() -> String {
+    format!(
+        "Too many scheduled cancels triggered for the day. Limit is {SCHEDULE_CANCEL_MAX_PER_DAY}."
+    )
+}
 /// Amount in an admin command is negative or out of range. Wording is Shadowbook's own.
 pub const ERR_INVALID_AMOUNT: &str = "Invalid amount.";
 

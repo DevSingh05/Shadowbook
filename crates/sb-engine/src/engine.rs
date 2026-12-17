@@ -98,6 +98,11 @@ pub struct EngineConfig {
     /// lets a fresh paper account open a vault.
     #[serde(default, skip_serializing_if = "Decimal::is_zero")]
     pub vault_create_fee: Usd,
+    /// Traded volume (`cumVlm`) an account needs before `scheduleCancel` succeeds. Mainnet asks
+    /// for 1000000 USDC ([`policy::SCHEDULE_CANCEL_VOLUME`]); zero (the default, and what older
+    /// states load with) lets a fresh paper account use the dead man's switch.
+    #[serde(default, skip_serializing_if = "Decimal::is_zero")]
+    pub schedule_cancel_min_volume: Usd,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -200,6 +205,7 @@ impl Default for EngineConfig {
             address_rate_limit: true,
             sub_account_min_volume: Decimal::ZERO,
             vault_create_fee: Decimal::ZERO,
+            schedule_cancel_min_volume: Decimal::ZERO,
         }
     }
 }
@@ -1296,6 +1302,23 @@ impl Engine {
                 }
             }
             Command::ScheduleCancel { time } => {
+                let min = self.config.schedule_cancel_min_volume;
+                if let Some(a) = self.accounts.get(account)
+                    && a.cum_vlm < min
+                {
+                    return CommandOutcome::Error(policy::err_schedule_cancel_volume(
+                        min, a.cum_vlm,
+                    ));
+                }
+                let day = self.now / MS_PER_DAY;
+                if time.is_some()
+                    && self.accounts.get(account).is_some_and(|a| {
+                        a.schedule_triggers.0 == day
+                            && a.schedule_triggers.1 >= policy::SCHEDULE_CANCEL_MAX_PER_DAY
+                    })
+                {
+                    return CommandOutcome::Error(policy::err_schedule_cancel_daily_limit());
+                }
                 if time.is_some_and(|t| {
                     t < self
                         .now

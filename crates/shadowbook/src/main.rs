@@ -212,6 +212,7 @@ Config file (TOML), every key optional:
   ip_rate_limit = true             # mainnet's 1200 weight/min per IP, 429 + null past it
   address_rate_limit = true        # mainnet's 10000 + 1 per USDC traded actions per address
   sub_account_volume_requirement = false  # createSubAccount needs $100k traded, as on mainnet
+  schedule_cancel_volume_requirement = false  # scheduleCancel needs $1M traded, as on mainnet
   vault_create_fee = false         # createVault charges mainnet's 10000 USDC fee
   admin_token = \"...\"            # admin API from any address with Authorization: Bearer
   [chaos]                          # fault injection, all off by default
@@ -399,6 +400,10 @@ struct ServeArgs {
     #[arg(long, action = ArgAction::SetTrue)]
     sub_account_volume_requirement: bool,
 
+    /// Refuse scheduleCancel until the account traded $1,000,000, as mainnet does.
+    #[arg(long, action = ArgAction::SetTrue)]
+    schedule_cancel_volume_requirement: bool,
+
     /// Charge mainnet's 10000 USDC createVault fee.
     #[arg(long, action = ArgAction::SetTrue)]
     vault_create_fee: bool,
@@ -533,6 +538,9 @@ fn build_config(args: &ServeArgs) -> anyhow::Result<ServerConfig> {
     }
     if args.sub_account_volume_requirement {
         cfg.sub_account_volume_requirement = true;
+    }
+    if args.schedule_cancel_volume_requirement {
+        cfg.schedule_cancel_volume_requirement = true;
     }
     if args.vault_create_fee {
         cfg.vault_create_fee = true;

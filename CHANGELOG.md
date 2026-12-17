@@ -2,6 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
+- `scheduleCancel` answers the node's texts for a time under 5 s ahead and for an eleventh schedule after ten triggers in a UTC day (that was accepted and silently never fired), and `--schedule-cancel-volume-requirement` applies mainnet's $1,000,000 volume gate (`Cannot set scheduled cancel time until enough volume traded. Required: $1000000. Traded: $…`).
 - Fix: `updateLeverage`, `updateIsolatedMargin`, `topUpIsolatedOnlyMargin`, `twapOrder`, `twapCancel` and `trailingStop` naming an unlisted asset id answer mainnet's `Asset <id> is out of range.` (ccxt issue 28004) instead of `Invalid asset.`.
 - Fix: a user-signed action (`usdClassTransfer`, `approveBuilderFee`, ...) sent with `vaultAddress` is refused with mainnet's `Vault may not perform this action.` instead of acting for the signer (ccxt issue 27010, nautilus_trader issue 3762).
 - Fix: at 1000 open orders a trigger order is refused like a reduce-only one, as the rate-limit docs say; only reduce-only orders were.
