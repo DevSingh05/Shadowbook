@@ -3,7 +3,7 @@
 //!
 //! `docs/img/scope.txt` is the main screen at 120x36 and is checked here as a snapshot; after
 //! a deliberate change to the drawing, rewrite it with
-//! `SB_WRITE_SCOPE=1 cargo test -p sb-tui --test scope`.
+//! `SB_WRITE_SCOPE=1 cargo test -p shadowbook-tui --test scope`.
 
 use std::path::PathBuf;
 use std::time::Duration;

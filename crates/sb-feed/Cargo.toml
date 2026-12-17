@@ -1,18 +1,22 @@
 [package]
-name = "sb-feed"
+name = "shadowbook-feed"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+description = "Hyperliquid's public mainnet market data as a stream of events, for Shadowbook"
+
+[lib]
+name = "sb_feed"
 
 [dependencies]
 flate2 = "1.1.10"
 futures-util = "0.3.34"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
 rust_decimal = "1.43.0"
-sb-core = { version = "0.1.0", path = "../sb-core" }
-sb-types = { version = "0.1.0", path = "../sb-types" }
+sb-core = { package = "shadowbook-core", version = "0.1.0", path = "../sb-core" }
+sb-types = { package = "shadowbook-types", version = "0.1.0", path = "../sb-types" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 thiserror = "2.0.21"

@@ -1,0 +1,46 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.DevSingh05/shadowbook",
+  "title": "Shadowbook",
+  "description": "Paper-trade Hyperliquid's live mainnet books with fake money: 54 tools, operator risk limits",
+  "repository": {
+    "url": "https://github.com/DevSingh05/Shadowbook",
+    "source": "github"
+  },
+  "websiteUrl": "https://github.com/DevSingh05/Shadowbook/blob/main/docs/quickstart/mcp.md",
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "cargo",
+      "registryBaseUrl": "https://crates.io",
+      "identifier": "shadowbook",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp",
+          "description": "Run the MCP server on stdin and stdout; it talks to a running `shadowbook serve`"
+        },
+        {
+          "type": "named",
+          "name": "--url",
+          "description": "Base URL of the running Shadowbook server",
+          "default": "http://127.0.0.1:3001",
+          "format": "string"
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "SHADOWBOOK_ADMIN_TOKEN",
+          "description": "Bearer token for the server's admin API, only if `shadowbook serve` was started with one",
+          "isRequired": false,
+          "isSecret": true,
+          "format": "string"
+        }
+      ]
+    }
+  ]
+}

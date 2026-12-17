@@ -351,6 +351,12 @@ The per-coin settings from the first run (BTC `cancel_share` 0.8, ETH 0.0) ship 
 
 Work is tracked in the [issues](../../issues). The design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the API specification the mirror is built from lives in [docs/spec/](docs/spec/).
 
+## Links
+
+- MCP server: `shadowbook mcp` ([quickstart](docs/quickstart/mcp.md))
+- MCP Registry name: `mcp-name: io.github.DevSingh05/shadowbook`
+- Releases and checksums: [GitHub releases](https://github.com/DevSingh05/Shadowbook/releases); how they are made: [docs/release.md](docs/release.md)
+
 ## Not affiliated
 
 Shadowbook is an independent project. It is not affiliated with or endorsed by Hyperliquid. It only reads public market data and never places orders on your behalf.
