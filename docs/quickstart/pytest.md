@@ -2,7 +2,7 @@
 
 `pip install shadowbook` gives a Python project the `shadowbook` binary, a function that starts a local paper exchange, and a pytest fixture built on it. No Rust, no server to start by hand, no network: by default the exchange replays a BTC recording that ships in the package, so a test sees the same book and the same fill prices on every run.
 
-Verified 2026-12-17 with the 0.1.0 wheels, `hyperliquid-python-sdk` 0.24.1 and pytest 9.2.0: on macOS arm64 (Python 3.9, 3.12), on Linux arm64 and x86-64 (Python 3.12, Debian 13), and the Intel macOS wheel under Rosetta (the tests that need no SDK). `packaging/pypi/tests/test_package.py` holds every example on this page as a test.
+Verified 2026-12-17 with the 0.1.1 wheels from PyPI, `hyperliquid-python-sdk` 0.24.1 and pytest 9.2.0: every example on this page on macOS arm64 (Python 3.14), and `shadowbook.serve()` with a filled order on Linux arm64 (Ubuntu 22.04 with Python 3.10, Debian 12 with Python 3.11) and x86-64 (Ubuntu 22.04). The 0.1.0 wheels were also run on Python 3.9 and 3.12, on Debian 13 and, for the tests that need no SDK, the Intel macOS wheel under Rosetta. `packaging/pypi/tests/test_package.py` holds every example on this page as a test.
 
 ## 1. Install
 
@@ -12,7 +12,7 @@ pip install "shadowbook[hyperliquid]" pytest
 
 The `hyperliquid` extra adds the official `hyperliquid-python-sdk`. Without it the package has no dependencies, and `shadowbook_url` works with any client.
 
-Wheels carry the binary for macOS 11+ on Apple silicon, macOS 10.12+ on Intel, and Linux on x86-64 and ARM64 with glibc 2.28 or newer (Ubuntu 20.04, Debian 10, RHEL 8 and later). On Alpine or on Windows pip finds no wheel: use [Docker](../../README.md#docker) or `cargo install shadowbook` there.
+Wheels carry the binary for macOS 11+ on Apple silicon, macOS 10.12+ on Intel, and Linux on x86-64 and ARM64 with glibc 2.28 or newer. They need Python 3.9 or newer and pip 20.3 or newer. Where pip finds no wheel it says `No matching distribution found for shadowbook`: on Alpine, on Windows, and with the Python 3.8 or older that Ubuntu 20.04, Debian 10 and RHEL 8 ship. Use a newer Python, [Docker](../../README.md#docker), a release binary or `cargo install shadowbook` there.
 
 ## 2. Write a test
 
@@ -90,7 +90,7 @@ with shadowbook.serve() as sb:
 |---|---|---|
 | `replay` | `"BTC"` | A bundled recording (`"BTC"` or `"ETH"`, about 190 s of mainnet data each) or the path of your own in the `fixtures/ws/*.all.jsonl` format |
 | `live` | `False` | `True` mirrors Hyperliquid mainnet's live market data instead. Needs network; only public market data is read |
-| `pace` | `"fast"` | `"fast"`: the whole recording is applied before the server is ready, and the book then rests at its last frame. `"recorded"`: the book moves in real time. `"strategy"`: the book waits at the first frame until `sb.admin("POST", "/shadowbook/clock/advance", {})` |
+| `pace` | `"fast"` | `"fast"`: the whole recording is applied before the server is ready, and the book then rests at its last frame. `"recorded"`: the book moves in real time. `"strategy"`: the book waits at the first frame until `sb.admin("POST", "/shadowbook/clock/advance", {})`. The exchange clock is then the recording's, so orders must be signed with exchange-time nonces or they are refused with `Invalid nonce`; see [the strategy clock](../../tools/demo/README.md#drive-another-python-strategy) |
 | `port` | `0` | `0` picks a free port |
 | `args` | `()` | More `shadowbook serve` flags, such as `["--default-source", "mainnet"]` for ccxt (see [configuration](../configuration.md)) |
 | `timeout` | `30` | Seconds to wait until the server is ready; `ShadowbookError` with the server's log after that |

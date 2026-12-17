@@ -7,10 +7,13 @@ Verified 2026-11-21 with `@nktkas/hyperliquid` 0.33.3 and Node 24 against live m
 ## 1. Start Shadowbook
 
 ```sh
+pip install shadowbook        # or: cargo install shadowbook, or a release binary (see the README)
 shadowbook serve              # live mainnet data on http://127.0.0.1:3001
 ```
 
 ## 2. Point the SDK at it
+
+`npm install @nktkas/hyperliquid viem` in your project; the snippets use top-level `await`, so save them as an ES module (`.mjs`, or `.mts` on Node 24).
 
 ```ts
 import { ExchangeClient, HttpTransport, InfoClient, SubscriptionClient, WebSocketTransport } from "@nktkas/hyperliquid";
@@ -45,6 +48,8 @@ await subs.orderUpdates({ user: wallet.address }, (updates) => console.log(updat
 Served: everything. `outcomeMetaUpdates` is acknowledged and stays quiet on a live server (mainnet sent nothing on it in a 90 s probe); a replay answers it, `fastAssetCtxs` and `allDexsAssetCtxs` with an `Invalid subscription` error frame. `fastAssetCtxs` and `allDexsAssetCtxs` relay mainnet's own streams (see `docs/spec/websocket.md` 5.20). The TWAP channels (`twapStates`, `userTwapHistory`, `userTwapSliceFills`) snapshot and stream the account's TWAPs (`docs/spec/trading-rules.md`). `allMids` pushes on a shared 12 s clock as mainnet does, so the first frame can take up to 12 s.
 
 ## 4. Check it
+
+From a checkout of the repository:
 
 ```sh
 cd tools/compat/ts-sdk && npm install && node flow.mjs http://localhost:3001 && node subs.mjs http://localhost:3001

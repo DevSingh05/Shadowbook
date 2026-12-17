@@ -7,6 +7,7 @@ Verified 2026-11-21 with `hyperliquid_rust_sdk` 0.6.0 against live mainnet data:
 ## 1. Start Shadowbook
 
 ```sh
+cargo install shadowbook      # or: pip install shadowbook, or a release binary (see the README)
 shadowbook serve              # live mainnet data on http://127.0.0.1:3001
 ```
 
@@ -46,6 +47,8 @@ exchange.order(order, None).await?;
 To close, send the opposite side with `reduce_only: true`. A reduce-only IOC larger than the position is shrunk to it, as on mainnet.
 
 ## 4. Check it
+
+From a checkout of the repository:
 
 ```sh
 cd tools/compat/rust-sdk && cargo run --release -- http://localhost:3001

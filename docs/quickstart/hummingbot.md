@@ -9,8 +9,8 @@ You need `git`, [`uv`](https://docs.astral.sh/uv/) (the setup script makes a Pyt
 ## 1. Start Shadowbook
 
 ```sh
-git clone https://github.com/DevSingh05/Shadowbook && cd Shadowbook
-tools/install.sh
+git clone https://github.com/DevSingh05/Shadowbook && cd Shadowbook   # the patch and scripts below are in the repository
+pip install shadowbook                          # or: cargo install shadowbook, a release binary, or tools/install.sh to build from source
 shadowbook serve --default-source mainnet       # live data on http://127.0.0.1:3001
 ```
 

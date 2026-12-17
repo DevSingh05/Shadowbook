@@ -7,16 +7,18 @@ Verified 2026-11-21 with ccxt 4.5.93 (Python), Python 3.12, against a local repl
 ## 1. Install and start Shadowbook
 
 ```sh
-git clone https://github.com/DevSingh05/Shadowbook && cd Shadowbook
-tools/install.sh                                    # or: cargo install --path crates/shadowbook
+pip install shadowbook                              # or: cargo install shadowbook, or a release binary (see the README)
 shadowbook serve --default-source mainnet           # live mainnet data on http://127.0.0.1:3001
 ```
 
-Offline, against the bundled recording:
+Offline, against the BTC recording that ships in the pip package:
 
 ```sh
-shadowbook serve --default-source mainnet --replay fixtures/ws/BTC.all.jsonl --record data/recordings
+shadowbook serve --default-source mainnet --record data/recordings \
+  --replay "$(python3 -c 'import shadowbook; print(shadowbook.recording())')"
 ```
+
+In a checkout of the repository (`git clone https://github.com/DevSingh05/Shadowbook`, then `tools/install.sh` to build from source) the same recording is `fixtures/ws/BTC.all.jsonl`.
 
 ## 2. Install ccxt
 

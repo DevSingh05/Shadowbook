@@ -13,9 +13,13 @@
 
 A paper exchange that answers like Hyperliquid, so your bot can lose imaginary money first.
 
+For trading bots and AI agents built on Hyperliquid: point them at `localhost` and they trade the live mainnet order book through the same API and SDKs. No real order is ever sent.
+
 ![status](https://img.shields.io/badge/status-beta-yellow)
 [![ci](https://github.com/DevSingh05/Shadowbook/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/DevSingh05/Shadowbook/actions/workflows/ci.yml)
 [![crates.io](https://img.shields.io/crates/v/shadowbook)](https://crates.io/crates/shadowbook)
+[![PyPI](https://img.shields.io/pypi/v/shadowbook)](https://pypi.org/project/shadowbook/)
+[![Shadowbook MCP server](https://glama.ai/mcp/servers/DevSingh05/Shadowbook/badges/score.svg)](https://glama.ai/mcp/servers/DevSingh05/Shadowbook)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 ![rust](https://img.shields.io/badge/built%20with-Rust-b7410e)
 
@@ -24,11 +28,11 @@ A paper exchange that answers like Hyperliquid, so your bot can lose imaginary m
 ## Quickstart
 
 ```sh
-cargo install --git https://github.com/DevSingh05/Shadowbook shadowbook --locked   # Rust 1.90+; other ways below
-shadowbook serve                                                                   # live mainnet data on :3001
+pip install "shadowbook[hyperliquid]"   # the binary and the official Python SDK; or: cargo install shadowbook
+shadowbook serve                        # live mainnet data on :3001
 ```
 
-In another terminal (`pip install hyperliquid-python-sdk`):
+In another terminal, with the same Python:
 
 ```python
 from eth_account import Account
@@ -64,15 +68,26 @@ Other clients need a little more. See [Works with](#works-with).
 
 ## Install and run
 
-Other ways to get the binary:
+Every way to get the `shadowbook` binary, all the same program:
 
-- `tools/install.sh` from a checkout uses stable Rust ([rustup](https://rustup.rs)) when available. Without Cargo it looks for a matching [release](https://github.com/DevSingh05/Shadowbook/releases) for macOS or Linux (glibc 2.28 or newer: Ubuntu 20.04, Debian 10, RHEL 8 and later; release 0.1.0 needs glibc 2.39), on Intel/AMD x86-64 or ARM64, and checks its SHA-256 digest before installing. Until the first version is tagged, use Cargo.
-- `pip install shadowbook` puts the same binary in a Python environment, with a pytest fixture. See [Python](#python), below.
+- `pip install shadowbook` puts it in a Python environment, with a pytest fixture (Python 3.9+, no Rust). See [Python](#python), below.
+- `cargo install shadowbook` builds it from [crates.io](https://crates.io/crates/shadowbook) (Rust 1.90+, [rustup](https://rustup.rs)).
+- A prebuilt binary from the [releases](https://github.com/DevSingh05/Shadowbook/releases), for macOS or Linux (glibc 2.28 or newer: Ubuntu 20.04, Debian 10, RHEL 8 and later; release 0.1.0 needs glibc 2.39) on Intel/AMD x86-64 or ARM64. Check it against `SHA256SUMS` from the same release:
+
+  ```sh
+  base=https://github.com/DevSingh05/Shadowbook/releases/latest/download
+  curl -fsSLO $base/shadowbook-aarch64-apple-darwin -O $base/SHA256SUMS   # or x86_64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu
+  shasum -a 256 -c SHA256SUMS --ignore-missing                            # Linux: sha256sum -c SHA256SUMS --ignore-missing
+  chmod +x shadowbook-aarch64-apple-darwin && ./shadowbook-aarch64-apple-darwin --version
+  ```
+- `tools/install.sh` from a checkout builds with Cargo when it is there. Without Cargo it downloads the release binary for the checkout's version and checks its SHA-256 digest before installing.
 - [Docker](#docker), below.
+
+The dashboard, the demo, the compat scripts and the `fixtures/` recordings used in the examples live in the repository, so clone it for those:
 
 ```sh
 git clone https://github.com/DevSingh05/Shadowbook && cd Shadowbook
-tools/install.sh               # add --root DIR to install into DIR/bin
+tools/install.sh               # skip if `shadowbook` is already installed; add --root DIR to install into DIR/bin
 shadowbook serve               # live mainnet data on http://127.0.0.1:3001
 ```
 
@@ -94,7 +109,7 @@ shadowbook scope               # the newest session; or: shadowbook scope --live
 
 Run it from the directory you started `serve` in: live runs record to `./data/recordings` there. Scope opens at the end of the session, so every fill is on screen; space replays from the start, shift+←/→ jump between fills and notes, `q` quits. For the numbers without the UI (PnL, drawdown, fees, PnL net of fees, round trips with win rate, profit factor and holding time, Sharpe and Sortino ratios of hourly returns, how much volume came from estimated queue fills), run `shadowbook report`, or `shadowbook report --json` in scripts and CI.
 
-A new address gets a paper account with 10000 USDC the first time it signs or reads its balance. No network? `shadowbook serve --replay fixtures/ws/BTC.all.jsonl --record data/recordings` runs against a bundled recording. Step-by-step guides per client are in [docs/quickstart/](docs/quickstart/).
+A new address gets a paper account with 10000 USDC the first time it signs or reads its balance. No network? `shadowbook serve --replay fixtures/ws/BTC.all.jsonl --record data/recordings` runs against a recording in the checkout. The pip package carries the same one: `shadowbook serve --replay "$(python3 -c 'import shadowbook; print(shadowbook.recording())')"`. Step-by-step guides per client are in [docs/quickstart/](docs/quickstart/).
 
 ## Python
 
@@ -103,7 +118,7 @@ pip install "shadowbook[hyperliquid]"      # the binary, a pytest fixture, and t
 shadowbook serve
 ```
 
-No Rust needed: the wheel carries the binary for macOS (Apple silicon and Intel) and for Linux on x86-64 and ARM64 with glibc 2.28 or newer (Ubuntu 20.04, Debian 10, RHEL 8 and later). Plain `pip install shadowbook` has no dependencies.
+No Rust needed: the wheel carries the binary for macOS (Apple silicon and Intel) and for Linux on x86-64 and ARM64 with glibc 2.28 or newer. It needs Python 3.9 or newer and pip 20.3 or newer; with an older Python (the one Ubuntu 20.04, Debian 10 and RHEL 8 ship) pip answers `No matching distribution found`, and the release binary is the way in there. Plain `pip install shadowbook` has no dependencies.
 
 The package also starts an exchange for your tests. Each test below gets its own server on a free port, replaying a BTC recording that ships in the wheel: offline, the same prices on every run, stopped when the test ends.
 
@@ -403,12 +418,20 @@ The per-coin settings from the first run (BTC `cancel_share` 0.8, ETH 0.0) ship 
 
 ## Roadmap
 
-| Milestone | What lands |
+Shipped, as of 0.1.1:
+
+| Milestone | What landed |
 |---|---|
 | **M1** API mirror and fills | `/info`, `/exchange`, websocket, signature recovery, queue-based fills, fees, funding |
 | **M2** Margin and calibration | Cross and isolated margin, liquidations, trigger orders, live-vs-simulated error report |
 | **M3** Flight Recorder | Event log, deterministic replay, telemetry TUI |
-| **M4** Launch | Install script, quickstarts for the python SDK, ccxt, Hummingbot and nofx |
+| **M4** Launch | Releases on GitHub, crates.io and PyPI, the MCP server, quickstarts for each client in [Works with](#works-with) |
+
+Next:
+
+- Binaries for Alpine and other musl systems. Today those need Docker or a build from source.
+- The exact rejection strings mainnet returns, captured with signed testnet requests ([#29](../../issues/29)).
+- A 24-hour run of `shadowbook record`, to measure it over a full day ([#50](../../issues/50)).
 
 Work is tracked in the [issues](../../issues). The design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the API specification the mirror is built from lives in [docs/spec/](docs/spec/).
 

@@ -7,20 +7,19 @@ Verified 2026-11-21 with `hyperliquid-python-sdk` 0.24.0, Python 3.12, against a
 ## 1. Install and start Shadowbook
 
 ```sh
-git clone https://github.com/DevSingh05/Shadowbook && cd Shadowbook
-tools/install.sh              # or: cargo install --path crates/shadowbook
+pip install shadowbook        # or: cargo install shadowbook, or a release binary (see the README)
 shadowbook serve              # live mainnet data on http://127.0.0.1:3001
 ```
 
-No network, or just trying it out? Run against the bundled recording instead:
+No network, or just trying it out? Run against the BTC recording that ships in the pip package instead:
 
 ```sh
-shadowbook serve --replay fixtures/ws/BTC.all.jsonl --record data/recordings
+shadowbook serve --replay "$(python3 -c 'import shadowbook; print(shadowbook.recording())')" --record data/recordings
 ```
 
 Leave it running and open a second terminal.
 
-Without Rust: `pip install shadowbook` installs the same binary. For tests, the package starts and stops a server per test; see the [pytest quickstart](pytest.md).
+To build from source or use the repository's tools and recordings, clone it: `git clone https://github.com/DevSingh05/Shadowbook && cd Shadowbook && tools/install.sh`. The same recording is `fixtures/ws/BTC.all.jsonl` there. For tests, the pip package starts and stops a server per test; see the [pytest quickstart](pytest.md).
 
 ## 2. Install the SDK
 
@@ -29,7 +28,7 @@ python3 -m venv .venv
 .venv/bin/pip install hyperliquid-python-sdk
 ```
 
-`eth-account` comes with it.
+`eth-account` comes with it. (`pip install "shadowbook[hyperliquid]"` in step 1 installs the SDK too.)
 
 ## 3. Trade
 

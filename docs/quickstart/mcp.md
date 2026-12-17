@@ -11,8 +11,10 @@ shadowbook serve                                  # terminal 1: the paper exchan
 claude mcp add shadowbook -- shadowbook mcp       # Claude Code
 ```
 
-`shadowbook` comes from `tools/install.sh` (see the README) or, once published, `cargo install
-shadowbook`. Claude Desktop can also install the MCP bundle `shadowbook-<version>.mcpb` from a
+`shadowbook` comes from `pip install shadowbook`, `cargo install shadowbook`, a release binary or
+`tools/install.sh` (see [Install and run](../../README.md#install-and-run)). An MCP client starts
+the command itself, so `shadowbook` has to be on the `PATH` that client sees; if it was installed
+into a virtual environment, give the full path (`which shadowbook`) as the command. Claude Desktop can also install the MCP bundle `shadowbook-<version>.mcpb` from a
 GitHub release: it carries the binaries and asks for the server URL, an admin token and optional
 order, position and coin limits. The exchange itself still runs with `shadowbook serve`.
 

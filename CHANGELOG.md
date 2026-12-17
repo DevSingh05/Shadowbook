@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Fix: `shadowbook mcp --help` printed the value of `SHADOWBOOK_ADMIN_TOKEN` when it was set (`[env: SHADOWBOOK_ADMIN_TOKEN=...]`). It now shows only the variable's name, as `serve` and `scope` do.
+- `serve --replay` with a path that cannot work says what to do instead of `reading info fixtures in fixtures/info: No such file or directory`: a recording that does not exist (the README's `fixtures/ws/BTC.all.jsonl` outside a checkout) gets the command for the recording in the pip package and for `shadowbook record`; a directory that is not a recording, a single file without its `/info` captures and a wrong `--replay-info` are each named.
+- `shadowbook mcp --http` on a port that is taken names the port and suggests the next one, as `serve` does; it printed only `Address already in use (os error 48)`.
+- The `shadowbook://rules` resource reads `allowed coins: any (no restriction)` when no `--coins` limit is set; `allowed coins: none` could be read as no coin being allowed.
+- Help: the live-mode warning about missing market metadata no longer assumes a checkout, the config example lists `strategy` among the replay paces, and `mcp-clients add/rotate/remove` describe their `NAME` argument.
+- Docs: the README quickstart leads with `pip install "shadowbook[hyperliquid]"` and `cargo install shadowbook`, lists every install route with a checked download of the release binary, has PyPI and Glama badges, and its roadmap separates what shipped from what is next. The client quickstarts install from PyPI or crates.io first and keep the clone for the repository's scripts and recordings. The pip pages say that the wheels need Python 3.9+ and pip 20.3+ (the stock Python of Ubuntu 20.04, Debian 10 and RHEL 8 is older, so pip finds no wheel there; the release binary runs), and that `pace="strategy"` needs exchange-time nonces. `docs/quickstart/pytest.md` was run again on the 0.1.1 wheels from PyPI.
+
+  Tested by `crates/shadowbook/tests/cli.rs` (the binary's messages for each case above) and the rules assertion in `crates/sb-mcp/tests/session.rs`.
+
 ## 0.1.1 (2026-12-17)
 
 - The Linux release binaries run on glibc 2.28 and newer (Ubuntu 20.04, Debian 10, RHEL 8 and later). 0.1.0's were linked on Ubuntu 24.04 and needed glibc 2.39, so they did not start on Ubuntu 22.04, Debian 12 or RHEL 9. `release.yml` now builds both Linux targets in the manylinux_2_28 container (`tools/linux-build.sh`), fails if a binary asks for a newer glibc (`tools/glibc-floor.sh`) and runs it on AlmaLinux 8. `tools/install.sh` says so when a downloaded binary cannot run, and refuses musl systems up front.

@@ -7,10 +7,11 @@ Verified 2026-12-17 with Freqtrade 2026.11 (ccxt 4.5.97, Python 3.12) against a 
 ## 1. Start Shadowbook
 
 ```sh
-git clone https://github.com/DevSingh05/Shadowbook && cd Shadowbook
-tools/install.sh
+pip install shadowbook                          # or: cargo install shadowbook, or a release binary (see the README)
 shadowbook serve --default-source mainnet       # live mainnet data on http://127.0.0.1:3001
 ```
+
+The scripted check in step 5 is in the repository; clone it for that (`git clone https://github.com/DevSingh05/Shadowbook`).
 
 ccxt signs as mainnet whatever URL it talks to, hence `--default-source mainnet`. Use live mode: Freqtrade needs candles (`candleSnapshot` and the `candle` websocket), which a `--replay` server only has for the recorded coin and window.
 

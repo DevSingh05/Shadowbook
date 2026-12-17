@@ -9,8 +9,8 @@ You need Docker (Docker Desktop on macOS), Python 3 and `eth-account` (`uv run -
 ## 1. Start Shadowbook
 
 ```sh
-git clone https://github.com/DevSingh05/Shadowbook && cd Shadowbook
-tools/install.sh
+git clone https://github.com/DevSingh05/Shadowbook && cd Shadowbook   # the patch and run.sh below are in the repository
+pip install shadowbook           # or: cargo install shadowbook, a release binary, or tools/install.sh to build from source
 shadowbook serve                 # live data on http://127.0.0.1:3001, default --default-source testnet
 ```
 
