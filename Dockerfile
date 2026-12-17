@@ -15,6 +15,8 @@ WORKDIR /src
 # Only what the build reads, so edits to docs, tools or fixtures do not invalidate this layer.
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
+# tools/bench is a workspace member, so cargo needs its manifest to load the workspace.
+COPY tools/bench tools/bench
 # The registry and target caches stay on the build host between builds; the binary is copied
 # out of the cached target directory in the same step.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
