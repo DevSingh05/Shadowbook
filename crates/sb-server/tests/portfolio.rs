@@ -11,7 +11,11 @@ use serde_json::{Value, json};
 /// A stepped replay of a BTC book quoted every 30 seconds for six hours (bid 60000, ask 60001),
 /// so exchange time can be advanced hours at a time (longer gaps read as a sleeping feed).
 async fn stepped() -> TestServer {
-    let dir = std::env::temp_dir().join(format!("sb-portfolio-{}", std::process::id()));
+    // One directory per call: tests in this binary run at once, and a shared recording file
+    // could be read while another test is still writing it.
+    static RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let run = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("sb-portfolio-{}-{run}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("BTC.hours.jsonl");
     let t0: u64 = 1_795_215_807_265;
