@@ -43,7 +43,11 @@ async fn start_on(recording: PathBuf, coin: &str) -> TestServer {
 
 /// A two-frame recording of the HYPE/USDC spot book (`@107`): best bid 71.8, best ask 71.844.
 fn spot_recording() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("sb-spot-{}", std::process::id()));
+    // One directory per call: tests run at once, and one could read the file while another
+    // is rewriting it.
+    static RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let run = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("sb-spot-{}-{run}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let path = dir.join("HYPE.jsonl");
     let levels = json!([
