@@ -1447,3 +1447,30 @@ async fn a_spent_rate_limit_is_waited_out() {
     assert_eq!(market["coin"], "BTC");
     server.shutdown().await.expect("server stops");
 }
+
+/// A builder-dex perp or a spot pair is named as such, not called "not a perpetual".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hip3_and_spot_coins_get_a_clear_refusal() {
+    let server = server().await;
+    let s = session(&server, 0x52);
+    let (v, err) = call(&s, "get_market", json!({"coin": "xyz:XYZ100"})).await;
+    assert!(err);
+    assert!(
+        v.as_str()
+            .unwrap()
+            .contains("builder-dex (HIP-3) perpetual"),
+        "{v}"
+    );
+    let (v, err) = call(
+        &s,
+        "place_order",
+        json!({"coin": "@107", "side": "buy", "size": 1}),
+    )
+    .await;
+    assert!(err);
+    assert!(v.as_str().unwrap().contains("is a spot pair"), "{v}");
+    let (v, err) = call(&s, "get_market", json!({"coin": "btc"})).await;
+    assert!(err);
+    assert!(v.as_str().unwrap().contains("case-sensitive"), "{v}");
+    server.shutdown().await.expect("server stops");
+}

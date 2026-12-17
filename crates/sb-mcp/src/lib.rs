@@ -161,7 +161,13 @@ pub struct Session {
     active: Mutex<Option<SubAccount>>,
     /// Every note this session wrote (`session_annotate`), with the orders each explains.
     notes: Mutex<Vec<Note>>,
+    /// The last `meta` answer and when it was read: every order and market tool needs the asset
+    /// index, and `meta` weighs 20 of the 1200 a minute the server allows per IP.
+    meta: Mutex<Option<(std::time::Instant, Value)>>,
 }
+
+/// How long a `meta` answer is reused. New listings appear within this.
+const META_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// A sub-account selected with `use_account`.
 #[derive(Clone, Debug)]
@@ -201,6 +207,7 @@ impl Session {
             halted: AtomicBool::new(false),
             active: Mutex::new(None),
             notes: Mutex::new(Vec::new()),
+            meta: Mutex::new(None),
         })
     }
 
@@ -2593,7 +2600,23 @@ impl Session {
                 outcome: true,
             });
         }
-        let meta = self.info(json!({"type": "meta"})).await?;
+        let cached = self
+            .meta
+            .lock()
+            .ok()
+            .and_then(|m| m.clone())
+            .filter(|(at, _)| at.elapsed() < META_TTL)
+            .map(|(_, v)| v);
+        let meta = match cached {
+            Some(v) => v,
+            None => {
+                let v = self.info(json!({"type": "meta"})).await?;
+                if let Ok(mut m) = self.meta.lock() {
+                    *m = Some((std::time::Instant::now(), v.clone()));
+                }
+                v
+            }
+        };
         let universe = meta["universe"].as_array().cloned().unwrap_or_default();
         universe
             .iter()
@@ -2604,12 +2627,7 @@ impl Session {
                 max_leverage: universe[index]["maxLeverage"].as_u64().unwrap_or(0),
                 outcome: false,
             })
-            .ok_or_else(|| {
-                format!(
-                    "{coin} is not a perpetual on this server (names are case-sensitive, e.g. \
-                     BTC; outcome sides are #<n>, see list_outcomes)"
-                )
-            })
+            .ok_or_else(|| unsupported_coin(coin))
     }
 
     /// [`Session::asset`] for tools that only make sense on a perpetual.
@@ -3076,6 +3094,29 @@ fn whole_shares(size: &str) -> Result<(), String> {
         Err(format!(
             "outcome shares are whole: size {size} is not a whole number"
         ))
+    }
+}
+
+/// Why `coin` is not one the tools trade: a builder-dex perp or a spot pair exists on the
+/// server but only over the HTTP API, anything else is not a market.
+fn unsupported_coin(coin: &str) -> String {
+    if coin.contains(':') {
+        format!(
+            "{coin} is a builder-dex (HIP-3) perpetual: these tools trade the main dex's \
+             perpetuals (BTC, ETH, ...) and outcome sides (#<n>, see list_outcomes) only. Trade \
+             it through the HTTP API with an SDK"
+        )
+    } else if coin.starts_with('@') || coin.contains('/') {
+        format!(
+            "{coin} is a spot pair: these tools trade the main dex's perpetuals (BTC, ETH, ...) \
+             and outcome sides (#<n>, see list_outcomes) only. Trade it through the HTTP API \
+             with an SDK"
+        )
+    } else {
+        format!(
+            "{coin} is not a perpetual on this server (names are case-sensitive, e.g. BTC; \
+             outcome sides are #<n>, see list_outcomes; list_markets lists the rest)"
+        )
     }
 }
 
