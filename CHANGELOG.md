@@ -2,6 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
+- Vault and sub-account refusals use the node's texts (`exchange.md` 13.3), including the full `Cannot create sub-accounts until enough volume traded. Required: $100000. Traded: $…` and the lockup refusal; a vault deposit under $5 is refused (`Vault deposits must be at least $5.`).
 - A reduce-only `twapOrder` with no position, or on the position's own side, is refused (`Reduce-only TWAP order would increase position.`) instead of running slices that all fail; the TWAP minimum and trailing-stop retracement refusals use the node's texts.
 - TP/SL groupings are checked leg by leg (trigger type, reduce-only, same asset, closing side, one or two legs, main order not a trigger) and priority groupings refuse HIP-4 outcome assets, each with the node's own text; an empty order list, an order over the max order value and a reduce-only spot order also answer the node's texts (`exchange.md` 13.3).
 - `updateLeverage` refuses a leverage above the open position's margin tier (`Max leverage at current position size is {n}x. ...`); `updateIsolatedMargin` refuses `ntli: 0` and a cross position; `topUpIsolatedOnlyMargin` takes only strict-isolated assets and accepts a leverage below 1 (nktkas SDK testnet test: `"0.5"`). Leverage and isolated-margin refusals use the node's own texts (`exchange.md` 11.7, 11.8).

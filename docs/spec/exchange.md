@@ -766,7 +766,8 @@ The official docs describe sub-accounts only in prose (Trading → Sub-accounts,
   `Invalid sub-account transfer from` [TS]; Shadowbook sends
   `Invalid sub-account transfer from <source> to <destination>` (the tail is its own).
 - **Rename.** `subAccountModify` [TS only]. A sub-account the signer does not own: testnet's message
-  starts `Sub-account 0x… is not registered to` [TS]; Shadowbook appends the signer's address.
+  starts `Sub-account 0x… is not registered to` [TS]; Shadowbook sends the node table's
+  `Sub-account <sub> is not registered to <signer>.` (13.3).
 - **Class transfer inside a sub-account.** `usdClassTransfer` with `amount` `"<x> subaccount:0x…"`
   (11.9) moves USDC between the sub-account's own spot and perp balances.
 - **Acting for a sub-account.** Any L1 action signed by the master or one of its agents with
@@ -819,7 +820,7 @@ pages, read 2026-12-16); action shapes from [PY] and [TS].
   `alwaysCloseOnWithdraw` is stored and reported only.
 - **Settings and payouts.** `vaultModify {vaultAddress, allowDeposits, alwaysCloseOnWithdraw}`
   (`null` keeps a setting) and `vaultDistribute {vaultAddress, usd}` [TS], leader only (`Only leader
-  can perform this vault action`, asserted by [TS]'s test). A distribution pays every holder in
+  can perform this vault action.`: [TS]'s test asserts the text, the node table adds the period). A distribution pays every holder in
   proportion to their shares, with no profit share.
 - **Trading.** The leader or its agents act on the vault with `vaultAddress` (7.2), like a
   sub-account. Vaults "cannot trade spot or HIP-3 perps" [DOCS]: such orders are rejected with
@@ -833,7 +834,11 @@ pages, read 2026-12-16); action shapes from [PY] and [TS].
   `subAccountUser` lowercase too, so such a request does not act for its signer on paper either
   (mainnet answers `User or API Wallet 0x… does not exist`; Shadowbook opens the recovered
   address as a new paper account, as for any first signed action).
-- **Error wording.** Everything other than the three strings above is Shadowbook's own (no capture).
+- **Error wording.** The vault and sub-account refusals use the node's texts where its table has
+  one (13.3); `Vaults can only trade validator-operated perps.` and the free-margin refusal remain
+  Shadowbook's own.
+- **Deposit minimum.** A `vaultTransfer` deposit under $5 is refused with
+  `Vault deposits must be at least $5.`: the node's text states the rule; the docs do not.
 
 ---
 
@@ -1060,6 +1065,22 @@ Shadowbook's reading of each text. Where a text was also seen in a client report
 | `twapOrder` under $100 at the mark | `TWAP order value too small. Min is $100.` |
 | Reduce-only `twapOrder` with no position, or on the position's side | `Reduce-only TWAP order would increase position.` |
 | `trailingStop` with an invalid retracement | `Trailing stop retracement is invalid.` |
+| `createVault` name under 3 / over 50 characters | `Vault name is shorter than 3 characters.` / `Vault name is longer than 50 characters.` |
+| `createVault` description under 10 / over 250 characters | `Vault description is shorter than 10 characters.` / `Vault description is longer than 250 characters.` |
+| `createVault` with `initialUsd` under $100 | `Initial deposit in vault is less than $100.` |
+| A vault creating or depositing into vaults; a user-signed action with `vaultAddress` | `Vault may not perform this action.` |
+| Deposit into a vault that has deposits off | `This vault does not accept deposits.` |
+| Deposit under $5 | `Vault deposits must be at least $5.` |
+| Withdrawal with no shares | `Cannot withdraw with zero balance in vault.` |
+| Withdrawal within a day of the last deposit | `Cannot withdraw during lockup period after depositing.` |
+| Leader withdrawal that leaves the leader under 5% | `Leader must provide at least 5% of liquidity in the vault.` |
+| `vaultModify` / `vaultDistribute` by someone other than the leader | `Only leader can perform this vault action.` |
+| `createSubAccount` by a sub-account | `Sub-account may not perform this action.` |
+| `createSubAccount` beyond the allowance | `Too many sub-accounts.` |
+| Sub-account name empty or over 16 characters | `Sub-account name must be between 1 and 16 characters long.` |
+| Sub-account name the master already uses | `Sub-account name already taken.` |
+| `createSubAccount` under $100,000 traded (when configured) | `Cannot create sub-accounts until enough volume traded. Required: $100000. Traded: $<cumVlm>.` |
+| `subAccountModify` of someone else's sub-account | `Sub-account <sub> is not registered to <signer>.` |
 
 Leverage and isolated margin: 11.7 and 11.8. `scheduleCancel`: 11.6. All of these are whole-request
 `err` replies except the two marked per order. Empty `cancel` / `batchModify` lists keep

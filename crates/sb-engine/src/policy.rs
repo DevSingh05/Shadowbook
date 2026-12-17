@@ -193,17 +193,25 @@ pub const MAX_SUB_ACCOUNTS: usize = 80;
 /// Longest sub-account name. Not in the official docs; the `nktkas/hyperliquid` SDK validates
 /// `minLength(1), maxLength(16)`.
 pub const SUB_ACCOUNT_NAME_MAX_CHARS: usize = 16;
-/// `createSubAccount` before the master traded enough. The text is the prefix the
-/// `nktkas/hyperliquid` SDK test asserts against testnet; anything after it is unknown.
+/// `createSubAccount` before the master traded enough: the prefix the `nktkas/hyperliquid` SDK
+/// test asserts against testnet. The full text is [`err_sub_account_volume`].
 pub const ERR_SUB_ACCOUNT_VOLUME: &str = "Cannot create sub-accounts until enough volume traded";
-/// An empty or over-long name. Wording is Shadowbook's own.
-pub const ERR_SUB_ACCOUNT_NAME: &str = "Sub-account name must be 1 to 16 characters.";
-/// A name the master already uses. Wording is Shadowbook's own (mainnet's is unknown).
-pub const ERR_SUB_ACCOUNT_NAME_TAKEN: &str = "Sub-account name already in use.";
-/// A master at its sub-account allowance. Wording is Shadowbook's own.
-pub const ERR_TOO_MANY_SUB_ACCOUNTS: &str = "Sub-account limit reached for this volume.";
-/// A sub-account asking for a sub-account. Wording is Shadowbook's own.
-pub const ERR_SUB_ACCOUNT_OF_SUB_ACCOUNT: &str = "Sub-accounts cannot create sub-accounts.";
+/// The whole refusal. [NODE]
+pub fn err_sub_account_volume(required: Decimal, traded: Decimal) -> String {
+    format!(
+        "{ERR_SUB_ACCOUNT_VOLUME}. Required: ${}. Traded: ${}.",
+        required.normalize(),
+        traded.normalize()
+    )
+}
+/// An empty or over-long name. [NODE]
+pub const ERR_SUB_ACCOUNT_NAME: &str = "Sub-account name must be between 1 and 16 characters long.";
+/// A name the master already uses. [NODE]
+pub const ERR_SUB_ACCOUNT_NAME_TAKEN: &str = "Sub-account name already taken.";
+/// A master at its sub-account allowance. [NODE]
+pub const ERR_TOO_MANY_SUB_ACCOUNTS: &str = "Too many sub-accounts.";
+/// A sub-account asking for a sub-account. [NODE]
+pub const ERR_SUB_ACCOUNT_OF_SUB_ACCOUNT: &str = "Sub-account may not perform this action.";
 /// The derived address is already an account (cannot happen with the server's derivation).
 pub const ERR_SUB_ACCOUNT_ADDRESS_TAKEN: &str = "Sub-account address already in use.";
 
@@ -226,9 +234,10 @@ pub fn err_sub_account_transfer(from: &str, to: &str) -> String {
 }
 
 /// `subAccountModify` naming a sub-account the master does not own. The `nktkas/hyperliquid`
-/// SDK test asserts the prefix `Sub-account 0x… is not registered to`; the rest is Shadowbook's.
+/// SDK test asserts the prefix `Sub-account 0x… is not registered to`; [NODE] ends it with a
+/// period.
 pub fn err_sub_account_not_registered(sub: &str, master: &str) -> String {
-    format!("Sub-account {sub} is not registered to {master}")
+    format!("Sub-account {sub} is not registered to {master}.")
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -257,29 +266,40 @@ pub const VAULT_LEADER_MIN_FRACTION: Decimal = dec!(0.05);
 /// `createVault` beyond the leader's balance: asserted on testnet by the `nktkas/hyperliquid`
 /// SDK test.
 pub const ERR_VAULT_CREATE_BALANCE: &str = "Insufficient balance to create vault";
-/// `vaultModify` / `vaultDistribute` by someone else: asserted by the same SDK's test.
-pub const ERR_VAULT_ONLY_LEADER: &str = "Only leader can perform this vault action";
-/// Shadowbook's text (no capture).
-pub const ERR_VAULT_NAME: &str = "Vault name must be 3 to 50 characters.";
-/// Shadowbook's text (no capture).
-pub const ERR_VAULT_DESCRIPTION: &str = "Vault description must be 10 to 250 characters.";
-/// Shadowbook's text (no capture).
-pub const ERR_VAULT_INITIAL: &str = "Initial vault deposit must be at least 100 USDC.";
+/// `vaultModify` / `vaultDistribute` by someone else: the prefix the same SDK's test asserts;
+/// [NODE] ends it with a period.
+pub const ERR_VAULT_ONLY_LEADER: &str = "Only leader can perform this vault action.";
+/// A vault name under [`VAULT_NAME_MIN_CHARS`]. [NODE]
+pub const ERR_VAULT_NAME: &str = "Vault name is shorter than 3 characters.";
+/// A vault name over [`VAULT_NAME_MAX_CHARS`]. [NODE]
+pub const ERR_VAULT_NAME_LONG: &str = "Vault name is longer than 50 characters.";
+/// A description under [`VAULT_DESCRIPTION_MIN_CHARS`]. [NODE]
+pub const ERR_VAULT_DESCRIPTION: &str = "Vault description is shorter than 10 characters.";
+/// A description over [`VAULT_DESCRIPTION_MAX_CHARS`]. [NODE]
+pub const ERR_VAULT_DESCRIPTION_LONG: &str = "Vault description is longer than 250 characters.";
+/// `initialUsd` under [`VAULT_MIN_CREATE_USD`]. [NODE]
+pub const ERR_VAULT_INITIAL: &str = "Initial deposit in vault is less than $100.";
+/// Smallest `vaultTransfer` deposit. The node's text states the rule: `Vault deposits must be at
+/// least $5.`
+pub const VAULT_MIN_DEPOSIT: Decimal = dec!(5);
+/// A deposit under [`VAULT_MIN_DEPOSIT`]. [NODE]
+pub const ERR_VAULT_MIN_DEPOSIT: &str = "Vault deposits must be at least $5.";
 /// Shadowbook's text (no capture).
 pub const ERR_VAULT_ADDRESS_TAKEN: &str = "Vault address already in use.";
-/// Shadowbook's text (no capture).
-pub const ERR_VAULT_ACTION_BY_VAULT: &str = "A vault cannot create or deposit into vaults.";
-/// Shadowbook's text (no capture).
-pub const ERR_VAULT_DEPOSITS_CLOSED: &str = "Vault is not accepting deposits.";
+/// A vault creating or depositing into vaults. [NODE]
+pub const ERR_VAULT_ACTION_BY_VAULT: &str = "Vault may not perform this action.";
+/// A deposit into a vault with `allowDeposits` off. [NODE]
+pub const ERR_VAULT_DEPOSITS_CLOSED: &str = "This vault does not accept deposits.";
 /// Shadowbook's text (no capture).
 pub const ERR_VAULT_NO_EQUITY: &str = "Vault has no equity.";
-/// Shadowbook's text (no capture).
-pub const ERR_VAULT_NO_SHARES: &str = "No vault equity to withdraw.";
+/// A withdrawal by someone holding no shares. [NODE]
+pub const ERR_VAULT_NO_SHARES: &str = "Cannot withdraw with zero balance in vault.";
 /// A withdrawal above the holder's equity (after the leader's profit share). Mainnet's text, as
 /// a client quotes it from the L1 (nktkas/hyperliquid issue 209).
 pub const ERR_VAULT_WITHDRAW_TOO_MUCH: &str = "Insufficient vault equity for withdrawal";
-/// Shadowbook's text (no capture).
-pub const ERR_VAULT_LEADER_FLOOR: &str = "Vault leader must keep at least 5% of the vault.";
+/// A leader withdrawal that leaves the leader under [`VAULT_LEADER_MIN_FRACTION`]. [NODE]
+pub const ERR_VAULT_LEADER_FLOOR: &str =
+    "Leader must provide at least 5% of liquidity in the vault.";
 /// Shadowbook's text: mainnet would close positions to free margin; Shadowbook refuses.
 pub const ERR_VAULT_NOT_RELEASABLE: &str =
     "Vault does not have enough free margin for this withdrawal; the leader must reduce positions.";
@@ -292,10 +312,8 @@ pub fn err_vault_not_registered(vault: &str) -> String {
     format!("Vault not registered: {vault}")
 }
 
-/// A withdrawal inside the lockup (Shadowbook's text).
-pub fn err_vault_locked(until: u64) -> String {
-    format!("Vault deposit is locked until {until}.")
-}
+/// A withdrawal inside the lockup. [NODE]
+pub const ERR_VAULT_LOCKED: &str = "Cannot withdraw during lockup period after depositing.";
 
 // ---------------------------------------------------------------------------------------------
 // Spot and builder-dex (HIP-3) markets (sections 3, 7.3, 7.4; `exchange.md` 11.9, 13.1)

@@ -93,7 +93,7 @@ async fn create_list_transfer_and_role() {
         .await;
     assert_eq!(
         r,
-        json!({"status": "err", "response": "Sub-account name already in use."})
+        json!({"status": "err", "response": "Sub-account name already taken."})
     );
 
     let listed = t
@@ -207,7 +207,7 @@ async fn create_list_transfer_and_role() {
     assert_eq!(
         r,
         json!({"status": "err",
-            "response": format!("Sub-account {sub} is not registered to {}", other.address)})
+            "response": format!("Sub-account {sub} is not registered to {}.", other.address)})
     );
     assert_eq!(t.exchange(&master.l1(rename)).await, ok());
     let listed = t

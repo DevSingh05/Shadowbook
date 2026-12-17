@@ -133,10 +133,14 @@ fn deposit_lockup_profit_share_and_exact_payout() {
     assert!(equity > dec!(2090) && equity < dec!(2100), "{equity}");
 
     // Locked for a day after the deposit.
-    let locked = error(transfer(&mut h, B, false, dec!(100)));
-    assert!(
-        locked.starts_with("Vault deposit is locked until"),
-        "{locked}"
+    assert_eq!(
+        error(transfer(&mut h, B, false, dec!(100))),
+        "Cannot withdraw during lockup period after depositing."
+    );
+    // Deposits start at $5 (the node's text states the rule).
+    assert_eq!(
+        error(transfer(&mut h, B, true, dec!(4.99))),
+        policy::ERR_VAULT_MIN_DEPOSIT
     );
     at(&mut h, 1000 + DAY, dec!(60119));
 
