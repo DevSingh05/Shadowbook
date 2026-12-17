@@ -858,3 +858,39 @@ fn taking_one_outcome_side_uses_up_the_mirrored_depth_of_the_other() {
     let sold: Decimal = fills_of(&fx).iter().map(|f| f.sz).sum();
     assert_eq!(sold, dec!(40));
 }
+
+/// A token traded only against another quote (mainnet: `STHYPE` against `USDH`) is valued
+/// through that quote's USDC pair.
+#[test]
+fn a_token_without_a_usdc_pair_is_valued_through_its_quote() {
+    let mut v = assets();
+    let usdh = token("USDH", 360, 2, 8);
+    v.push(spot("@230", 230, usdh.clone()));
+    let mut sthype = asset("@297", 10297, 2, 1, &[]);
+    sthype.spot = Some(SpotPairMeta {
+        base: token("STHYPE", 400, 2, 8),
+        quote: usdh,
+    });
+    v.push(sthype);
+    let mut h = H::new();
+    h.ev(MarketEvent::Meta {
+        time_ms: 1000,
+        assets: v,
+    });
+    h.ev(book(
+        "@230",
+        1000,
+        &[(dec!(0.999), dec!(1000))],
+        &[(dec!(1.001), dec!(1000))],
+    ));
+    h.ev(book(
+        "@297",
+        1000,
+        &[(dec!(60), dec!(100))],
+        &[(dec!(62), dec!(100))],
+    ));
+    let usdh_px = h.e.token_px("USDH").expect("USDH has a USDC pair");
+    let sthype_px = h.e.token_px("STHYPE").expect("valued through USDH");
+    assert_eq!(sthype_px, h.e.reference_px("@297").unwrap() * usdh_px);
+    assert_eq!(h.e.token_px("NOPE"), None);
+}

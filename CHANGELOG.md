@@ -2,6 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
+- Spot tokens with no USDC pair (mainnet: `AXL`, `STHYPE` against `USDH`, `RUBT` against `USDT0`) are valued through their quote's USDC pair in `portfolio` and account value; they counted as 0 before.
 - A vault withdrawal the vault's free margin cannot cover first cancels the vault's open orders with status `vaultWithdrawalCanceled`, as the info docs describe; it was refused while orders held the margin.
 - `POST /shadowbook/post-only {secs}` opens a post-only window like the one mainnet runs after a network upgrade: every order but ALO is rejected per order with `Only post-only orders allowed immediately after a network upgrade` (hummingbot issues 6730, 6800), so a bot's handling of it can be tested.
 - Builder fees: `approveBuilderFee` above 1% and an eleventh active approval are refused, `0%` removes an approval, and an order fee above the venue cap answers `Builder fee is too high.`. `approveAgent` refuses a name over 16 characters and the signer's own address with the node's texts.
