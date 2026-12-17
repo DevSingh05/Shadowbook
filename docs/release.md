@@ -129,6 +129,11 @@ git commit -am "server.json: X.Y.Z bundle" && git push
 - Glama: `glama.json` at the repository root names `DevSingh05` as maintainer. Add the server
   at <https://glama.ai/mcp/servers> ("Add Server", the GitHub URL), then "Claim" it; after
   changing `glama.json`, claim again so Glama reads it.
+  Glama builds its own image for safety checks (listing admin, Dockerfile). Its build step
+  downloads `shadowbook-<arch>-unknown-linux-gnu` from the GitHub release and checks it against
+  the SHA-256 from `SHA256SUMS`; the command is `["shadowbook","mcp"]`. The step pins the
+  version and both checksums, so update them there after each release, run "Build", then
+  "Create Release".
 - mcp.so: submit the GitHub URL with the form at <https://mcp.so/submit> (type "MCP Server").
 
 ## 7. PyPI
