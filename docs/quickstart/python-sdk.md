@@ -103,7 +103,7 @@ Change the base URL and nothing else:
 + exchange = Exchange(wallet, constants.LOCAL_API_URL)
 ```
 
-Keep your real key if you like. Shadowbook only recovers the address from the signature, and nothing reaches Hyperliquid. A new address gets 10000 USDC (`--starting-balance` changes that).
+Use a throwaway key (`eth_account.Account.create().key.hex()` makes one). Shadowbook only recovers the address from the signature and nothing reaches Hyperliquid, but a key that never holds funds can't leak anything. A new address gets 10000 USDC (`--starting-balance` changes that).
 
 ## HIP-3 markets, spot and HIP-4 outcomes
 

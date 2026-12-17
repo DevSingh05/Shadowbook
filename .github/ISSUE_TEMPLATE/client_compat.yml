@@ -1,0 +1,79 @@
+name: Client compatibility
+description: My bot, SDK or framework does not work against Shadowbook.
+labels: ["area:compat"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Shadowbook should work with any Hyperliquid client after a base URL change. Before filing, check the [Works with](https://github.com/DevSingh05/Shadowbook#works-with) table and the client's quickstart in [docs/quickstart](https://github.com/DevSingh05/Shadowbook/tree/main/docs/quickstart): some clients need `--default-source mainnet` because of how they sign against a custom URL ([client-compat.md](https://github.com/DevSingh05/Shadowbook/blob/main/docs/spec/client-compat.md)).
+
+        Never paste a private key, an API wallet secret, a token or a signature.
+
+  - type: dropdown
+    id: client
+    attributes:
+      label: Client
+      options:
+        - Python SDK (hyperliquid-python-sdk)
+        - Rust SDK (hyperliquid-rust-sdk)
+        - TypeScript SDK (nktkas/hyperliquid)
+        - ccxt
+        - Hummingbot
+        - nofx
+        - Freqtrade
+        - MCP client or agent framework
+        - Other (name it below)
+    validations:
+      required: true
+
+  - type: input
+    id: client-version
+    attributes:
+      label: Client name and version
+      description: Package version or commit. For anything not in the list, a link to it.
+      placeholder: ccxt 4.5.93
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Shadowbook version
+      description: The output of `shadowbook --version`.
+      placeholder: shadowbook 0.1.0
+    validations:
+      required: true
+
+  - type: textarea
+    id: setup
+    attributes:
+      label: How you pointed the client at Shadowbook
+      description: The URL settings or patch you used, and the `shadowbook` command line with its flags.
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: failure
+    attributes:
+      label: What fails
+      description: The first step that goes wrong, the client's error, and, if you can see it, the request it sent and Shadowbook's reply.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: The client's log and Shadowbook's (`shadowbook serve -vv`) around the failure.
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: tried
+    attributes:
+      label: Checked
+      options:
+        - label: I read the client's quickstart or compat page, if it has one.
+        - label: I tried both `--default-source mainnet` and the default.

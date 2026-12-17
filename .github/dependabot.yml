@@ -1,0 +1,41 @@
+# Weekly, grouped: at most one PR per ecosystem for minor and patch updates, and
+# one for major updates, so a week's bumps land as a handful of PRs.
+#
+# Not covered on purpose: tools/compat/rust-sdk and tools/compat/ts-sdk pin the
+# client versions the README's "Works with" table says were tested; those move by
+# hand, with a fresh compat run.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      cargo-minor-patch:
+        update-types: [minor, patch]
+      cargo-major:
+        update-types: [major]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: npm
+    directory: /tools/json-render-tui
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      dashboard-minor-patch:
+        update-types: [minor, patch]
+      dashboard-major:
+        update-types: [major]

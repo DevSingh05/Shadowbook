@@ -1,0 +1,106 @@
+name: Bug report
+description: Shadowbook crashes, errors, or does something its own docs say it should not.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please search [existing issues](https://github.com/DevSingh05/Shadowbook/issues?q=is%3Aissue) first.
+
+        - If Shadowbook answers a request differently from Hyperliquid mainnet, use **Differs from mainnet** instead.
+        - If a bot or framework does not work against Shadowbook, use **Client compatibility**.
+        - Security problems go to a [private report](https://github.com/DevSingh05/Shadowbook/security/advisories/new), not here.
+
+        Never paste a private key, an API wallet secret, an admin or MCP token, or a full signature.
+
+  - type: input
+    id: version
+    attributes:
+      label: Shadowbook version
+      description: The output of `shadowbook --version`. If you built from source, add the commit (`git rev-parse --short HEAD`).
+      placeholder: shadowbook 0.1.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: client
+    attributes:
+      label: Client
+      description: What sent the request?
+      options:
+        - Python SDK (hyperliquid-python-sdk)
+        - Rust SDK (hyperliquid-rust-sdk)
+        - TypeScript SDK (nktkas/hyperliquid)
+        - ccxt
+        - Hummingbot
+        - nofx
+        - Freqtrade
+        - MCP (shadowbook mcp)
+        - curl or raw HTTP / websocket
+        - A dashboard, scope or report
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: client-version
+    attributes:
+      label: Client version
+      description: The package version or commit of the client, and for MCP the client app (Claude Code, Cursor, ...).
+      placeholder: hyperliquid-python-sdk 0.24.0
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      description: And how Shadowbook runs (release binary, `cargo install`, Docker).
+      placeholder: macOS 15.5, release binary
+    validations:
+      required: true
+
+  - type: textarea
+    id: command
+    attributes:
+      label: Command and flags
+      description: The exact `shadowbook` command line, and any `shadowbook.toml` keys you set. Say whether it ran on the live feed or a replay (`--replay ...`).
+      render: shell
+      placeholder: shadowbook serve --replay fixtures/ws/BTC.all.jsonl --no-persist
+    validations:
+      required: true
+
+  - type: textarea
+    id: request
+    attributes:
+      label: Request and response
+      description: |
+        The request body (with the `signature` removed) and Shadowbook's reply, or the websocket messages. A minimal script that reproduces it is even better.
+      render: json
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+      description: What you expected to happen, and why (a docs page, a spec section, the client's docs).
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual
+      description: What happened instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Server output around the failure. `-vv` gives debug output, or `SHADOWBOOK_LOG=sb_server=debug` for one crate. The Flight Recorder session (`data/recordings/...`) helps if you can share it.
+      render: text
+    validations:
+      required: false
