@@ -2,6 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
+- README: the 30-second path is at the top (`cargo install --git`, `shadowbook serve`, three lines of Python) with a demo GIF of a fill landing in the dashboard (`docs/img/demo.gif`, made offline by `tools/demo/gif.sh` with vhs), an MCP transcript of "buy $100 of ETH with a 2% stop" (`tools/demo/mcp_transcript.py`), and a 1280x640 social preview (`docs/img/social-preview.png`, `tools/demo/social-preview.sh`).
 - Ready for the MCP Registry, Glama and mcp.so: `server.json` (cargo package `shadowbook`, `io.github.DevSingh05/shadowbook`), `glama.json`, an MCP bundle manifest with a launcher that picks the binary per machine (`packaging/mcpb`, packed by `tools/mcpb.sh` from the release binaries), and the publishing steps in `docs/release.md`. The crates are named `shadowbook-*` for crates.io (`sb-core` is taken there); library names are unchanged. `cargo publish --dry-run --workspace` packages and builds all ten.
 - A vault withdrawal the vault's free margin cannot cover first cancels the vault's open orders with status `vaultWithdrawalCanceled`, as the info docs describe; it was refused while orders held the margin.
 - `POST /shadowbook/post-only {secs}` opens a post-only window like the one mainnet runs after a network upgrade: every order but ALO is rejected per order with `Only post-only orders allowed immediately after a network upgrade` (hummingbot issues 6730, 6800), so a bot's handling of it can be tested.
