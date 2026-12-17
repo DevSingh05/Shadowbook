@@ -24,7 +24,7 @@ async fn limits_and_fee_discounts_reach_the_wire() {
     let r = t
         .exchange(&w.l1(order_action(vec![
             limit(0, true, "50000", "0.001", "Gtc"),
-            limit(0, true, "200000", "0.001", "Gtc"),
+            limit(0, false, "400000", "0.001", "Gtc"),
         ])))
         .await;
     assert_eq!(

@@ -994,7 +994,7 @@ Recalled, **UNVERIFIED** — listed so the implementer knows which cases need a 
 | Situation | Recalled string |
 | --- | --- |
 | Address-based rate limit hit | `Too many cumulative requests sent (<used> > <cap>) for cumulative volume traded $<vlm>. Place taker orders to free up 1 request per USDC traded.` |
-| Limit price outside the reference band | `Order price cannot be more than 80% away from the reference price` |
+| Limit price outside the reference band (below 0.2× or above 5× the reference, `trading-rules.md` 4.1) | `Order price cannot be more than 80% away from the reference price` |
 | Order with zero / malformed size or price | `Order has zero size.` / `Order has invalid size.` / `Order has invalid price.` |
 | TP/SL trigger order that is not reduce-only in a tpsl grouping | (unknown wording) |
 | Builder fee not approved, or above the approved maximum | `Builder fee has not been approved.` |

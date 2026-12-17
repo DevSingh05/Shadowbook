@@ -281,6 +281,20 @@ What "reference price" is (mark, oracle or mid) is UNVERIFIED. The SDK's 5% mark
 server's 10% TP/SL slippage are both far inside the band, so a simulator that implements the 80%
 rule against mark covers every realistic client.
 
+**The band is not symmetric.** The node's band gate (release #115, reconstructed from the binary in
+github.com/lalalune/hyperliquid-source, `research/work-items/RE-004-order-band-gates-115`) admits
+`r = px / ref − 1` when `0.8 > |r|`, or when `r > 0` and `r ≤ 1 / (1 − 0.8) − 1 = 4`: "80% away"
+is measured from the order price above the reference, so an order may sit up to **5×** the
+reference, and down to 0.2× below it. Live evidence (`frontendOpenOrders` of leaderboard accounts
+and `candleSnapshot`, 2026-12-16): resting HYPE asks at 143.62–150.0 placed when HYPE traded near
+62.3 (2.3–2.4×), and a MELANIA ask at 0.37 placed when it traded at most 0.195 (1.9×). Shadowbook
+refuses above 5× and below 0.2× the reference.
+
+Unexplained: a SOL bid at 10.0 was placed (GTC, plain user) when SOL traded near 53.9, i.e. 0.186×,
+below the 0.2× edge. The node calls an exemption test before the band and the vote key is named
+`max_order_distance_from_anchor`, so the reference may be an anchor price rather than the mark, or
+some orders may be exempt; neither is modelled.
+
 ### 4.2 Maximum order value
 
 [DOCS "Contract specifications"], confirmed by [LIVE] `{"type":"maxMarketOrderNtls"}` →

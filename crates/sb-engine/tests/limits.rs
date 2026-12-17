@@ -53,7 +53,8 @@ fn modify(h: &mut H, target: OrderRef, order: OrderRequest, always_place: bool) 
 }
 
 // =============================================================================================
-// 4.1 Price band: mark 59119, so 80% is 47295.2 and the band is [11823.8, 106414.2]
+// 4.1 Price band: mark 59119. Below, 80% of the mark (47295.2) gives 11823.8; above, the order
+// price may be up to 5x the mark ("80% away" measured from the order price): 295595
 // =============================================================================================
 
 #[test]
@@ -63,10 +64,10 @@ fn price_band_is_eighty_percent_of_the_mark_and_rejects_the_whole_request() {
     // Edges inside the band rest (a sell far above the asks, a buy far below the bids).
     h.resting(
         A,
-        limit(BTC, Side::Ask, dec!(106414), dec!(0.001), Tif::Gtc),
+        limit(BTC, Side::Ask, dec!(295595), dec!(0.001), Tif::Gtc),
     );
     h.resting(A, limit(BTC, Side::Bid, dec!(11824), dec!(0.001), Tif::Gtc));
-    for px in [dec!(106415), dec!(11823)] {
+    for px in [dec!(295596), dec!(11823)] {
         let side = if px > dec!(59119) {
             Side::Ask
         } else {
@@ -88,7 +89,7 @@ fn price_band_is_eighty_percent_of_the_mark_and_rejects_the_whole_request() {
         A,
         order_cmd(vec![
             limit(BTC, Side::Bid, dec!(59000), dec!(0.001), Tif::Gtc),
-            limit(BTC, Side::Ask, dec!(110000), dec!(0.001), Tif::Gtc),
+            limit(BTC, Side::Ask, dec!(300000), dec!(0.001), Tif::Gtc),
         ]),
     );
     assert_eq!(o, CommandOutcome::Error(BAND.into()));
@@ -119,8 +120,11 @@ fn price_band_reference_prefers_mark_then_oracle() {
         policy::band_reference_px(None, Some(dec!(2)), Some(dec!(3))),
         Some(dec!(2))
     );
-    assert!(!policy::outside_price_band(dec!(180), dec!(100)));
-    assert!(policy::outside_price_band(dec!(180.01), dec!(100)));
+    // Above the reference: up to 5x. A symmetric band would refuse 180.01; mainnet rests asks
+    // at 2.4x the mark (policy::outside_price_band).
+    assert!(!policy::outside_price_band(dec!(180.01), dec!(100)));
+    assert!(!policy::outside_price_band(dec!(500), dec!(100)));
+    assert!(policy::outside_price_band(dec!(500.01), dec!(100)));
     assert!(!policy::outside_price_band(dec!(20), dec!(100)));
     assert!(policy::outside_price_band(dec!(19.99), dec!(100)));
 }

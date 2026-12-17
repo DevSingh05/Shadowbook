@@ -359,9 +359,22 @@ pub fn band_reference_px(mark: Option<Px>, oracle: Option<Px>, fallback: Option<
     mark.or(oracle).or(fallback)
 }
 
-/// True when `px` is more than [`PRICE_BAND`] away from `reference`. Exactly 80% passes.
+/// True when `px` is outside the band around `reference`. Below the reference the band is 80% of
+/// it (exactly 80% passes). Above, "80% away" is measured from the order price: the node admits
+/// `px / reference - 1 <= 1 / (1 - 0.8) - 1`, i.e. up to 5x the reference (release #115 band gate,
+/// github.com/lalalune/hyperliquid-source `RE-004-order-band-gates-115`). Mainnet agrees: an
+/// open HYPE ask at 150.0 was placed when HYPE traded near 62.3 (2.4x) and a MELANIA ask at 0.37
+/// near 0.195 (1.9x), both refused by a symmetric 80% band (`frontendOpenOrders` and
+/// `candleSnapshot`, read 2026-12-16).
 pub fn outside_price_band(px: Px, reference: Px) -> bool {
-    reference > Decimal::ZERO && (px - reference).abs() > reference * PRICE_BAND
+    if reference <= Decimal::ZERO {
+        return false;
+    }
+    if px >= reference {
+        px * (Decimal::ONE - PRICE_BAND) > reference
+    } else {
+        reference - px > reference * PRICE_BAND
+    }
 }
 
 /// The per-order oracle check (`Order price too far from oracle`, `oracleRejected`, section 4.1)

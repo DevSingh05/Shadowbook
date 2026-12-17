@@ -2,6 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
+- Fix: the price band reaches up to 5× the reference price above it (the node's gate measures "80% away" from the order price there), not 1.8×; mainnet rests HYPE asks placed at 2.4× the mark. Below, the edge stays 0.2×.
 - `scheduleCancel` answers the node's texts for a time under 5 s ahead and for an eleventh schedule after ten triggers in a UTC day (that was accepted and silently never fired), and `--schedule-cancel-volume-requirement` applies mainnet's $1,000,000 volume gate (`Cannot set scheduled cancel time until enough volume traded. Required: $1000000. Traded: $…`).
 - Fix: `updateLeverage`, `updateIsolatedMargin`, `topUpIsolatedOnlyMargin`, `twapOrder`, `twapCancel` and `trailingStop` naming an unlisted asset id answer mainnet's `Asset <id> is out of range.` (ccxt issue 28004) instead of `Invalid asset.`.
 - Fix: a user-signed action (`usdClassTransfer`, `approveBuilderFee`, ...) sent with `vaultAddress` is refused with mainnet's `Vault may not perform this action.` instead of acting for the signer (ccxt issue 27010, nautilus_trader issue 3762).
