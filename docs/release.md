@@ -1,6 +1,6 @@
 # Releasing
 
-How a version reaches GitHub Releases, crates.io, the official MCP Registry, Glama and mcp.so.
+How a version reaches GitHub Releases, crates.io, the official MCP Registry, Glama, mcp.so and PyPI.
 Run the steps in order. `X.Y.Z` stands for the new version.
 
 What each channel gets:
@@ -11,6 +11,7 @@ What each channel gets:
 | crates.io | `shadowbook` and the nine library crates it needs (`shadowbook-core`, `-types`, `-signing`, `-engine`, `-feed`, `-recorder`, `-server`, `-tui`, `-mcp`) | `cargo install shadowbook` |
 | MCP Registry | `server.json` (metadata only, pointing at crates.io and the bundle) | MCP clients that read the registry |
 | Glama, mcp.so | a listing of the GitHub repository | their directories |
+| PyPI | four platform wheels of `shadowbook`, each with one binary, the Python test API and the pytest plugin | `pip install shadowbook` |
 
 The packages are named `shadowbook-*` on crates.io because `sb-core` is taken there. The
 directories stay `crates/sb-*` and the libraries keep their names (`sb_core`, `sb_mcp`, ...), so
@@ -47,6 +48,13 @@ gh run watch "$(gh run list --workflow release.yml --limit 1 --json databaseId -
 
 `release.yml` builds the four targets, checks `shadowbook --version` against the tag, replays the
 demo session, and publishes the binaries with `SHA256SUMS` as the GitHub release `vX.Y.Z`.
+
+The two Linux binaries are built in the manylinux_2_28 container (`tools/linux-build.sh`), so
+they need glibc 2.28 and run on Ubuntu 20.04, Debian 10, RHEL 8 and later. The workflow fails
+if one asks for a newer glibc (`tools/glibc-floor.sh`) or does not run on AlmaLinux 8. To try
+the build without a tag, run the workflow by hand (`gh workflow run release.yml`): it builds,
+checks and makes the wheels, and publishes nothing. The same build on a laptop with Docker:
+`tools/linux-build.sh dist`.
 
 ## 3. MCP bundle
 
@@ -122,3 +130,54 @@ git commit -am "server.json: X.Y.Z bundle" && git push
   at <https://glama.ai/mcp/servers> ("Add Server", the GitHub URL), then "Claim" it; after
   changing `glama.json`, claim again so Glama reads it.
 - mcp.so: submit the GitHub URL with the form at <https://mcp.so/submit> (type "MCP Server").
+
+## 7. PyPI
+
+Needs Dev's PyPI account (with two-factor authentication) and an API token from
+<https://pypi.org/manage/account/token/>. The first upload creates the project, so that token
+has to be scoped to the whole account; afterwards make one scoped to the `shadowbook` project
+and use it from then on. Nobody else can do this step.
+
+The wheels are built from the release binaries of step 2, not compiled again: one wheel per
+target, holding that target's binary, the Python package (`packaging/pypi/src/shadowbook`)
+and the BTC and ETH recordings. The version is the argument; there is no fifth place to set it.
+
+```sh
+rm -rf dist && mkdir dist                # or keep step 3's dist: the same four binaries
+gh release download vX.Y.Z --pattern 'shadowbook-*-*-*' --pattern SHA256SUMS --dir dist
+(cd dist && shasum -a 256 -c SHA256SUMS)
+tools/pypi.sh X.Y.Z dist dist/pypi       # prints the four wheels and their SHA-256
+uvx twine check dist/pypi/*.whl
+```
+
+Try the wheel for this machine before uploading (offline; about ten seconds):
+
+```sh
+uv venv /tmp/sb-wheel
+uv pip install --python /tmp/sb-wheel/bin/python --find-links dist/pypi "shadowbook[hyperliquid,pytest]==X.Y.Z"
+/tmp/sb-wheel/bin/shadowbook --version   # shadowbook X.Y.Z
+(cd /tmp && /tmp/sb-wheel/bin/python -m pytest -q "$OLDPWD/packaging/pypi/tests")
+```
+
+Upload. PyPI never lets a file name be used twice, even after deleting it, so this is final
+for X.Y.Z:
+
+```sh
+read -rs UV_PUBLISH_TOKEN && export UV_PUBLISH_TOKEN   # paste the pypi-... token, Enter
+uv publish dist/pypi/*.whl
+unset UV_PUBLISH_TOKEN
+pip install shadowbook==X.Y.Z            # from a clean environment: it installs
+```
+
+Notes:
+
+- The platform tag is read from each binary: the minimum macOS version in its header, and the
+  newest glibc symbol version it needs. From 0.1.1 that is `manylinux_2_28`; the 0.1.0
+  binaries were linked on Ubuntu 24.04 and give `manylinux_2_39`, which pip refuses on
+  Ubuntu 22.04, Debian 12 and RHEL 9.
+- A fix to the Python code alone, with the same binary: `tools/pypi.sh X.Y.Z.post1 dist dist/pypi`.
+- `release.yml` builds the same wheels from the binaries it just compiled, tests the Linux
+  x86-64 one and keeps all four as the workflow artifact `python-wheels`. It does not upload
+  to PyPI.
+- No source distribution is published: a build from source needs Cargo, and
+  `cargo install shadowbook` already covers that.
