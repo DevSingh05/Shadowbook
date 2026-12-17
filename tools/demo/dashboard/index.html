@@ -117,6 +117,9 @@ const admin = path => fetch(API + "/shadowbook/" + path).then(r => r.json());
 // The admin API lists addresses in lower case; a checksummed ?user= must still match.
 let user = new URLSearchParams(location.search).get("user")?.toLowerCase() || null;
 const COINS = ["BTC", "ETH", "SOL"];
+// Every string that reaches innerHTML goes through esc(): `coin`, `user` and `api` come from the
+// page's URL, and the rest from whatever server `api` points at.
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 let coin = new URLSearchParams(location.search).get("coin") || "BTC";
 let pd = 0;           // price decimals of the selected coin, read from its book
 const px = (v, extra = 0) => fmt(v, pd + extra);
@@ -142,7 +145,7 @@ function drawLadder(book, mine) {
   const row = (l, cls) => {
     const w = (+l.sz / max * 100).toFixed(1);
     const m = mine.has(+l.px) ? " class='mine'" : "";
-    return `<tr${m}><td class="${cls}">${px(l.px)}</td><td>${(+l.sz).toFixed(5)}<span class="bar" style="width:${w}%;background:var(--${cls})"></span></td></tr>`;
+    return `<tr${m}><td class="${cls}">${px(l.px)}</td><td>${(+l.sz).toFixed(5)}<span class="bar" style="width:${+w}%;background:var(--${cls})"></span></td></tr>`;
   };
   const spread = asks[0] && bids[0] ? (+asks[0].px - +bids[0].px) : null;
   $("ladder").innerHTML = a.map(l => row(l, "ask")).join("") +
@@ -218,7 +221,7 @@ async function tick() {
     $("events").textContent = fmt(f.events, 0); $("gaps").textContent = f.gaps ?? "–";
     $("etime").textContent = health.engine ? new Date(health.engine.timeMs).toISOString().slice(11, 19) + " UTC" : "–";
     await pickDefault(accounts);
-    const opts = accounts.map(a => `<option value="${a.address}"${a.address === user ? " selected" : ""}>${a.address.slice(0, 8)}…${a.address.slice(-4)} · ${fmt(a.accountValue, 2)}</option>`).join("");
+    const opts = accounts.map(a => `<option value="${esc(a.address)}"${a.address === user ? " selected" : ""}>${esc(a.address.slice(0, 8))}…${esc(a.address.slice(-4))} · ${fmt(a.accountValue, 2)}</option>`).join("");
     if ($("acct").innerHTML !== opts) $("acct").innerHTML = opts;
 
     const [b0, a0] = [book.levels[0][0], book.levels[1][0]];
@@ -242,19 +245,19 @@ async function tick() {
       $("eq").textContent = fmt(eq, 4);
       const p = (st.assetPositions.find(x => x.position.coin === coin) || {}).position;
       $("kv").innerHTML = [
-        [coin + " position", p ? `<span class="${+p.szi > 0 ? "bid" : "ask"}">${p.szi} ${coin}</span>` : "flat"],
+        [esc(coin) + " position", p ? `<span class="${+p.szi > 0 ? "bid" : "ask"}">${esc(p.szi)} ${esc(coin)}</span>` : "flat"],
         ["Entry", p ? px(p.entryPx, 1) : "–"],
         ["Unrealized PnL", p ? `<span class="${+p.unrealizedPnl >= 0 ? "bid" : "ask"}">${fmt(p.unrealizedPnl, 4)}</span>` : "–"],
-        ["Leverage", p ? `${p.leverage.value}x ${p.leverage.type}` : "–"],
+        ["Leverage", p ? `${esc(p.leverage.value)}x ${esc(p.leverage.type)}` : "–"],
         ["Liquidation", p && p.liquidationPx ? px(p.liquidationPx) : "–"],
         ["Margin used", fmt(st.marginSummary.totalMarginUsed, 2)],
         ["Withdrawable", fmt(st.withdrawable, 2)],
         ["Net deposits", fmt(account?.netDeposits, 2)],
       ].map(([k, v]) => `<b>${k}</b><span>${v}</span>`).join("");
       $("ocount").textContent = orders.length;
-      $("olist").innerHTML = orders.length ? orders.map(o => `<tr><td>${o.coin}</td><td>${o.orderType}</td><td class="${o.side === "B" ? "bid" : "ask"}">${o.side === "B" ? "buy" : "sell"}</td><td>${+(o.isTrigger ? o.triggerPx : o.limitPx)}</td><td>${o.sz}</td><td>${queueBar(byOid.get(o.oid))}</td></tr>`).join("") : `<tr><td colspan="6" class="empty">no open orders</td></tr>`;
+      $("olist").innerHTML = orders.length ? orders.map(o => `<tr><td>${esc(o.coin)}</td><td>${esc(o.orderType)}</td><td class="${o.side === "B" ? "bid" : "ask"}">${o.side === "B" ? "buy" : "sell"}</td><td>${+(o.isTrigger ? o.triggerPx : o.limitPx)}</td><td>${esc(o.sz)}</td><td>${queueBar(byOid.get(o.oid))}</td></tr>`).join("") : `<tr><td colspan="6" class="empty">no open orders</td></tr>`;
       $("fcount").textContent = fills.length;
-      $("flist").innerHTML = fills.length ? fills.slice(0, 60).map(x => `<tr><td class="dim">${new Date(x.time).toISOString().slice(11, 19)}</td><td>${x.coin}</td><td class="${x.side === "B" ? "bid" : "ask"}">${x.dir}</td><td>${+x.px}</td><td>${x.sz}</td><td><span class="tag ${x.crossed ? "taker" : "maker"}">${x.crossed ? "taker · book walk" : "maker · queue"}</span></td><td>${(+x.fee).toFixed(4)}</td><td class="${+x.closedPnl > 0 ? "bid" : +x.closedPnl < 0 ? "ask" : "dim"}">${(+x.closedPnl).toFixed(4)}</td></tr>`).join("") : `<tr><td colspan="8" class="empty">no fills yet</td></tr>`;
+      $("flist").innerHTML = fills.length ? fills.slice(0, 60).map(x => `<tr><td class="dim">${new Date(x.time).toISOString().slice(11, 19)}</td><td>${esc(x.coin)}</td><td class="${x.side === "B" ? "bid" : "ask"}">${esc(x.dir)}</td><td>${+x.px}</td><td>${esc(x.sz)}</td><td><span class="tag ${x.crossed ? "taker" : "maker"}">${x.crossed ? "taker · book walk" : "maker · queue"}</span></td><td>${(+x.fee).toFixed(4)}</td><td class="${+x.closedPnl > 0 ? "bid" : +x.closedPnl < 0 ? "ask" : "dim"}">${(+x.closedPnl).toFixed(4)}</td></tr>`).join("") : `<tr><td colspan="8" class="empty">no fills yet</td></tr>`;
       const mine = new Set(orders.filter(o => !o.isTrigger && o.coin === coin).map(o => +o.limitPx));
       drawLadder(book, mine);
     } else drawLadder(book, new Set(lastOrders.filter(o => !o.isTrigger && o.coin === coin).map(o => +o.limitPx)));
