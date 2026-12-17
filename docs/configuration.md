@@ -263,6 +263,8 @@ Served under `/shadowbook/` on the same listener. Loopback callers only, unless 
 | `POST /shadowbook/chaos` | `{httpErrorRate?, lostReplyRate?, wsDropSecs?, wsErrorFrameRate?}`; omitted keys are off, `{}` turns it all off |
 | `POST /shadowbook/chaos/drop-websockets` | Drops every open websocket now; answers `{dropped}` |
 
+The terminal dashboard in `tools/json-render-tui` reads these routes: Leaderboard and Account detail use `leaderboard`, `rules` and `/info` `portfolio`, Health & chaos uses `health` and `chaos`. See [its README](../tools/json-render-tui/README.md).
+
 ### Continuous market archives
 
 Run `shadowbook record --coin BTC --out data/markets --duration-secs 86400`

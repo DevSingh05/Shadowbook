@@ -4,7 +4,8 @@
   "description": "Terminal dashboard for a running Shadowbook server, built with @json-render/tui",
   "scripts": {
     "start": "node app.ts",
-    "frame": "node app.ts --headless"
+    "frame": "node app.ts --headless",
+    "html": "node app.ts --headless --html"
   },
   "license": "MIT",
   "type": "module",

@@ -283,8 +283,11 @@ async fn master_and_its_agents_trade_for_a_sub_account_with_vault_address() {
 
 #[tokio::test]
 async fn sub_accounts_survive_a_restart() {
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("snapshot-subaccounts-{}", nonce()));
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "snapshot-subaccounts-{}-{}",
+        std::process::id(),
+        nonce()
+    ));
     let mut cfg = config();
     cfg.data_dir = Some(dir.clone());
     let master = Wallet::new(160, Source::Testnet);

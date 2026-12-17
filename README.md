@@ -89,7 +89,7 @@ A new address gets a paper account with 10000 USDC the first time it signs or re
 | [ccxt](https://github.com/ccxt/ccxt) (Python) | Set `urls.api.public`, `urls.api.private` and, for ccxt.pro, `urls.api.ws`; no sandbox mode | `--default-source mainnet` | [quickstart](docs/quickstart/ccxt.md), [compat](docs/compat/ccxt.md) | 4.5.93, 34/34 REST and websocket steps |
 | [Hummingbot](https://github.com/hummingbot/hummingbot) | 4-line patch so the connector reads `HYPERLIQUID_PERPETUAL_BASE_URL` / `_WS_URL` (or set the two constants in code) | `--default-source mainnet` | [quickstart](docs/quickstart/hummingbot.md), [compat](docs/compat/hummingbot.md) | `3351ada`, connector 12/12 steps; CLI not tested |
 | [nofx](https://github.com/NoFxAiOS/nofx) | 3-line patch to read `NOFX_HYPERLIQUID_API_URL`, plus two nofx database flags | none | [quickstart](docs/quickstart/nofx.md), [compat](docs/compat/nofx.md) | `65e9037b`, about 2 h, TP, SL and manual close |
-| LLM agents over [MCP](https://modelcontextprotocol.io) (Claude Code, Claude Desktop, any MCP client) | None: run `shadowbook mcp` as the server command | none | [quickstart](docs/quickstart/mcp.md) | 46 tools plus resources and prompts, with operator risk limits, HIP-4 prediction markets, sub-accounts, indicators, an equity curve, a trade journal, read-only challenge status and a leaderboard; `crates/sb-mcp/tests`, and ETH and SOL round trips against the live feed |
+| LLM agents over [MCP](https://modelcontextprotocol.io) (Claude Code, Claude Desktop, any MCP client) | None: run `shadowbook mcp` as the server command | none | [quickstart](docs/quickstart/mcp.md) | 54 tools plus resources and prompts, with operator risk limits, perps, spot, builder dexes and HIP-4 prediction markets, batch orders, sub-accounts, vaults, order flow, indicators, an equity curve, a trade journal, read-only challenge status and a leaderboard; `crates/sb-mcp/tests`, and ETH and SOL round trips against the live feed |
 
 The signing flag matters because a client pointed at a custom URL decides by itself whether to sign as mainnet or testnet, and Shadowbook has to know which to expect from a new address. Client internals: [docs/spec/client-compat.md](docs/spec/client-compat.md).
 
@@ -102,7 +102,7 @@ A backtest can tell you how a strategy behaved on yesterday's prices. A testnet 
 | Project | What to try it for |
 |---|---|
 | [HyPaper](https://github.com/GigabrainGG/HyPaper) | A paper backend that [takes the wallet in the request](https://github.com/GigabrainGG/HyPaper/blob/b054fdd2cea7e1a9f5c5ba03f85a56d74f67f972/src/api/routes/exchange.ts) and [checks limit prices against the mid](https://github.com/GigabrainGG/HyPaper/blob/b054fdd2cea7e1a9f5c5ba03f85a56d74f67f972/src/engine/order.ts). Useful when you control the client and want to skip signing. |
-| slick-sim (SlickQuant; the repository was taken down in December 2026) | A local exchange simulator with a FIFO matching engine that matched against the front of a price queue. Shadowbook infers the volume ahead from public depth changes and trade prints, then [scores that estimate](docs/accuracy.md) against actual maker fills. |
+| slick-sim (SlickQuant; the repository is no longer public as of December 2026) | A local exchange simulator with a FIFO matching engine that matched against the front of a price queue. Shadowbook infers the volume ahead from public depth changes and trade prints, then [scores that estimate](docs/accuracy.md) against actual maker fills. |
 | [hftbacktest](https://github.com/nkaz001/hftbacktest) | Historical simulations with a choice of [conservative and probability-based queue models](https://github.com/nkaz001/hftbacktest/blob/5f3ec40b2afb764e0fea112f941ed85523ef4e88/hftbacktest/src/backtest/models/queue.rs). Shadowbook's focus is testing a running Hyperliquid client through its HTTP and websocket interfaces. |
 
 For a hosted strategy workflow, [Keel](https://usekeel.io/paper-trading) runs saved rules on a candle schedule and [Senpi HyperSim](https://senpi.ai/resources/learn/ai-trading-simulations-on-hyperliquid) runs agent-built strategies. Those links describe the products' own workflows.
@@ -220,10 +220,18 @@ cd tools/json-render-tui && npm ci --ignore-scripts && npm start      # SB_URL=h
 | Order book | 20 levels a side, a depth chart, imbalance, spread history |
 | Fills | Queue fills against book-walk fills, the trade tape, every fill |
 | Accounts | Every paper account; pick one and the dashboard follows it |
-| Health & chaos | Feed status, gaps, the recording, and the [fault injection](#break-it-on-purpose) buttons |
+| Leaderboard | Every account ranked by PnL, ROI, volume or value over a day, week, month or all time, with a profit and loss bar each; pick one and Account detail shows it |
+| Account detail | One account's equity and PnL curves from `portfolio`, its rank, positions, open orders and fills on every coin, and its [challenge rules](#configuration) with how much of each limit is used |
+| Health & chaos | Feed status and both upstream connections, gaps, the recording, every fault injection setting with its count, and the [fault injection](#break-it-on-purpose) buttons |
 | Customize | Which metrics the Overview shows |
 
-`←` `→` switch tabs; `Tab` then `←` `→` switches coin (BTC, ETH, SOL by default).
+`←` `→` switch tabs; `Tab` then `←` `→` switches coin (BTC, ETH, SOL by default), or the window and sort on Leaderboard and Account detail. In a table, `↑` `↓` then `Enter` picks an account.
+
+![Leaderboard tab: 24 paper accounts ranked by all-time PnL beside a bar per account, profit right and loss left](docs/img/dashboard-leaderboard.png)
+
+![Account detail tab: equity and PnL curves, a challenge locked after breaking its max daily loss, and positions, orders and fills on two coins](docs/img/dashboard-account.png)
+
+Both are drawn from the dashboard's test fixtures, not a live session: `FIXTURE_BOTS=20 node --import ./test/market.mjs app.ts --headless leaderboard --html` writes the frame as HTML for a browser to screenshot.
 
 Each resting order shows `ahead~ 2.555 of 16.4 BTC`: of the size at its price, how much the engine estimates is in front of it. That is the queue model on screen, and it is an estimate (see [Accuracy](#accuracy)). The shaded band spans the queue bounds and the vertical line marks the estimate. The numbers come from `GET /shadowbook/accounts/<addr>/queue`. Both dashboards, `scope` and `report` exclude net deposits from session PnL.
 
