@@ -352,3 +352,104 @@ async fn replay_mids_follow_a_book_only_recording() {
     assert_eq!(mids["BTC"], "60000.5", "{}", mids["BTC"]);
     t.server.shutdown().await.unwrap();
 }
+
+fn perf<'a>(board: &'a Value, address: &str, window: &str) -> &'a Value {
+    let row = board["leaderboardRows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["ethAddress"] == address)
+        .unwrap_or_else(|| panic!("no row for {address} in {board}"));
+    &row["windowPerformances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w[0] == window)
+        .unwrap()[1]
+}
+
+/// Moves exchange time on by `ms` (a `Clock` event, as the feed sends when quiet), so the next
+/// 15-minute sample is taken.
+async fn tick(t: &TestServer, ms: u64) {
+    let time_ms = now(t).await + ms;
+    t.server
+        .state()
+        .rt
+        .apply(sb_recorder::Input::Event(sb_core::MarketEvent::Clock {
+            time_ms,
+        }))
+        .await
+        .unwrap();
+}
+
+/// The history, the ledger and the volume are in the snapshot: after a restart on the same data
+/// directory the all-time PnL and volume are what they were and the samples continue. A
+/// snapshot written before they were persisted still loads; the ledger then starts again.
+#[tokio::test]
+async fn portfolio_and_leaderboard_survive_a_restart() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "snapshot-portfolio-{}-{}",
+        std::process::id(),
+        nonce()
+    ));
+    let mut cfg = config();
+    cfg.data_dir = Some(dir.clone());
+    let trader = Wallet::new(174, Source::Testnet);
+    let t = start_with(cfg.clone()).await;
+    // A round trip: flat afterwards, so the PnL (spread and fees) no longer moves with the price.
+    for (buy, px) in [(true, "62000"), (false, "56000")] {
+        let r = t
+            .exchange(&trader.l1(order_action(vec![limit(0, buy, px, "0.01", "Ioc")])))
+            .await;
+        assert!(statuses(&r)[0]["filled"].is_object(), "{r}");
+    }
+    for _ in 0..2 {
+        tick(&t, 20 * 60_000).await;
+    }
+    let before = t
+        .info(json!({"type": "portfolio", "user": trader.address}))
+        .await;
+    let all = window(&before, "allTime");
+    let pnl = last(all, "pnlHistory");
+    let vlm = dec(&all["vlm"]);
+    assert!(pnl < Decimal::ZERO, "{all}");
+    assert!(vlm > Decimal::from(1000), "{all}");
+    let board = t.get("/shadowbook/leaderboard").await;
+    let row_before = perf(&board, &trader.address, "allTime").clone();
+    // The samples taken so far (the last point is "now", added to each answer).
+    let sampled: Vec<Value> = all["accountValueHistory"].as_array().unwrap().clone();
+    let sampled = &sampled[..sampled.len() - 1];
+    assert!(!sampled.is_empty(), "{all}");
+    t.server.shutdown().await.unwrap();
+
+    let t = start_with(cfg.clone()).await;
+    tick(&t, 20 * 60_000).await;
+    let after = t
+        .info(json!({"type": "portfolio", "user": trader.address}))
+        .await;
+    let all = window(&after, "allTime");
+    assert_eq!(last(all, "pnlHistory"), pnl, "{all}");
+    assert_eq!(dec(&all["vlm"]), vlm, "{all}");
+    assert_eq!(dec(&window(&after, "perpAllTime")["vlm"]), vlm);
+    let values = all["accountValueHistory"].as_array().unwrap();
+    assert!(values.len() > sampled.len(), "{all}");
+    assert_eq!(&values[..sampled.len()], sampled, "the history continues");
+    let board = t.get("/shadowbook/leaderboard").await;
+    assert_eq!(perf(&board, &trader.address, "allTime"), &row_before);
+    t.server.shutdown().await.unwrap();
+
+    // An older snapshot, without the ledger and history: it loads, and they start again from
+    // the restored account (no PnL, no volume yet).
+    let path = dir.join("snapshot.json");
+    let mut snap: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(snap.as_object_mut().unwrap().remove("portfolio").is_some());
+    std::fs::write(&path, serde_json::to_vec(&snap).unwrap()).unwrap();
+    let t = start_with(cfg).await;
+    let fresh = t
+        .info(json!({"type": "portfolio", "user": trader.address}))
+        .await;
+    let all = window(&fresh, "allTime");
+    assert_eq!(last(all, "pnlHistory"), Decimal::ZERO, "{all}");
+    assert_eq!(dec(&all["vlm"]), Decimal::ZERO, "{all}");
+    t.server.shutdown().await.unwrap();
+}
