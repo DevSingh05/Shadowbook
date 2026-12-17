@@ -1,5 +1,5 @@
  ◆ SHADOWBOOK  / BTC-PERP · paper exchange on a recording (offline)  ▶ REPLAY   recording finished · book frozen at its end                               account 0xababab…abab
-   Overview    Order book    Fills    Accounts    Health & chaos    Customize    Help
+   Overview    Order book    Fills    Accounts    Leaderboard    Account detail    Health & chaos    Customize    Help
 
 
  Shadowbook in one line
@@ -17,6 +17,12 @@
    front.
  - Queue (maker): a resting order waits behind the size already at its price. The queue shrinks with trades at that price and, by a
    calibrated share, with cancels. Trades through the price fill it outright.
+
+ Many bots on one server
+ - Leaderboard ranks every account by PnL, ROI, volume or value over a day, week, month or all time. Pick a row and the whole
+   dashboard moves to that account.
+ - Account detail shows that account on every coin: equity and PnL curves, positions, orders, fills, and its challenge rules with
+   how much of each limit is used.
 
  Keys
  Tab / Shift+Tab move focus · ← → switch tabs · ↑ ↓ move rows · Space or Enter presses · Ctrl+C quits.

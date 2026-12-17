@@ -220,10 +220,18 @@ cd tools/json-render-tui && npm ci --ignore-scripts && npm start      # SB_URL=h
 | Order book | 20 levels a side, a depth chart, imbalance, spread history |
 | Fills | Queue fills against book-walk fills, the trade tape, every fill |
 | Accounts | Every paper account; pick one and the dashboard follows it |
-| Health & chaos | Feed status, gaps, the recording, and the [fault injection](#break-it-on-purpose) buttons |
+| Leaderboard | Every account ranked by PnL, ROI, volume or value over a day, week, month or all time, with a profit and loss bar each; pick one and Account detail shows it |
+| Account detail | One account's equity and PnL curves from `portfolio`, its rank, positions, open orders and fills on every coin, and its [challenge rules](#configuration) with how much of each limit is used |
+| Health & chaos | Feed status and both upstream connections, gaps, the recording, every fault injection setting with its count, and the [fault injection](#break-it-on-purpose) buttons |
 | Customize | Which metrics the Overview shows |
 
-`←` `→` switch tabs; `Tab` then `←` `→` switches coin (BTC, ETH, SOL by default).
+`←` `→` switch tabs; `Tab` then `←` `→` switches coin (BTC, ETH, SOL by default), or the window and sort on Leaderboard and Account detail. In a table, `↑` `↓` then `Enter` picks an account.
+
+![Leaderboard tab: 24 paper accounts ranked by all-time PnL beside a bar per account, profit right and loss left](docs/img/dashboard-leaderboard.png)
+
+![Account detail tab: equity and PnL curves, a challenge locked after breaking its max daily loss, and positions, orders and fills on two coins](docs/img/dashboard-account.png)
+
+Both are drawn from the dashboard's test fixtures, not a live session: `FIXTURE_BOTS=20 node --import ./test/market.mjs app.ts --headless leaderboard --html` writes the frame as HTML for a browser to screenshot.
 
 Each resting order shows `ahead~ 2.555 of 16.4 BTC`: of the size at its price, how much the engine estimates is in front of it. That is the queue model on screen, and it is an estimate (see [Accuracy](#accuracy)). The shaded band spans the queue bounds and the vertical line marks the estimate. The numbers come from `GET /shadowbook/accounts/<addr>/queue`. Both dashboards, `scope` and `report` exclude net deposits from session PnL.
 

@@ -1,5 +1,5 @@
  ◆ SHADOWBOOK  / BTC-PERP · paper exchange on a recording (offline)  ▶ REPLAY   recording finished · book frozen at its end                               account 0xababab…abab
-   Overview    Order book    Fills    Accounts    Health & chaos    Customize    Help
+   Overview    Order book    Fills    Accounts    Leaderboard    Account detail    Health & chaos    Customize    Help
    BTC
  BTC mid USD                                 Equity paper USDC                           Session PnL perps · USDC                    BTC fills of 1 on all coins
  ██▀▀▀▀ ██▀▀██    ▄▄██   ▀▀▀▀██ ▀▀▀▀██       █▀█ █▀█   █▀█ █▀█ ▀▀█   ▀▀█ ▀▀█                    ▀▀▀▀██    ▀▀▀▀██ ▀▀▀▀██              ▄▄██
@@ -41,4 +41,4 @@
  Unrealized PnL                                 –                                                                                                59,112     9.23384     61.290
  Leverage                                       –                                                                                                59,111     1.48437     62.774
  Liquidation price                              –                                                                                                59,110     4.47617     67.250
- Withdrawable                           89,997.73
+ Withdrawable                           89,871.48
