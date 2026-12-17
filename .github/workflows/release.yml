@@ -27,21 +27,50 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+        if: runner.os == 'macOS'
       - uses: Swatinem/rust-cache@v2
-      - name: Build and verify the native binary
+        if: runner.os == 'macOS'
+      - name: Build the native binary (macOS)
+        if: runner.os == 'macOS'
         env:
           TARGET: ${{ matrix.target }}
         shell: bash
         run: |
           rustc -vV | grep -Fx "host: $TARGET"
           cargo build --release --locked -p shadowbook
-          bin=target/release/shadowbook
+          mkdir dist
+          cp target/release/shadowbook "dist/shadowbook-$TARGET"
+      # Linux is built in the manylinux_2_28 container, not on the runner: a binary linked
+      # on Ubuntu 24.04 needs glibc 2.39 and does not start on Ubuntu 22.04, Debian 12 or
+      # RHEL 9. tools/linux-build.sh is the whole build and runs the same on a laptop.
+      - name: Build the native binary against glibc 2.28 (Linux)
+        if: runner.os == 'Linux'
+        env:
+          TARGET: ${{ matrix.target }}
+        shell: bash
+        run: |
+          tools/linux-build.sh dist
+          test -x "dist/shadowbook-$TARGET"
+      - name: glibc floor is still 2.28, and the binary runs there (Linux)
+        if: runner.os == 'Linux'
+        env:
+          TARGET: ${{ matrix.target }}
+        shell: bash
+        run: |
+          tools/glibc-floor.sh "dist/shadowbook-$TARGET"
+          # AlmaLinux 8 has glibc 2.28, the oldest the binary may ask for.
+          docker run --rm -v "$PWD/dist:/dist:ro" -v "$PWD/fixtures:/fixtures:ro" almalinux:8 \
+            "/dist/shadowbook-$TARGET" replay /fixtures/sessions/demo | grep 'result.*deterministic'
+      - name: Verify the binary
+        env:
+          TARGET: ${{ matrix.target }}
+        shell: bash
+        run: |
+          bin="dist/shadowbook-$TARGET"
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             test "$("$bin" --version)" = "shadowbook ${GITHUB_REF_NAME#v}"
           fi
           "$bin" replay fixtures/sessions/demo | grep 'result.*deterministic'
-          mkdir dist
-          cp "$bin" "dist/shadowbook-$TARGET"
       - uses: actions/upload-artifact@v7
         with:
           name: shadowbook-${{ matrix.target }}
@@ -77,6 +106,9 @@ jobs:
           tools/pypi.sh "$version" bin wheels
           set -- wheels/*.whl
           test "$#" -eq 4
+          # The tag is read from each binary; these names fail if the glibc floor moved.
+          test -f "wheels/shadowbook-$version-py3-none-manylinux_2_28_x86_64.whl"
+          test -f "wheels/shadowbook-$version-py3-none-manylinux_2_28_aarch64.whl"
           pip install twine
           twine check --strict wheels/*.whl
       - name: Install the Linux x86-64 wheel and run its tests

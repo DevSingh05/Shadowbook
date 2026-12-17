@@ -66,7 +66,7 @@ Other clients need a little more. See [Works with](#works-with).
 
 Other ways to get the binary:
 
-- `tools/install.sh` from a checkout uses stable Rust ([rustup](https://rustup.rs)) when available. Without Cargo it looks for a matching [release](https://github.com/DevSingh05/Shadowbook/releases) for macOS or Linux (glibc), on Intel/AMD x86-64 or ARM64, and checks its SHA-256 digest before installing. Until the first version is tagged, use Cargo.
+- `tools/install.sh` from a checkout uses stable Rust ([rustup](https://rustup.rs)) when available. Without Cargo it looks for a matching [release](https://github.com/DevSingh05/Shadowbook/releases) for macOS or Linux (glibc 2.28 or newer: Ubuntu 20.04, Debian 10, RHEL 8 and later; release 0.1.0 needs glibc 2.39), on Intel/AMD x86-64 or ARM64, and checks its SHA-256 digest before installing. Until the first version is tagged, use Cargo.
 - `pip install shadowbook` puts the same binary in a Python environment, with a pytest fixture. See [Python](#python), below.
 - [Docker](#docker), below.
 
@@ -103,7 +103,7 @@ pip install "shadowbook[hyperliquid]"      # the binary, a pytest fixture, and t
 shadowbook serve
 ```
 
-No Rust needed: the wheel carries the binary for macOS (Apple silicon and Intel) and for Linux on x86-64 and ARM64 with glibc 2.39 or newer (Ubuntu 24.04, Debian 13). Plain `pip install shadowbook` has no dependencies.
+No Rust needed: the wheel carries the binary for macOS (Apple silicon and Intel) and for Linux on x86-64 and ARM64 with glibc 2.28 or newer (Ubuntu 20.04, Debian 10, RHEL 8 and later). Plain `pip install shadowbook` has no dependencies.
 
 The package also starts an exchange for your tests. Each test below gets its own server on a free port, replaying a BTC recording that ships in the wheel: offline, the same prices on every run, stopped when the test ends.
 

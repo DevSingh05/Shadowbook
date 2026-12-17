@@ -26,7 +26,13 @@ install_binary() {
     esac
     case "$(uname -s)" in
         Darwin) target="$arch-apple-darwin" ;;
-        Linux) target="$arch-unknown-linux-gnu" ;;
+        Linux)
+            # The release binaries are linked against glibc; Alpine and other musl systems
+            # cannot run them.
+            if ls /lib/ld-musl-* >/dev/null 2>&1 && ! ls /lib*/ld-linux-* /lib/*/ld-linux-* >/dev/null 2>&1; then
+                die "No prebuilt binary for musl (Alpine). Use Docker, or install Rust and retry."
+            fi
+            target="$arch-unknown-linux-gnu" ;;
         *) die "No prebuilt binary for this OS. Install Rust and retry." ;;
     esac
     version=$(awk -F '"' '/^version = "/ {print $2; exit}' "$repo/Cargo.toml")
@@ -93,6 +99,10 @@ else
     esac
     [ "$#" -eq 0 ] || [ -n "$root" ] || die "--root requires a directory."
     install_binary
+    # 0.1.0's Linux binaries need glibc 2.39; later releases are built against 2.28.
+    "$bin" --version >/dev/null 2>&1 || die "$bin was installed and verified but does not run here.
+On Linux it needs glibc 2.28 or newer (2.39 for release 0.1.0); this system has: $(ldd --version 2>&1 | head -n 1).
+Use Docker, or install Rust and run this script again to build from source."
 fi
 [ -x "$bin" ] || die "cargo reported success but $bin is missing."
 

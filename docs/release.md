@@ -49,6 +49,13 @@ gh run watch "$(gh run list --workflow release.yml --limit 1 --json databaseId -
 `release.yml` builds the four targets, checks `shadowbook --version` against the tag, replays the
 demo session, and publishes the binaries with `SHA256SUMS` as the GitHub release `vX.Y.Z`.
 
+The two Linux binaries are built in the manylinux_2_28 container (`tools/linux-build.sh`), so
+they need glibc 2.28 and run on Ubuntu 20.04, Debian 10, RHEL 8 and later. The workflow fails
+if one asks for a newer glibc (`tools/glibc-floor.sh`) or does not run on AlmaLinux 8. To try
+the build without a tag, run the workflow by hand (`gh workflow run release.yml`): it builds,
+checks and makes the wheels, and publishes nothing. The same build on a laptop with Docker:
+`tools/linux-build.sh dist`.
+
 ## 3. MCP bundle
 
 ```sh
@@ -165,9 +172,9 @@ pip install shadowbook==X.Y.Z            # from a clean environment: it installs
 Notes:
 
 - The platform tag is read from each binary: the minimum macOS version in its header, and the
-  newest glibc symbol version it needs (`manylinux_2_39` for 0.1.0, because the Linux
-  binaries are built on Ubuntu 24.04). Building them against an older glibc would reach
-  Ubuntu 22.04 and Debian 12 too; the wheel script needs no change for that.
+  newest glibc symbol version it needs. From 0.1.1 that is `manylinux_2_28`; the 0.1.0
+  binaries were linked on Ubuntu 24.04 and give `manylinux_2_39`, which pip refuses on
+  Ubuntu 22.04, Debian 12 and RHEL 9.
 - A fix to the Python code alone, with the same binary: `tools/pypi.sh X.Y.Z.post1 dist dist/pypi`.
 - `release.yml` builds the same wheels from the binaries it just compiled, tests the Linux
   x86-64 one and keeps all four as the workflow artifact `python-wheels`. It does not upload
