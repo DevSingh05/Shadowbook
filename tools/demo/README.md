@@ -78,6 +78,15 @@ Pass `admin_token=...` to `StrategyClock` when the admin API requires it.
 For byte comparisons use separate, empty recording directories. Reusing
 one directory adds a session suffix to prevent overwriting the previous run.
 
+## MCP checks
+
+| Script | Does |
+|---|---|
+| `python3 tools/demo/agent_eval.py` | Scripted agent scenarios over MCP on stdio (open, bracket, partial close, flip, risk-limit refusal and recovery, sub-account), offline; exits 1 on a failure. In CI. |
+| `python3 tools/demo/mcp_reply_sizes.py` | Bytes of a typical reply of every MCP tool (a proxy for tokens), largest first; `--show TOOL` prints replies, `--json FILE` saves the sizes |
+
+Both start their own server on a free port with the bundled BTC recording and need a release build; `mcp_client.py` is the small MCP client they share.
+
 ## README media
 
 All three run offline on the bundled recordings.
