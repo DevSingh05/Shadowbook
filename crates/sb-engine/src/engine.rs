@@ -1313,7 +1313,7 @@ impl Engine {
                 leverage,
             } => match self.update_leverage(account, &coin, is_cross, leverage) {
                 Ok(()) => CommandOutcome::Default,
-                Err(e) => CommandOutcome::Error(e.into()),
+                Err(e) => CommandOutcome::Error(e),
             },
             Command::UpdateIsolatedMargin { coin, amount } => {
                 match self.update_isolated_margin(account, &coin, amount) {
