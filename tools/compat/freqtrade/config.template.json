@@ -1,0 +1,79 @@
+{
+  "max_open_trades": 4,
+  "stake_currency": "USDC",
+  "stake_amount": 100,
+  "tradable_balance_ratio": 0.9,
+  "dry_run": false,
+  "trading_mode": "futures",
+  "margin_mode": "isolated",
+  "timeframe": "1m",
+  "strategy": "ShadowbookProbe",
+  "probe_strategy_pairs": [
+    "SOL/USDC:USDC"
+  ],
+  "initial_state": "running",
+  "force_entry_enable": true,
+  "position_adjustment_enable": true,
+  "unfilledtimeout": {
+    "entry": 2,
+    "exit": 2,
+    "unit": "minutes"
+  },
+  "entry_pricing": {
+    "price_side": "other",
+    "use_order_book": true,
+    "order_book_top": 1
+  },
+  "exit_pricing": {
+    "price_side": "other",
+    "use_order_book": true,
+    "order_book_top": 1
+  },
+  "order_types": {
+    "entry": "limit",
+    "exit": "market",
+    "emergency_exit": "market",
+    "force_entry": "market",
+    "force_exit": "market",
+    "stoploss": "limit",
+    "stoploss_on_exchange": true,
+    "stoploss_on_exchange_interval": 30
+  },
+  "exchange": {
+    "name": "hyperliquid",
+    "walletAddress": "filled in by ft_flow.py",
+    "privateKey": "filled in by ft_flow.py",
+    "log_responses": true,
+    "ccxt_config": {
+      "urls": {
+        "api": {}
+      }
+    },
+    "pair_whitelist": [
+      "BTC/USDC:USDC",
+      "ETH/USDC:USDC",
+      "SOL/USDC:USDC",
+      "XRP/USDC:USDC"
+    ]
+  },
+  "pairlists": [
+    {
+      "method": "StaticPairList"
+    }
+  ],
+  "api_server": {
+    "enabled": true,
+    "listen_ip_address": "127.0.0.1",
+    "listen_port": 8089,
+    "username": "probe",
+    "password": "probe",
+    "jwt_secret_key": "local-only-jwt-secret-0123456789abcdef",
+    "ws_token": "local-only",
+    "CORS_origins": [],
+    "verbosity": "error"
+  },
+  "bot_name": "shadowbook-probe",
+  "internals": {
+    "process_throttle_secs": 5
+  }
+}
