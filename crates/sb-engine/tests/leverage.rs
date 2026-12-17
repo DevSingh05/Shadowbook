@@ -1452,3 +1452,66 @@ fn a_liquidation_price_in_the_next_tier_uses_its_deduction() {
     let px = rules::liquidation_px(&jup, szi, mark, avail).unwrap();
     assert_eq!(px.round_dp(10), dec!(3.6178670921));
 }
+
+/// The backstop price is cut down to the asset's decimals, not rounded to nearest: mainnet's STRK
+/// short and ARB long of one account (marks 0.06663 and 0.10896) were taken at 0.0685 and 0.10588,
+/// which one share gives only when both prices are truncated.
+#[test]
+fn backstop_prices_are_truncated_to_the_price_decimals() {
+    let share = dec!(0.0282);
+    // 0.06663 × 1.0282 = 0.068508966; 0.10896 × 0.9718 = 0.105887328.
+    assert_eq!(
+        policy::backstop_px(false, dec!(0.06663), share, 1),
+        dec!(0.0685)
+    );
+    assert_eq!(
+        policy::backstop_px(true, dec!(0.10896), share, 1),
+        dec!(0.10588)
+    );
+}
+
+/// `withdrawable` keeps `max(initial margin, 10% of notional)` back per position on the first
+/// dex, not once over the account (policy `transfer_margin`): a 40x BTC long counts its 10%, a 3x
+/// ETH long its initial margin.
+#[test]
+fn withdrawable_takes_the_ten_percent_floor_per_position() {
+    let mut h = H::new();
+    h.ev(book(
+        ETH,
+        1000,
+        &[(dec!(2999), dec!(5))],
+        &[(dec!(3000), dec!(5))],
+    ));
+    h.ev(ctx(ETH, 1000, dec!(3000), dec!(3000)));
+    h.open(A, dec!(10000));
+    for (coin, leverage) in [(BTC, 40), (ETH, 3)] {
+        let (o, _) = h.cmd(
+            A,
+            Command::UpdateLeverage {
+                coin: coin.into(),
+                is_cross: true,
+                leverage,
+            },
+        );
+        assert_eq!(o, CommandOutcome::Default, "{coin}");
+    }
+    let (st, _) = h.place(A, ioc(BTC, Side::Bid, dec!(59119), dec!(0.1)));
+    assert!(matches!(st, PlaceStatus::Filled { .. }), "{st:?}");
+    let (st, _) = h.place(A, ioc(ETH, Side::Bid, dec!(3000), dec!(1)));
+    assert!(matches!(st, PlaceStatus::Filled { .. }), "{st:?}");
+    let s = h.e.clearinghouse_state(A);
+    // BTC: 0.1 × 59119 = 5911.9, 40x margin 147.7975 < 10% 591.19. ETH: 3000, 3x margin 1000.
+    let value = |c: &str| {
+        s.asset_positions
+            .iter()
+            .find(|p| p.coin == c)
+            .map(|p| p.position_value)
+            .expect("position")
+    };
+    assert_eq!((value(BTC), value(ETH)), (dec!(5911.9), dec!(3000)));
+    assert_eq!(
+        s.withdrawable,
+        s.cross_margin_summary.account_value - dec!(591.19) - dec!(1000)
+    );
+    // The account-wide max(1147.7975, 891.19) would have left 443.39 more.
+}

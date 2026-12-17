@@ -84,16 +84,10 @@ pub fn spot_clearinghouse_state(e: &eng::Engine, user: &str) -> wire::SpotCleari
         })
         .collect();
     // A unified account's one USDC balance is reported here (docs: "the source of truth for
-    // trading account balance across spot and perps"). Not documented, taken from nofx's
-    // client (trader_account.go: "Spot USDC total is already the mark-to-market account
-    // equity"): `total` adds the first dex's account value, unrealized PnL included, and
-    // `hold` adds the margin its positions use.
-    if e.account(user)
-        .is_some_and(|a| a.abstraction == eng::Abstraction::Unified)
-    {
-        let ch = e.clearinghouse_state(user);
-        let perp_total = ch.margin_summary.account_value;
-        let perp_hold = ch.margin_summary.total_margin_used;
+    // trading account balance across spot and perps"). `total` adds the account value of every
+    // USDC dex, unrealized PnL included, and `hold` what each keeps back from a transfer, as 16
+    // live unified accounts show (trading-rules 11.2a).
+    if let Some((perp_total, perp_hold)) = e.unified_perp_usdc(user) {
         match balances.iter_mut().find(|b| b.coin == "USDC") {
             Some(b) => {
                 b.total = num(b.total.0 + perp_total);

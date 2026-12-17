@@ -409,7 +409,7 @@ impl Account {
 }
 
 /// The first dex's collateral and the spot quote token unified accounts share (token index 0).
-const USDC: &str = "USDC";
+pub(crate) const USDC: &str = "USDC";
 
 /// The perp dex a coin trades on: `""` for the first dex (and spot), else the builder dex name.
 pub fn coin_dex(coin: &str) -> &str {
@@ -428,6 +428,10 @@ pub(crate) struct Totals {
     pub cross_maintenance: Usd,
     /// Margin reserved by resting orders (drawn from the cross balance).
     pub reserved: Usd,
+    /// What cross positions keep back from a transfer: per position `max(initial margin, 10% of
+    /// notional)` on the first dex, the initial margin alone on a builder dex
+    /// (`policy::transfer_margin`).
+    pub transfer_margin: Usd,
     /// `Σ (rawUsd + szi × mark)` over isolated positions.
     pub iso_equity: Usd,
     /// `Σ |szi| × mark` over isolated positions.
@@ -446,10 +450,7 @@ impl Totals {
 
     /// What may leave the cross account: the transfer requirement of trading-rules 10.1.
     pub(crate) fn cross_transferable(&self) -> Usd {
-        // Resting orders' margin sits inside the max, not on top of it (tickwright account-state
-        // note: `accountValue − max(initial margin incl. orders, 10% of notional)`).
-        self.cross_value
-            - (self.cross_margin_used + self.reserved).max(self.cross_ntl / Decimal::TEN)
+        self.cross_value - self.transfer_margin - self.reserved
     }
 }
 
@@ -3652,6 +3653,7 @@ impl Engine {
             cross_margin_used: zero,
             cross_maintenance: zero,
             reserved: zero,
+            transfer_margin: zero,
             iso_equity: zero,
             iso_ntl: zero,
         };
@@ -3669,7 +3671,9 @@ impl Engine {
             } else {
                 t.cross_value += pos.szi * mark;
                 t.cross_ntl += value;
-                t.cross_margin_used += value / Decimal::from(self.leverage_in(acct, coin));
+                let initial = value / Decimal::from(self.leverage_in(acct, coin));
+                t.cross_margin_used += initial;
+                t.transfer_margin += policy::transfer_margin(dex, initial, value);
                 t.cross_maintenance += self.maintenance_of(coin, value);
             }
         }
@@ -3682,6 +3686,80 @@ impl Engine {
             t.reserved += self.order_reserve(acct, o);
         }
         t
+    }
+
+    /// The collateral token of a perp dex (`""` = the first dex, USDC): the `collateralToken` of
+    /// any of its assets, 0 when none is known.
+    pub(crate) fn dex_collateral(&self, dex: &str) -> u32 {
+        if dex.is_empty() {
+            return 0;
+        }
+        let prefix = format!("{dex}:");
+        self.assets
+            .range(prefix.clone()..)
+            .next()
+            .filter(|(c, _)| c.starts_with(&prefix))
+            .map_or(0, |(_, m)| m.collateral_token)
+    }
+
+    /// True when `dex`'s cross positions are margined by a unified account's one USDC balance.
+    pub(crate) fn unified_pooled(&self, acct: &Account, dex: &str) -> bool {
+        policy::UNIFIED_CROSS_POOL
+            && acct.abstraction == Abstraction::Unified
+            && self.dex_collateral(dex) == 0
+    }
+
+    /// The perp dexes whose cross positions share one margin check with `dex`'s. A unified
+    /// account margins every USDC dex from its one balance (`policy::UNIFIED_CROSS_POOL`): the
+    /// first dex plus each USDC builder dex it holds a balance or position on. Otherwise just
+    /// `dex`.
+    pub(crate) fn cross_pool(&self, acct: &Account, dex: &str) -> Vec<String> {
+        if !self.unified_pooled(acct, dex) {
+            return vec![dex.to_string()];
+        }
+        let mut pool: BTreeSet<String> = BTreeSet::from([String::new()]);
+        pool.extend(acct.dex_cash.keys().cloned());
+        pool.extend(acct.positions.keys().map(|c| coin_dex(c).to_string()));
+        pool.into_iter()
+            .filter(|d| self.dex_collateral(d) == 0)
+            .collect()
+    }
+
+    /// `(equity, maintenance, notional)` of the cross margin check `dex` belongs to: the dex's
+    /// cross account, or for a unified account the pooled cross accounts of every USDC dex plus
+    /// the spot USDC its open orders hold (mainnet counts the whole spot USDC balance).
+    pub(crate) fn cross_figures(&self, acct: &Account, dex: &str) -> (Usd, Usd, Usd) {
+        let mut equity = if self.unified_pooled(acct, dex) {
+            acct.spot_total(USDC)
+        } else {
+            Decimal::ZERO
+        };
+        let (mut mm, mut ntl) = (Decimal::ZERO, Decimal::ZERO);
+        for d in self.cross_pool(acct, dex) {
+            let t = self.totals_in(acct, &d);
+            equity += t.cross_value;
+            mm += t.cross_maintenance;
+            ntl += t.cross_ntl;
+        }
+        (equity, mm, ntl)
+    }
+
+    /// A unified account's perp side as its spot USDC row reports it (trading-rules 11.2a):
+    /// `(total, hold)` summed over the USDC dexes it uses, the account value of each and what it
+    /// keeps back (transfer margin of the cross positions, order reserve, isolated margins).
+    /// `None` for a standard account.
+    pub fn unified_perp_usdc(&self, address: &str) -> Option<(Usd, Usd)> {
+        let acct = self.accounts.get(address)?;
+        if !self.unified_pooled(acct, "") {
+            return None;
+        }
+        let (mut total, mut hold) = (Decimal::ZERO, Decimal::ZERO);
+        for d in self.cross_pool(acct, "") {
+            let t = self.totals_in(acct, &d);
+            total += t.account_value();
+            hold += t.transfer_margin + t.reserved + t.iso_equity;
+        }
+        Some((total, hold))
     }
 
     /// True when `coin` is a spot pair.
@@ -3822,6 +3900,7 @@ impl Engine {
         let empty = Account::default();
         let acct = self.accounts.get(address).unwrap_or(&empty);
         let t = self.totals_in(acct, dex);
+        let (pool_equity, pool_mm, _) = self.cross_figures(acct, dex);
         let mut asset_positions = Vec::new();
         for (coin, pos) in acct
             .positions
@@ -3846,7 +3925,7 @@ impl Engine {
             } else {
                 (
                     position_value / Decimal::from(leverage),
-                    t.cross_value - t.cross_maintenance,
+                    pool_equity - pool_mm,
                 )
             };
             asset_positions.push(PositionView {

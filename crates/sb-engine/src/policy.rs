@@ -895,6 +895,36 @@ pub fn liquidation_dir(isolated: bool, was_long: bool) -> String {
 // whole position, although ETH (9568 USDC) was the largest and closing it alone would have
 // restored the account. Shadowbook does the same: every position of the scope, by asset id.
 
+/// What one cross position keeps back from a transfer (`withdrawable`, withdrawals, class and dex
+/// transfers; trading-rules 10.1): `max(initial margin, 10% of notional)` on the first dex, the
+/// initial margin alone on a builder dex. Resting orders' reserve comes on top.
+///
+/// [LIVE] 2026-12-17: `withdrawable = crossAccountValue − Σ this − order reserve` to the cent on
+/// all 6 standard-mode accounts read (the one with 802 resting orders, fetched apart from its
+/// state, within 85 of 2.49M). The account-level `max(Σ initial, 10% of Σ notional)` Shadowbook
+/// used before missed by 2,848.47 on an account with no orders, holding 3x and 40x positions.
+/// The spot USDC `hold` of 14 of 16 unified accounts is the same sum over every dex plus the
+/// isolated margins, and an `xyz` cross account's `withdrawable` there is `accountValue − Σ initial`
+/// (a 20x position, no 10% floor).
+pub fn transfer_margin(dex: &str, initial: Usd, notional: Usd) -> Usd {
+    if dex.is_empty() {
+        initial.max(notional / Decimal::TEN)
+    } else {
+        initial
+    }
+}
+
+/// Unified accounts: one cross margin check over every USDC perp dex (trading-rules 11.2a).
+/// [LIVE] 2026-12-17, 16 `unifiedAccount` accounts read with `spotClearinghouseState` and the
+/// `clearinghouseState` of all 11 dexes fetched together: the `liquidationPx` of all 95 cross
+/// positions (first dex and `xyz`) is where
+/// `spot USDC total − Σ isolated margin (all dexes) + Δ uPnL = Σ cross maintenance (all dexes)`,
+/// within 1e-6. The spot USDC total is the whole balance (cash plus every dex's uPnL), so the
+/// cross equity is one pool, and so is the maintenance it must cover. Every dex in the sample
+/// with positions (`xyz`, `mkts`, `io`) has `collateralToken` 0; dexes on USDH, USDE or USDT0
+/// keep their own check.
+pub const UNIFIED_CROSS_POOL: bool = true;
+
 /// Which open orders a liquidation cancels (`liquidatedCanceled`, section 11.3): every open order
 /// for a cross liquidation, the coin's orders for an isolated one.
 pub const LIQ_CANCELS_ALL_ORDERS_ON_CROSS: bool = true;
@@ -966,17 +996,26 @@ pub fn adl_rank(
 /// Price at which the backstop takes a position: the mark moved against the trader by
 /// `share = equity / notional` of the whole scope, the same relative move for every position, so
 /// that the closes themselves use up the equity; a negative equity moves the prices in the
-/// trader's favour and the vault absorbs the deficit. Rounded to the asset's price decimals
-/// (`6 − szDecimals`, no significant-figure limit).
+/// trader's favour and the vault absorbs the deficit. Truncated (toward zero) to the asset's
+/// price decimals (`6 − szDecimals`, no significant-figure limit).
 ///
 /// [LIVE] (backstop fills of HLP's child vaults, 462 liquidations, 2026-12-16): every one of the
 /// nine multi-position cross backstops moved all its positions by one relative share, equal to
 /// within the printed precision of `markPx` (e.g. SOL, BTC, ETH longs all at −1.1082%; BTC and ETH
 /// at −0.9636%). One of them, account 0x2f4a…, was bankrupt: its HYPE, XPL and ETH longs were
 /// taken 2.042% *above* the mark and its ZEC short 2.042% below, with no ADL fill.
+///
+/// Truncation, not rounding to nearest: one share fits all ten multi-position backstops on record
+/// (the nine above and account 0x4af2… at 1796627421861, STRK short 450000 at 0.0685 and ARB long
+/// 135000 at 0.10588, marks 0.06663 and 0.10896) only when each price is cut down to its
+/// decimals. Rounding to nearest, half-even or up leaves no common share for five of them; the
+/// STRK/ARB pair was 2e-4 apart under it (STRK's unrounded price 0.068504… prints 0.0685 only
+/// when cut). Pricing each position in turn from the equity left, in any order, fits all ten only
+/// with truncation too (account 0x2f4a… rules the other modes out), so the uniform share is kept.
 pub fn backstop_px(long: bool, mark: Px, share: Decimal, sz_decimals: u32) -> Px {
     let sign = if long { -Decimal::ONE } else { Decimal::ONE };
-    let px = (mark * (Decimal::ONE + sign * share)).round_dp(6u32.saturating_sub(sz_decimals));
+    let px = (mark * (Decimal::ONE + sign * share))
+        .round_dp_with_strategy(6u32.saturating_sub(sz_decimals), RoundingStrategy::ToZero);
     if px <= Decimal::ZERO { mark } else { px }
 }
 

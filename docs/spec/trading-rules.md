@@ -368,8 +368,27 @@ at its cap [DOCS error table]:
 The cap values for main-dex assets are not exposed by any info request found. HIP-3 dexes expose
 theirs in `perpDexLimits` (`totalOiCap`, `oiSzCapPerPerp`, `coinToOiCap`) [LIVE].
 
-Simulator shortcut: mirror `perpsAtOpenInterestCap` from mainnet and reject position-increasing
-orders in those coins; a paper account cannot move real OI.
+**HIP-3 streaming OI caps.** [LIVE] 2026-12-17, all 10 builder dexes:
+
+- `perpDexs[].assetToStreamingOiCap` equals `perpDexLimits.coinToOiCap` of the same dex, coin for
+  coin and value for value (xyz 150 coins, flx 15, km 22, and the rest). They are notional caps
+  in the dex's collateral: `xyz:AAPL` 200,000,000, `xyz:ANT` 750,000,000, `km:XIAOMI` 140,000.
+  xyz's `totalOiCap` is 10,000,000,000 and `oiSzCapPerPerp` 20,000,000,000; flx 200,000,000
+  and 10,000,000,000.
+- `perpsAtOpenInterestCap` takes `dex` and honours it: `"xyz"` → `[]`, `""` → the first dex's
+  list, an unknown dex → HTTP 500 `null`.
+- The cap is compared with the one-sided open interest. At the same moment `xyz:ANT` had
+  `openInterest` 4,077,022 × mark 134.65 = 549M against its 750M cap (0.73), and `xyz:IREN` 0.55,
+  yet xyz reported no capped coin. Counting both sides (1.46 and 1.10) would have capped both.
+- The node's error table has no HIP-3-specific text. Docs [DOCS HIP-3 "Open interest caps"]:
+  notional caps apply per asset and to the dex total, a size cap of `oiSzCapPerPerp` per asset.
+  Which `streaming` refers to (a cap that moves toward a newly set value over time, by the name)
+  could not be observed: no builder-dex coin was at or near its cap, and every streaming cap
+  equalled its set cap.
+
+Simulator shortcut: mirror `perpsAtOpenInterestCap` from mainnet, for the first dex and every
+builder dex, and reject position-increasing orders in those coins with the texts above; a paper
+account cannot move real OI. Shadowbook polls each dex once a minute (one request per dex).
 
 ---
 
@@ -757,7 +776,7 @@ a model for a normal user.
 | Initial margin to place an order | `sz × px / leverage` must be available. Buying power uses **mark**: `maxTradeSz = availableToTrade × leverage / markPx` | [LIVE `activeAssetData`: `4075.68564 = 12048745.676451 × 20 / 59125.0`] |
 | Maintenance margin rate | `mmr = 1 / (2 × maxLeverage_of_tier)` — "half of the initial margin at max leverage" | [DOCS] |
 | Maintenance margin | `positionValue × mmr − maintenance_deduction` | [DOCS "Margin tiers"] |
-| Transfer requirement | `max(initial_margin_required, 0.1 × total_position_value)` must remain after any withdrawal / transfer / isolated-margin removal | [DOCS]; [LIVE] (section 12) |
+| Transfer requirement | `max(initial_margin_required, 0.1 × total_position_value)` must remain after any withdrawal / transfer / isolated-margin removal. [LIVE] 2026-12-17: the max is taken **per cross position**, and on a builder dex there is no 10% floor (below) | [DOCS]; [LIVE] (section 12) |
 | Order rejected for margin | `Insufficient margin to place order.` (`perpMarginRejected`); resting order canceled later at match time: `marginCanceled` | [DOCS] |
 
 "Margin checks happen on the opening of a new order, and again for the resting side at the matching
@@ -771,6 +790,16 @@ of an existing position, and was lower than that for another account with restin
 where it had no position. A model consistent with both: an order reserves `sz × px / leverage` only
 for the part that would increase the position beyond its current size; reducing orders reserve
 nothing. Orders that reduce a position never need margin.
+
+**`withdrawable`, per position** [LIVE 2026-12-17, the 6 standard-mode accounts of 11.2]:
+`withdrawable = max(0, crossAccountValue − Σ_cross positions max(ntl/leverage, ntl/10) − order
+reserve)`. The three accounts without resting orders match to 1e-6 (one holding 3x and 40x
+positions sits 2,848.47 below the account-level `max(Σ margin, Σ ntl / 10)`); the two with a few
+orders match once each order's increase × limit px / leverage is added (10.06 for one ZEC bid,
+1,660.95 for a DOGE flip and an ETHFI add); the market maker with 802 orders, read in a separate
+request from its state, lands within 85 of 2.49M. On `xyz` (unified accounts, 11.2a) a 20x cross
+account's `withdrawable` is `accountValue − Σ ntl/leverage`: no 10% floor. Shadowbook:
+`policy::transfer_margin`.
 
 ### 10.2 Margin tiers
 
@@ -859,10 +888,48 @@ Verified [LIVE] to all printed digits (10 decimals) on standard-mode accounts:
   collateral than its notional) [LIVE].
 - For cross it is an estimate that moves with every other position and with funding [DOCS].
 - Accounts in `unifiedAccount` / `portfolioMargin` mode do **not** follow this formula from
-  `clearinghouseState` alone: their collateral is the spot balance. [LIVE] a unified account showed
-  a perp `accountValue` of 334.41 but a `liquidationPx` consistent with its 419.34 spot USDC.
-  Shadowbook accounts should be standard mode (`userAbstraction` → `"disabled"`; `"default"` was
-  also seen live on a standard-behaving account).
+  one dex's `clearinghouseState` alone: their collateral is the spot balance. [LIVE] a unified
+  account showed a perp `accountValue` of 334.41 but a `liquidationPx` consistent with its 419.34
+  spot USDC. See 11.2a.
+
+### 11.2a Unified accounts: one cross check over every USDC dex
+
+[LIVE] 2026-12-17: 16 `unifiedAccount` accounts (of 120 leaderboard addresses with positions; 6
+more were `portfolioMargin`), each read with `spotClearinghouseState` and the `clearinghouseState`
+of all 11 perp dexes in one concurrent burst. For every one of the 95 cross positions with a
+`liquidationPx` (first dex and `xyz`), the price solves the 11.2 equation with
+
+```
+margin_available = spot USDC total − Σ isolated marginUsed (every dex) − Σ crossMaintenanceMarginUsed (every dex)
+```
+
+to 1e-6, other positions held at their marks. So:
+
+- The spot USDC `total` of a unified account is the whole balance: cash, the uPnL of every dex's
+  positions and the isolated margins. Removing the isolated margins leaves the pooled cross equity.
+- The cross check is one pool over the first dex and every builder dex whose `collateralToken` is
+  0 (`xyz`, `mkts`, `io`, `abcd`, `para` on 2026-12-17; `flx`, `vntl`, `km` use USDH, `hyna` USDE,
+  `cash` USDT0, and keep their own check). A position on `xyz` and one on the first dex share one
+  `margin_available`.
+- The first attempt, `spot USDC total − crossMaintenanceMarginUsed` of the first dex only, matched
+  the 9 accounts with nothing on builder dexes and missed the other 7 by exactly the other dexes'
+  maintenance plus the isolated margins.
+- Spot USDC `hold` is what every USDC dex keeps back from a transfer (10.1): per first-dex cross
+  position `max(ntl / leverage, ntl / 10)`, per builder-dex cross position `ntl / leverage`, plus
+  every isolated `marginUsed`. To the cent on 14 of the 16 accounts; the other two had resting
+  perp orders (one BTC order: 10,661.56 more). Pooled or per-dex account-level maxima match only
+  10. Shadowbook reports `hold` this way (`Engine::unified_perp_usdc`), plus the order reserve.
+- The perp `accountValue` each dex reports for a unified account does not follow from the
+  balance (it depends on how USDC moved between the sides) and is not modelled.
+
+Shadowbook (`policy::UNIFIED_CROSS_POOL`): a unified account's cross liquidation check, its
+`liquidationPx` and its liquidation scope cover the first dex, every USDC builder dex it holds a
+balance or position on, and the spot USDC its open orders hold. A pooled liquidation cancels the
+account's spot orders with its perp orders, closes the cross positions of every pooled dex, and a
+backstop zeroes every pooled balance and the spot USDC. That a liquidation closes the positions of
+every pooled dex at once is inferred from the shared check; no unified multi-dex liquidation was
+in the sample. Order margin checks stay per dex: a unified account still funds a builder dex with
+`sendAsset` before trading there.
 
 ### 11.3 Process
 
@@ -913,13 +980,22 @@ accounts they liquidated, `orderStatus` of the liquidation orders]:
   `crossed` false, the liquidator's true.
 - **Backstop price:** not the mark. Every position of the scope is taken at its mark moved by one
   common relative share, against the trader, so the closes themselves use up the equity:
-  `px = mark × (1 − side × equity / notional)`, rounded to the price decimals (`6 − szDecimals`,
-  no significant-figure limit). Shadowbook does this (`policy::backstop_px`); a rounding residue is
-  written off. Evidence: 462 backstops in the fills of HLP's child vaults (2026-12-16); all nine
-  multi-position cross backstops moved every position by the same share, equal to within the
-  printed precision of `markPx` (SOL, BTC and ETH longs of one account all at −1.1082%; BTC and
-  ETH pairs at −0.8652%, −0.8632%, −0.9636%, −1.2306%). The earlier STRK/ARB pair (1.02807× and
-  0.97173×) is the one sample off by more than that.
+  `px = mark × (1 − side × equity / notional)`, **truncated** (toward zero) to the price decimals
+  (`6 − szDecimals`, no significant-figure limit). Shadowbook does this (`policy::backstop_px`); a
+  rounding residue is written off. Evidence: 462 backstops in the fills of HLP's child vaults
+  (2026-12-16); all nine multi-position cross backstops moved every position by the same share
+  (SOL, BTC and ETH longs of one account all at −1.1082%; BTC and ETH pairs at −0.8652%,
+  −0.8632%, −0.9636%, −1.2306%).
+- **Truncation, not rounding to nearest** (2026-12-17). The STRK/ARB pair of account `0x4af2…`
+  (1796627421861: STRK short 450000 taken at 0.0685, mark 0.06663; ARB long 135000 at 0.10588,
+  mark 0.10896) looked 2e-4 apart: rounded to nearest, STRK needs a share in [0.027988, 0.028138]
+  and ARB one in [0.028262, 0.028354]. Truncated, STRK needs [0.028065, 0.0282155) and ARB
+  (0.028175, 0.028267], which overlap: a share of 0.0282 gives 0.068508966 → 0.0685 and
+  0.105887328 → 0.10588. Over all ten multi-position backstops on record, one share fits each
+  only under truncation; rounding half-up, half-even or up leaves five of them without one. The
+  marks are not the cause: `markPx` carries 6 significant figures where it has them (SOL 82.8795,
+  BTC 53609.7), so 0.06663 and 0.10896 are exact. Pricing each position in turn from the equity
+  left also fits STRK/ARB (STRK first), but across all ten only with truncation as well.
 - **A bankrupt account goes to the vault, not to ADL.** Account `0x2f4a…` was backstopped with
   negative equity: its HYPE, XPL and ETH longs were taken 2.042% *above* their marks and its ZEC
   short 2.042% below, i.e. at the prices that bring its equity to zero, and none of the latest
@@ -982,7 +1058,7 @@ identity below was recomputed on live accounts.
 | `marginSummary.totalMarginUsed` | `Σ position.marginUsed` | exact |
 | `crossMarginSummary.*` | Same four, restricted to the cross account: cross balance and cross positions only. | `marginSummary.accountValue = crossMarginSummary.accountValue + Σ isolated marginUsed`: `13.451301 + 7.17973 = 20.631031` |
 | `crossMaintenanceMarginUsed` | `Σ maintenance margin` over cross positions (section 10) | BTC only: `605.14542/80 = 7.564317` |
-| `withdrawable` | `max(0, crossAccountValue − max(crossTotalMarginUsed, 0.1 × crossTotalNtlPos))`, further reduced by margin reserved for resting orders (10.1) | `334.40944 − max(332.800404, 332.800404) = 1.609036` exact; `3074.052821 − 1246.465552 = 1827.587269` exact |
+| `withdrawable` | `max(0, crossAccountValue − Σ_cross positions max(marginUsed, 0.1 × positionValue))` on the first dex (no 10% floor on a builder dex), further reduced by margin reserved for resting orders (10.1) | `334.40944 − max(332.800404, 332.800404) = 1.609036` exact; `3074.052821 − 1246.465552 = 1827.587269` exact |
 | `time` | Server ms timestamp of the snapshot | |
 | `position.szi` | Signed size, string | |
 | `position.entryPx` | Size-weighted average entry. Updated only by trades that increase `|szi|`; unchanged by reducing trades [DOCS "Entry price and pnl"]. `null`-ability for flat positions: flat positions are simply absent. | |
@@ -1184,8 +1260,8 @@ Three decisions the engine design should make early, because they change data st
   only cash (`totalRawUsd`), `szi`, `entryPx`, leverage setting and isolated `rawUsd` are state.
 - **Two price feeds per asset are required**: mark (margin, PnL, liquidation, triggers) and oracle
   (funding). They differed by 0.05% on BTC and 1.3% on INIT in the live snapshot.
-- **Accounts are standard mode.** Unified-account semantics move the collateral into the spot
-  balance and break every identity in section 12.
+- **Unified accounts** move the collateral into the spot balance and break the per-dex identities
+  of section 12; their liquidation check is pooled (11.2a).
 
 ---
 
