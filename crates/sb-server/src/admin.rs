@@ -879,6 +879,11 @@ fn annotation_request(body: &Value) -> Result<AnnotationRequest, String> {
             .ok_or("\"tags\" must be a list of strings")?,
         Some(_) => return Err("\"tags\" must be a list of strings".into()),
     };
+    let text = text_field("text")?.unwrap_or_default();
+    let data = body.get("data").cloned().unwrap_or(Value::Null);
+    if text.trim().is_empty() && data.is_null() {
+        return Err("an annotation needs a \"text\" or \"data\": this one says nothing".into());
+    }
     let decision_id = match text_field("decisionId")? {
         Some(d) => Some(d),
         None => text_field("decision_id")?,
@@ -887,8 +892,8 @@ fn annotation_request(body: &Value) -> Result<AnnotationRequest, String> {
         user,
         time,
         kind,
-        text: text_field("text")?.unwrap_or_default(),
-        data: body.get("data").cloned().unwrap_or(Value::Null),
+        text,
+        data,
         tags,
         cloid: text_field("cloid")?,
         decision_id,

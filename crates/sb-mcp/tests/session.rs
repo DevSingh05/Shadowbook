@@ -1045,6 +1045,9 @@ async fn leaderboard_ranks_accounts_and_marks_this_one() {
 async fn the_journal_puts_each_note_next_to_the_trade_it_explains() {
     let server = server().await;
     let s = session(&server, 0x4d);
+    // An empty note is refused: it would link to the next order and explain nothing.
+    let (v, err) = call(&s, "session_annotate", json!({"text": " "})).await;
+    assert!(err && v.as_str().unwrap().contains("is empty"), "{v}");
     // A note before the order links to the next order placed.
     let note = ok(
         &s,

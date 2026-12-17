@@ -1065,6 +1065,9 @@ impl Session {
     /// or to none (`link: false`).
     async fn annotate(&self, args: &Value) -> Result<Value, String> {
         let text = string_arg(args, "text")?;
+        if text.trim().is_empty() {
+            return Err("\"text\" is empty: say what the note is about".into());
+        }
         let kind = args
             .get("kind")
             .and_then(Value::as_str)
