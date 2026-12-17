@@ -46,19 +46,41 @@ impl Engine {
         self.perp_value(address) + self.spot_value(address) + vaults
     }
 
-    /// USDC price of a spot token: 1 for USDC, else its USDC pair's reference price.
+    /// USDC price of a spot token: 1 for USDC, else its USDC pair's reference price. A token
+    /// with no USDC pair is priced through a pair quoted in another token that has one: on
+    /// mainnet `AXL` and `STHYPE` trade only against `USDH`, `RUBT` only against `USDT0`
+    /// (`spotMeta`, 2026-12-16), and each of those quotes has a USDC pair.
     pub fn token_px(&self, token: &str) -> Option<Px> {
         if token == "USDC" {
             return Some(Decimal::ONE);
         }
-        self.assets
-            .iter()
-            .find(|(_, m)| {
-                m.spot
-                    .as_ref()
-                    .is_some_and(|p| p.base.name == token && p.quote.name == "USDC")
-            })
-            .and_then(|(coin, _)| self.reference_px(coin))
+        let pair_px = |quote: &str| {
+            self.assets
+                .iter()
+                .find(|(_, m)| {
+                    m.spot
+                        .as_ref()
+                        .is_some_and(|p| p.base.name == token && p.quote.name == quote)
+                })
+                .and_then(|(coin, _)| self.reference_px(coin))
+        };
+        if let Some(px) = pair_px("USDC") {
+            return Some(px);
+        }
+        self.assets.values().find_map(|m| {
+            let p = m.spot.as_ref().filter(|p| p.base.name == token)?;
+            let quote = p.quote.name.as_str();
+            let quote_usdc = self
+                .assets
+                .iter()
+                .find(|(_, q)| {
+                    q.spot
+                        .as_ref()
+                        .is_some_and(|qp| qp.base.name == quote && qp.quote.name == "USDC")
+                })
+                .and_then(|(coin, _)| self.reference_px(coin))?;
+            Some(pair_px(quote)? * quote_usdc)
+        })
     }
 
     pub(crate) fn perp_value_of(&self, acct: &Account) -> Usd {
