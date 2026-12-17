@@ -59,16 +59,31 @@ pub const ERR_DUPLICATE_CLOID: &str = "Client order id is already in use by an o
 pub const ERR_TOO_MANY_OPEN_ORDERS: &str = "Too many open orders.";
 /// Builder fee above the cap. Recalled string (`exchange.md` 13.2).
 pub const ERR_BUILDER_FEE: &str = "Builder fee has not been approved.";
-/// A `normalTpsl` / `positionTpsl` batch whose TP/SL legs are not reduce-only trigger orders.
-/// `exchange.md` 12.5 names the case as a whole-request pre-validation error; the wording is
-/// unknown (`exchange.md` 13.2), this one is Shadowbook's own.
-pub const ERR_TPSL_GROUPING: &str =
-    "TP/SL orders in a grouping must be reduce-only trigger orders.";
+// TP/SL groupings (`exchange.md` 12.5): whole-request refusals, texts from the node's error
+// table ([NODE], see the leverage block below).
+/// A TP/SL leg that is not reduce-only. [NODE]
+pub const ERR_TPSL_GROUPING: &str = "Trigger order is not reduce only.";
+/// A TP/SL leg that is not a trigger order. [NODE]
+pub const ERR_TPSL_LEG_TYPE: &str = "Trigger order has unexpected type.";
+/// A TP/SL leg on the same side as the `normalTpsl` main order. [NODE]
+pub const ERR_TPSL_LEG_SIDE: &str = "Trigger order has unexpected side.";
+/// A TP/SL leg in another asset than the main order (or than the other leg). [NODE]
+pub const ERR_TPSL_LEG_ASSET: &str = "Trigger order asset does not match main order.";
+/// A `normalTpsl` whose first order is a trigger. [NODE]
+pub const ERR_TPSL_MAIN_TRIGGER: &str = "Main order cannot be trigger order.";
+/// No TP/SL leg, or more than two (one take profit, one stop loss). [NODE]
+pub const ERR_TPSL_COUNT: &str = "Unexpected number of trigger orders.";
 /// A `normalTpsl` child whose parent was rejected or ended unfilled. Wording is Shadowbook's own.
 pub const ERR_PARENT_NOT_PLACED: &str = "Parent order was not placed.";
-/// A priority grouping whose orders are not all IOC or all non-reduce-only ALO limits, or whose
-/// rate is above 100% (docs: for-developers/api/priority-fees). The wording is Shadowbook's own.
-pub const ERR_PRIORITY_GROUPING: &str = "Priority grouping needs every order IOC, or every order a non-reduce-only ALO, at a rate up to 100%.";
+// Priority groupings (docs: for-developers/api/priority-fees). Texts are [NODE].
+/// A priority order that is neither IOC nor a non-reduce-only ALO limit.
+pub const ERR_PRIORITY_TIF: &str = "Priority order must be IOC or ALO";
+/// IOC and ALO orders mixed in one priority grouping.
+pub const ERR_PRIORITY_GROUPING: &str = "Priority orders must be all IOC or all ALO";
+/// A rate above 100% (`p` over 100000000).
+pub const ERR_PRIORITY_RATE: &str = "Invalid priority";
+/// A priority order on a HIP-4 outcome asset ("every order is on a non-outcome asset").
+pub const ERR_PRIORITY_ASSET: &str = "Invalid asset for priority order";
 /// A reduce-only IOC with size "0" closes the whole position instead of being rejected for zero
 /// size. One production report (ccxt#30036): a dust amount rounded to "0" was accepted and the
 /// remaining position closed in full. Not seen on testnet.
@@ -81,8 +96,11 @@ pub const MAX_ACTION_WEIGHT: usize = 200;
 /// The refusal for an action over [`MAX_ACTION_WEIGHT`] (testnet capture, verbatim).
 pub const ERR_OVER_WEIGHT: &str = "Signed action over weight limit of 200.";
 
-/// Empty order, cancel or modify batch (`exchange.md` 12.5 names the case, not the string).
+/// Empty cancel or modify batch (`exchange.md` 12.5 names the case, not the string; Shadowbook's
+/// own wording).
 pub const ERR_EMPTY_BATCH: &str = "Empty batch.";
+/// Empty order batch. [NODE]
+pub const ERR_ORDERS_EMPTY: &str = "Orders are empty.";
 /// Modify target is not an open order. Recalled string.
 pub const ERR_MODIFY_MISSING: &str = "Cannot modify canceled or filled order";
 // Leverage and isolated margin. Every text below is the node's error table (release #115,
@@ -294,9 +312,10 @@ pub const ERR_INSUFFICIENT_SPOT_BALANCE: &str = "Order has insufficient spot bal
 /// A transfer (`usdClassTransfer`, `sendAsset`) larger than what the source can release. The
 /// string is not documented; wording is Shadowbook's own.
 pub const ERR_INSUFFICIENT_TRANSFER: &str = "Insufficient balance for transfer.";
-/// A reduce-only spot order. Spot has no position to reduce; what mainnet answers is
-/// undocumented, so it is refused as an order that would increase the position.
+/// A reduce-only spot order is refused: spot has no position to reduce.
 pub const SPOT_REDUCE_ONLY_REJECTED: bool = true;
+/// The refusal of a reduce-only spot order. [NODE]
+pub const ERR_SPOT_REDUCE_ONLY: &str = "Reduce-only is invalid for spot trading.";
 /// Spot fees are truncated at 8 decimals (section 7.2), and never below the fee token's own
 /// precision (`weiDecimals`; PURR has 5, matching the `0.01259` PURR fee of the `userFills`
 /// fixture).
@@ -440,9 +459,9 @@ pub fn order_value_px(limit_px: Px) -> Px {
     limit_px
 }
 
-/// Per-order error above the cap (section 4.2: string UNVERIFIED). Wording is Shadowbook's own.
+/// Per-order error above the cap (section 4.2). [NODE] text.
 pub fn err_max_order_value(cap: Usd) -> String {
-    format!("Order value cannot exceed ${}.", cap.normalize())
+    format!("Order value too large. Max is ${}.", cap.normalize())
 }
 
 /// Order that would grow or flip a position in a coin at its open-interest cap (section 4.3,

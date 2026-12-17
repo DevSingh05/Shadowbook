@@ -1020,12 +1020,12 @@ Recalled, **UNVERIFIED** — listed so the implementer knows which cases need a 
 | Address-based rate limit hit | `Too many cumulative requests sent (<used> > <cap>) for cumulative volume traded $<vlm>. Place taker orders to free up 1 request per USDC traded.` |
 | Limit price outside the reference band (below 0.2× or above 5× the reference, `trading-rules.md` 4.1) | `Order price cannot be more than 80% away from the reference price` |
 | Order with zero / malformed size or price | `Order has zero size.` / `Order has invalid size.` / `Order has invalid price.` |
-| TP/SL trigger order that is not reduce-only in a tpsl grouping | (unknown wording) |
+| TP/SL trigger order that is not reduce-only in a tpsl grouping | `Trigger order is not reduce only.` (13.3) |
 | Builder fee not approved, or above the approved maximum | `Builder fee has not been approved.` |
 | Nonce reused / too low / outside the time window | (unknown wording) |
 | `expiresAfter` in the past | (unknown wording) |
 | `vaultAddress` not a vault/sub-account of the signer | (unknown wording; recalled `Vault not registered: 0x…`) |
-| Leverage above the asset maximum, or reducing leverage below what open positions need | (unknown wording) |
+| Leverage above the asset maximum, or reducing leverage below what open positions need | 13.3 and 11.7 |
 | Agent signing a user-signed action | (unknown wording) |
 
 Captured from mainnet by client reports:
@@ -1034,6 +1034,33 @@ Captured from mainnet by client reports:
 | --- | --- |
 | `updateLeverage` (and Shadowbook's other single-asset actions) with an asset id nothing is listed under | `Asset 91000000 is out of range.` (ccxt issue 28004) |
 | A user-signed action sent with `vaultAddress` | `Vault may not perform this action.` (ccxt issue 27010, nautilus_trader issue 3762) |
+
+### 13.3 Strings from the node's error table
+
+github.com/lalalune/hyperliquid-source reconstructs the node binary of release #115; its
+`src/action-wire/src/error_display/messages.rs` lists the Display texts of the action errors
+(read 2026-12-16). The table gives texts, not which case raises which, so the mapping below is
+Shadowbook's reading of each text. Where a text was also seen in a client report it is noted.
+
+| Case | String |
+| --- | --- |
+| `order` with an empty `orders` list | `Orders are empty.` |
+| Order above the max order value of `trading-rules.md` 4.2 (per order) | `Order value too large. Max is $<cap>.` |
+| Reduce-only order on a spot pair (per order, status `rejected`) | `Reduce-only is invalid for spot trading.` |
+| `normalTpsl` whose first order is a trigger | `Main order cannot be trigger order.` |
+| TP/SL grouping with no leg, or more than two | `Unexpected number of trigger orders.` |
+| A TP/SL leg that is not a trigger order | `Trigger order has unexpected type.` |
+| A TP/SL leg in another asset than the main order | `Trigger order asset does not match main order.` |
+| A `normalTpsl` leg on the main order's side | `Trigger order has unexpected side.` |
+| A TP/SL leg that is not reduce-only | `Trigger order is not reduce only.` |
+| Priority grouping rate above 100% (`p` > 100000000) | `Invalid priority` |
+| Priority order on a HIP-4 outcome asset | `Invalid asset for priority order` |
+| Priority order that is not IOC or a non-reduce-only ALO | `Priority order must be IOC or ALO` |
+| Priority grouping mixing IOC and ALO | `Priority orders must be all IOC or all ALO` |
+
+Leverage and isolated margin: 11.7 and 11.8. `scheduleCancel`: 11.6. All of these are whole-request
+`err` replies except the two marked per order. Empty `cancel` / `batchModify` lists keep
+Shadowbook's own `Empty batch.`; the table has no text for them.
 
 ---
 

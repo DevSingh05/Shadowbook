@@ -308,7 +308,8 @@ cap):
 | 10 – 19 | $2,000,000 | $20,000,000 |
 | < 10 | $500,000 | $5,000,000 |
 
-Limit cap = 10 × market cap [DOCS]. Rejection string UNVERIFIED. Which API orders count as "market"
+Limit cap = 10 × market cap [DOCS]. Rejection string: `Order value too large. Max is $<cap>.`, from
+the node's error table (`exchange.md` 13.3). Which API orders count as "market"
 (only `FrontendMarket`, or any marketable IOC) is UNVERIFIED.
 
 ### 4.3 Open-interest caps

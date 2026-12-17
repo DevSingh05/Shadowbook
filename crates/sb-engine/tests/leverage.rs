@@ -492,19 +492,42 @@ fn canceling_the_parent_cancels_the_children_and_a_filled_parent_places_them_at_
         matches!(&st[1], PlaceStatus::Error { message, .. } if message == policy::ERR_PARENT_NOT_PLACED)
     );
 
-    // Children must be reduce-only triggers.
-    let (o, _) = h.cmd(
-        A,
-        Command::Order {
-            orders: vec![
-                ioc(BTC, Side::Bid, dec!(59120), dec!(0.1)),
-                ioc(BTC, Side::Ask, dec!(59000), dec!(0.1)),
-            ],
-            grouping: Grouping::NormalTpsl,
-            builder: None,
-        },
-    );
-    assert_eq!(o, CommandOutcome::Error(policy::ERR_TPSL_GROUPING.into()));
+    // Children must be reduce-only triggers, in the main order's asset, on the closing side,
+    // one or two of them; the main order is no trigger (the node's texts).
+    let main = ioc(BTC, Side::Bid, dec!(59120), dec!(0.1));
+    let sl = trig(Side::Ask, dec!(0.1), dec!(58000), Tpsl::Sl, true);
+    let tp = trig(Side::Ask, dec!(0.1), dec!(60000), Tpsl::Tp, true);
+    let mut loose = sl.clone();
+    loose.reduce_only = false;
+    let mut same_side = sl.clone();
+    same_side.side = Side::Bid;
+    let mut eth = sl.clone();
+    eth.coin = ETH.into();
+    for (orders, want) in [
+        (
+            vec![main.clone(), ioc(BTC, Side::Ask, dec!(59000), dec!(0.1))],
+            policy::ERR_TPSL_LEG_TYPE,
+        ),
+        (vec![main.clone(), loose], policy::ERR_TPSL_GROUPING),
+        (vec![main.clone(), same_side], policy::ERR_TPSL_LEG_SIDE),
+        (vec![main.clone(), eth], policy::ERR_TPSL_LEG_ASSET),
+        (vec![sl.clone(), tp.clone()], policy::ERR_TPSL_MAIN_TRIGGER),
+        (
+            vec![main.clone(), sl.clone(), tp.clone(), sl.clone()],
+            policy::ERR_TPSL_COUNT,
+        ),
+        (vec![main], policy::ERR_TPSL_COUNT),
+    ] {
+        let (o, _) = h.cmd(
+            A,
+            Command::Order {
+                orders,
+                grouping: Grouping::NormalTpsl,
+                builder: None,
+            },
+        );
+        assert_eq!(o, CommandOutcome::Error(want.into()));
+    }
 }
 
 // =============================================================================================

@@ -172,7 +172,7 @@ fn trigger_orders_rest_and_bad_groupings_are_rejected_cleanly() {
         },
     );
     // A bracket needs a parent and at least one reduce-only trigger child.
-    assert_eq!(o, CommandOutcome::Error(policy::ERR_TPSL_GROUPING.into()));
+    assert_eq!(o, CommandOutcome::Error(policy::ERR_TPSL_COUNT.into()));
     let (o, _) = h.cmd(
         A,
         Command::Order {
@@ -1580,13 +1580,19 @@ fn priority_grouping_rejects_mixed_reduce_only_and_over_100_percent() {
     let gtc = limit(BTC, Side::Ask, dec!(59125), dec!(0.1), Tif::Gtc);
     let mut ro = alo.clone();
     ro.reduce_only = true;
-    for (orders, p) in [
-        (vec![alo.clone(), ioc.clone()], 1),
-        (vec![gtc], 1),
-        (vec![ro], 1),
-        (vec![alo.clone()], 100_000_001),
+    let outcome = limit("#10", Side::Bid, dec!(0.5), dec!(20), Tif::Alo);
+    for (orders, p, want) in [
+        (
+            vec![alo.clone(), ioc.clone()],
+            1,
+            policy::ERR_PRIORITY_GROUPING,
+        ),
+        (vec![gtc], 1, policy::ERR_PRIORITY_TIF),
+        (vec![ro], 1, policy::ERR_PRIORITY_TIF),
+        (vec![alo.clone()], 100_000_001, policy::ERR_PRIORITY_RATE),
+        (vec![outcome], 1, policy::ERR_PRIORITY_ASSET),
     ] {
-        assert!(matches!(send(orders, p), CommandOutcome::Error(_)));
+        assert_eq!(send(orders, p), CommandOutcome::Error(want.into()));
     }
     assert!(matches!(
         send(vec![alo], 100_000_000),

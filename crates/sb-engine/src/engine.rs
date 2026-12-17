@@ -1193,7 +1193,7 @@ impl Engine {
                 builder,
             } => {
                 if orders.is_empty() {
-                    return CommandOutcome::Error(policy::ERR_EMPTY_BATCH.into());
+                    return CommandOutcome::Error(policy::ERR_ORDERS_EMPTY.into());
                 }
                 if let Some(e) = self.price_band_error(orders.iter()) {
                     return e;
@@ -1422,8 +1422,29 @@ impl Engine {
         hash: &str,
         fx: &mut Vec<Effect>,
     ) -> CommandOutcome {
-        let tpsl_leg =
-            |o: &OrderRequest| matches!(o.kind, OrderKind::Trigger { .. }) && o.reduce_only;
+        // A TP/SL grouping's legs: one or two reduce-only triggers in one asset, closing the main
+        // order's side when there is one.
+        let tpsl_legs = |legs: &[OrderRequest], main: Option<&OrderRequest>| {
+            if legs.is_empty() || legs.len() > 2 {
+                return Some(policy::ERR_TPSL_COUNT);
+            }
+            let coin = main.map_or(&legs[0].coin, |m| &m.coin);
+            for o in legs {
+                if !matches!(o.kind, OrderKind::Trigger { .. }) {
+                    return Some(policy::ERR_TPSL_LEG_TYPE);
+                }
+                if &o.coin != coin {
+                    return Some(policy::ERR_TPSL_LEG_ASSET);
+                }
+                if main.is_some_and(|m| m.side == o.side) {
+                    return Some(policy::ERR_TPSL_LEG_SIDE);
+                }
+                if !o.reduce_only {
+                    return Some(policy::ERR_TPSL_GROUPING);
+                }
+            }
+            None
+        };
         match grouping {
             Grouping::Na => CommandOutcome::Order(
                 orders
@@ -1436,11 +1457,23 @@ impl Engine {
                     OrderKind::Limit { tif } => Some(tif),
                     OrderKind::Trigger { .. } => None,
                 };
+                if p > 100_000_000 {
+                    return CommandOutcome::Error(policy::ERR_PRIORITY_RATE.into());
+                }
+                if orders.iter().any(|o| o.coin.starts_with('#')) {
+                    return CommandOutcome::Error(policy::ERR_PRIORITY_ASSET.into());
+                }
+                let eligible = |o: &OrderRequest| match tif(o) {
+                    Some(Tif::Ioc) => true,
+                    Some(Tif::Alo) => !o.reduce_only,
+                    _ => false,
+                };
+                if !orders.iter().all(eligible) {
+                    return CommandOutcome::Error(policy::ERR_PRIORITY_TIF.into());
+                }
                 let all_ioc = orders.iter().all(|o| tif(o) == Some(Tif::Ioc));
-                let all_alo = orders
-                    .iter()
-                    .all(|o| tif(o) == Some(Tif::Alo) && !o.reduce_only);
-                if p > 100_000_000 || !(all_ioc || all_alo) {
+                let all_alo = orders.iter().all(|o| tif(o) == Some(Tif::Alo));
+                if !(all_ioc || all_alo) {
                     return CommandOutcome::Error(policy::ERR_PRIORITY_GROUPING.into());
                 }
                 let link = Link {
@@ -1455,8 +1488,8 @@ impl Engine {
                 )
             }
             Grouping::PositionTpsl => {
-                if !orders.iter().all(tpsl_leg) {
-                    return CommandOutcome::Error(policy::ERR_TPSL_GROUPING.into());
+                if let Some(e) = tpsl_legs(&orders, None) {
+                    return CommandOutcome::Error(e.into());
                 }
                 let link = Link {
                     position_tpsl: true,
@@ -1470,8 +1503,11 @@ impl Engine {
                 )
             }
             Grouping::NormalTpsl => {
-                if orders.len() < 2 || !orders[1..].iter().all(tpsl_leg) {
-                    return CommandOutcome::Error(policy::ERR_TPSL_GROUPING.into());
+                if matches!(orders[0].kind, OrderKind::Trigger { .. }) {
+                    return CommandOutcome::Error(policy::ERR_TPSL_MAIN_TRIGGER.into());
+                }
+                if let Some(e) = tpsl_legs(&orders[1..], Some(&orders[0])) {
+                    return CommandOutcome::Error(e.into());
                 }
                 let mut legs = orders.into_iter();
                 let mut out = Vec::new();
@@ -1796,7 +1832,7 @@ impl Engine {
         pair: &sb_core::SpotPairMeta,
     ) -> Result<(), RejectReason> {
         if req.reduce_only && policy::SPOT_REDUCE_ONLY_REJECTED {
-            return Err(RejectReason::ReduceOnly);
+            return Err(RejectReason::SpotReduceOnly);
         }
         let market = self.markets.get(&req.coin);
         if tif == Tif::Alo && !matches!(req.kind, OrderKind::Trigger { .. }) {

@@ -528,6 +528,8 @@ pub enum RejectReason {
     ModifyNeedsAlwaysPlace,
     /// A vault ordering anything but a validator-operated perp.
     VaultMarket,
+    /// A reduce-only order on a spot pair.
+    SpotReduceOnly,
 }
 
 impl RejectReason {
@@ -553,6 +555,7 @@ impl RejectReason {
             Self::InvalidPrice => policy::ERR_INVALID_PRICE.into(),
             Self::UnknownAsset => policy::ERR_UNKNOWN_ASSET.into(),
             Self::VaultMarket => policy::ERR_VAULT_MARKET.into(),
+            Self::SpotReduceOnly => policy::ERR_SPOT_REDUCE_ONLY.into(),
             Self::DuplicateCloid => policy::ERR_DUPLICATE_CLOID.into(),
             Self::TooManyOpenOrders => policy::ERR_TOO_MANY_OPEN_ORDERS.into(),
             Self::BuilderFee => policy::ERR_BUILDER_FEE.into(),

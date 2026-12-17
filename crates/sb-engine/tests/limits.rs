@@ -161,7 +161,7 @@ fn max_order_value_rejects_with_the_cap() {
         A,
         limit(BTC, Side::Bid, dec!(59119), dec!(508), Tif::Ioc),
     );
-    assert_eq!(msg, "Order value cannot exceed $30000000.");
+    assert_eq!(msg, "Order value too large. Max is $30000000.");
     assert_eq!(h.status(A, oid), OrderStatus::Rejected);
     assert_eq!(
         h.err(A, limit(BTC, Side::Bid, dec!(59119), dec!(507), Tif::Ioc)),
@@ -170,12 +170,12 @@ fn max_order_value_rejects_with_the_cap() {
     // GTC gets the limit cap, $300M: 5075 x 59119 = 300028925.
     assert_eq!(
         h.err(A, limit(BTC, Side::Ask, dec!(59119), dec!(5075), Tif::Gtc)),
-        "Order value cannot exceed $300000000."
+        "Order value too large. Max is $300000000."
     );
     // ENA (10x): IOC cap $2M. 2000001 x 1 is over by a dollar.
     assert_eq!(
         h.err(A, limit("ENA", Side::Bid, dec!(1), dec!(2000001), Tif::Ioc)),
-        "Order value cannot exceed $2000000."
+        "Order value too large. Max is $2000000."
     );
 }
 
