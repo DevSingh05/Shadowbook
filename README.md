@@ -20,6 +20,31 @@ A paper exchange that answers like Hyperliquid, so your bot can lose imaginary m
 
 </div>
 
+## Quickstart
+
+```sh
+cargo install --git https://github.com/DevSingh05/Shadowbook shadowbook --locked   # Rust 1.90+; other ways below
+shadowbook serve                                                                   # live mainnet data on :3001
+```
+
+In another terminal (`pip install hyperliquid-python-sdk`):
+
+```python
+from eth_account import Account
+from hyperliquid.exchange import Exchange
+print(Exchange(Account.create(), "http://localhost:3001").market_open("BTC", True, 0.001))
+```
+
+```text
+{'status': 'ok', 'response': {'type': 'order', 'data': {'statuses': [{'filled': {'totalSz': '0.001', 'avgPx': '59240.0', 'oid': 1}}]}}}
+```
+
+A throwaway key, a paper account with 10000 USDC, and a market buy filled against Hyperliquid's real BTC book. The order never left your machine.
+
+![The terminal dashboard on top, the three lines above run below; the fill lands: position 0.001 BTC, fills 1, equity 9,999.97](docs/img/demo.gif)
+
+<sub>Recorded offline on the bundled BTC recording (`shadowbook serve --replay fixtures/ws/BTC.all.jsonl`); `tools/demo/gif.sh` makes it again.</sub>
+
 ---
 
 > [!NOTE]
@@ -36,9 +61,12 @@ For the official Python SDK that is the whole migration. Your bot keeps its code
 
 Other clients need a little more. See [Works with](#works-with).
 
-## Quickstart
+## Install and run
 
-The installer uses stable Rust ([rustup](https://rustup.rs)) when available. Without Cargo it looks for a matching [release](https://github.com/DevSingh05/Shadowbook/releases) for macOS or Linux (glibc), on Intel/AMD x86-64 or ARM64. It checks the SHA-256 digest before installing. Until the first version is tagged, use Cargo.
+Other ways to get the binary:
+
+- `tools/install.sh` from a checkout uses stable Rust ([rustup](https://rustup.rs)) when available. Without Cargo it looks for a matching [release](https://github.com/DevSingh05/Shadowbook/releases) for macOS or Linux (glibc), on Intel/AMD x86-64 or ARM64, and checks its SHA-256 digest before installing. Until the first version is tagged, use Cargo.
+- [Docker](#docker), below.
 
 ```sh
 git clone https://github.com/DevSingh05/Shadowbook && cd Shadowbook
@@ -46,20 +74,7 @@ tools/install.sh               # add --root DIR to install into DIR/bin
 shadowbook serve               # live mainnet data on http://127.0.0.1:3001
 ```
 
-In another terminal, trade with the official Python SDK (`pip install hyperliquid-python-sdk`):
-
-```python
-from eth_account import Account
-from hyperliquid.exchange import Exchange
-from hyperliquid.utils import constants
-
-exchange = Exchange(Account.create(), constants.LOCAL_API_URL)  # http://localhost:3001, throwaway key
-print(exchange.market_open("BTC", True, 0.001))                 # fills against the real book
-```
-
-```text
-{'status': 'ok', 'response': {'type': 'order', 'data': {'statuses': [{'filled': {'totalSz': '0.001', 'avgPx': '59240.0', 'oid': 1}}]}}}
-```
+The [Quickstart](#quickstart) snippet is the whole client side for the official Python SDK; `constants.LOCAL_API_URL` is the same `http://localhost:3001`.
 
 Then watch it live in the terminal dashboard (Node 24+):
 
@@ -109,6 +124,25 @@ docker compose -f compose.yaml -f docker/compose.replay.yaml up --build --abort-
 | LLM agents over [MCP](https://modelcontextprotocol.io) (Claude Code, Claude Desktop, any MCP client) | None: run `shadowbook mcp` as the server command | none | [quickstart](docs/quickstart/mcp.md) | 54 tools plus resources and prompts, with operator risk limits, perps, spot, builder dexes and HIP-4 prediction markets, batch orders, sub-accounts, vaults, order flow, indicators, an equity curve, a trade journal, read-only challenge status and a leaderboard; `crates/sb-mcp/tests`, and ETH and SOL round trips against the live feed |
 
 The signing flag matters because a client pointed at a custom URL decides by itself whether to sign as mainnet or testnet, and Shadowbook has to know which to expect from a new address. Client internals: [docs/spec/client-compat.md](docs/spec/client-compat.md).
+
+### An LLM agent over MCP
+
+Add `shadowbook mcp` to Claude Code, Claude Desktop or any MCP client ([quickstart](docs/quickstart/mcp.md)) and ask in plain words. These are the tool calls behind one request and the server's real replies (long ones trimmed), on the bundled ETH recording:
+
+```text
+> buy $100 of ETH with a 2% stop
+
+→ get_market {"coin": "ETH"}
+← {"coin": "ETH", "markPx": "1622.7", "bestBid": "1626.4", "bestAsk": "1626.5", "szDecimals": 4, "...": "funding, open interest, 5 levels a side"}
+
+→ place_order {"coin": "ETH", "side": "buy", "size_usd": 100, "stop_loss": "1594.0"}
+← {"response": {"status": "ok", "response": {"type": "order", "data": {"statuses": [{"filled": {"totalSz": "0.0614", "avgPx": "1626.5", "oid": 1}}, {"resting": {"oid": 2}}]}}}, "sentPx": "1707.8", "paper": true}
+
+→ get_open_orders {}
+← {"orders": [{"coin": "ETH", "side": "A", "limitPx": "1594.0", "sz": "0.0614", "oid": 2, "triggerCondition": "Price below 1594", "isTrigger": true, "triggerPx": "1594.0", "reduceOnly": true, "orderType": "Stop Market", ...}], "paper": true}
+```
+
+The buy filled at 1626.5 for 0.0614 ETH ($99.87: `size_usd` rounds down to the coin's size step), and the stop-loss leg waits 2% lower as a reduce-only stop market order. The agent can only do what the operator's limits allow (`--max-order-notional`, `--coins`, `--max-leverage` and more). `python3 tools/demo/mcp_transcript.py` prints this transcript against any running server.
 
 ## Why this exists
 

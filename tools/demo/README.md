@@ -77,3 +77,13 @@ Use `clock.advance(to_ms=timestamp)` to request a particular exchange time.
 Pass `admin_token=...` to `StrategyClock` when the admin API requires it.
 For byte comparisons use separate, empty recording directories. Reusing
 one directory adds a session suffix to prevent overwriting the previous run.
+
+## README media
+
+All three run offline on the bundled recordings.
+
+| Script | Makes | Needs |
+|---|---|---|
+| `tools/demo/gif.sh` | `docs/img/demo.gif`: the dashboard and the Quickstart snippet (`gif/bot.py`) on `fixtures/ws/BTC.all.jsonl`; the tapes are `gif/*.tape` | vhs (with ttyd and ffmpeg), Node for the dashboard, `SB_PYTHON` with the Python SDK; port 3001 free |
+| `python3 tools/demo/mcp_transcript.py --url URL` | the README's MCP transcript, against a server started on `fixtures/ws/ETH.all.jsonl` (command in the script) | a release build |
+| `tools/demo/social-preview.sh` | `docs/img/social-preview.png` (1280x640) from `social-preview.html` | Chrome or Chromium (`CHROME=...`) |

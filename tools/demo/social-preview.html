@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<!-- docs/img/social-preview.png, 1280x640: tools/demo/social-preview.sh renders it with headless Chrome. -->
+<html><head><meta charset="utf-8"><style>
+html,body{margin:0;width:1280px;height:640px;background:#0a0c0f;overflow:hidden}
+body{font-family:Menlo,"DejaVu Sans Mono",monospace;color:#e6e9ee;display:flex;flex-direction:column;justify-content:center;padding:0 72px;box-sizing:border-box;
+  background-image:linear-gradient(#ffffff08 1px,transparent 1px),linear-gradient(90deg,#ffffff08 1px,transparent 1px);background-size:32px 32px}
+pre{margin:0;font-family:inherit}
+.logo{font-size:21.5px;line-height:1.0;color:#9db4ff;text-shadow:0 0 18px #4d6bff55}
+.tag{margin-top:34px;font-size:30px;font-weight:bold;letter-spacing:.5px}
+.tag span{color:#e0393e}
+.diff{margin-top:34px;font-size:27px;line-height:1.55;background:#11151b;border:1px solid #232a33;border-left:4px solid #e0393e;padding:14px 26px;width:max-content}
+.del{color:#ff6b6b} .add{color:#5fd38d}
+.foot{margin-top:30px;font-size:19px;color:#8a94a3}
+</style></head><body>
+<pre class="logo"> ███████╗██╗  ██╗ █████╗ ██████╗  ██████╗ ██╗    ██╗██████╗  ██████╗  ██████╗ ██╗  ██╗
+ ██╔════╝██║  ██║██╔══██╗██╔══██╗██╔═══██╗██║    ██║██╔══██╗██╔═══██╗██╔═══██╗██║ ██╔╝
+ ███████╗███████║███████║██║  ██║██║   ██║██║ █╗ ██║██████╔╝██║   ██║██║   ██║█████╔╝
+ ╚════██║██╔══██║██╔══██║██║  ██║██║   ██║██║███╗██║██╔══██╗██║   ██║██║   ██║██╔═██╗
+ ███████║██║  ██║██║  ██║██████╔╝╚██████╔╝╚███╔███╔╝██████╔╝╚██████╔╝╚██████╔╝██║  ██╗
+ ╚══════╝╚═╝  ╚═╝╚═╝  ╚═╝╚═════╝  ╚═════╝  ╚══╝╚══╝ ╚═════╝  ╚═════╝  ╚═════╝ ╚═╝  ╚═╝</pre>
+<div class="tag">Real market. Fake money. <span>One URL.</span></div>
+<pre class="diff"><span class="del">- BASE_URL = "https://api.hyperliquid.xyz"</span>
+<span class="add">+ BASE_URL = "http://localhost:3001"</span></pre>
+<div class="foot">Paper-trade Hyperliquid’s live books on your machine · MCP server for LLM agents</div>
+</body></html>
