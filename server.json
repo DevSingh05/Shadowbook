@@ -11,36 +11,12 @@
   "version": "0.1.0",
   "packages": [
     {
-      "registryType": "cargo",
-      "registryBaseUrl": "https://crates.io",
-      "identifier": "shadowbook",
-      "version": "0.1.0",
+      "registryType": "mcpb",
+      "identifier": "https://github.com/DevSingh05/Shadowbook/releases/download/v0.1.0/shadowbook-0.1.0.mcpb",
+      "fileSha256": "49b0a37572db3d988a766f79efd42a612e8f4b8248994f4ebce04540e965fe4e",
       "transport": {
         "type": "stdio"
-      },
-      "packageArguments": [
-        {
-          "type": "positional",
-          "value": "mcp",
-          "description": "Run the MCP server on stdin and stdout; it talks to a running `shadowbook serve`"
-        },
-        {
-          "type": "named",
-          "name": "--url",
-          "description": "Base URL of the running Shadowbook server",
-          "default": "http://127.0.0.1:3001",
-          "format": "string"
-        }
-      ],
-      "environmentVariables": [
-        {
-          "name": "SHADOWBOOK_ADMIN_TOKEN",
-          "description": "Bearer token for the server's admin API, only if `shadowbook serve` was started with one",
-          "isRequired": false,
-          "isSecret": true,
-          "format": "string"
-        }
-      ]
+      }
     }
   ]
 }
