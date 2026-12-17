@@ -238,6 +238,21 @@ fn user_signed(w: &Wallet, mut action: Value) -> Value {
     w.user_signed(action, n)
 }
 
+/// A `portfolio` answer with every point's time removed.
+fn untimed(p: &Value) -> Value {
+    let mut p = p.clone();
+    for w in p.as_array_mut().unwrap() {
+        for (_, series) in w[1].as_object_mut().unwrap() {
+            if let Some(points) = series.as_array_mut() {
+                for point in points {
+                    point[0] = Value::Null;
+                }
+            }
+        }
+    }
+    p
+}
+
 fn last(w: &Value, key: &str) -> Decimal {
     dec(&w[key].as_array().unwrap().last().unwrap()[1])
 }
@@ -293,7 +308,9 @@ async fn portfolio_values_spot_and_vaults_and_the_leaderboard_rolls_up_sub_accou
     // An address in capitals reads the same account.
     let upper = format!("0x{}", master.address[2..].to_ascii_uppercase());
     let p2 = t.info(json!({"type": "portfolio", "user": upper})).await;
-    assert_eq!(p2, p);
+    // The last point of every series is stamped with the time of the request, so compare the
+    // values only.
+    assert_eq!(untimed(&p2), untimed(&p));
 
     let board = t.get("/shadowbook/leaderboard").await;
     let rows = board["leaderboardRows"].as_array().unwrap();
