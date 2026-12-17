@@ -417,7 +417,8 @@ impl Driver {
                     // venue's displayed-entry formula below.
                     self.ledger.entry(account.clone()).or_default().0 += exact;
                     match &fill.liquidation {
-                        // A liquidation only ever closes: "Liquidated Cross Long" and so on.
+                        // A liquidation only ever closes: a backstop reads "Liquidated Cross Long"
+                        // and so on.
                         Some(l) if l.method == LiquidationMethod::Adl => {
                             // ADL closes the counterparty against the insolvent trader at mark.
                             assert_ne!(l.liquidated_user, *account);
@@ -426,11 +427,18 @@ impl Driver {
                             assert_eq!(fill.dir, "Auto-Deleveraging");
                             assert!(!fill.crossed);
                         }
-                        Some(l) => {
+                        Some(l) if l.method == LiquidationMethod::Backstop => {
                             assert_eq!(l.liquidated_user, *account);
                             assert!(dir.starts_with("Close"), "liquidation flipped: {dir}");
                             assert!(fill.dir.starts_with("Liquidated "), "{}", fill.dir);
                             assert!(fill.dir.ends_with(&dir[6..]), "{} vs {dir}", fill.dir);
+                            assert!(!fill.crossed);
+                        }
+                        // A book liquidation reads like any close.
+                        Some(l) => {
+                            assert_eq!(l.liquidated_user, *account);
+                            assert!(dir.starts_with("Close"), "liquidation flipped: {dir}");
+                            assert_eq!(fill.dir, dir);
                         }
                         None => assert_eq!(fill.dir, dir),
                     }

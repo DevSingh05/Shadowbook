@@ -58,6 +58,7 @@ pub fn router(state: Shared) -> Router<Shared> {
             get(challenge_get).post(challenge_set),
         )
         .route("/oi-cap", post(oi_cap))
+        .route("/post-only", get(post_only_get).post(post_only_set))
         .route("/accounts/{address}/reset", post(reset))
         .route("/agents", post(register_agent))
         .route("/agents/{agent}", delete(remove_agent))
@@ -275,8 +276,11 @@ struct LeaderboardQuery {
 /// (`stats-data.hyperliquid.xyz/Mainnet/leaderboard`, 2026-12-16): `ethAddress`,
 /// `accountValue`, `windowPerformances` with `pnl`, `roi` and `vlm` per window, `prize` 0 and the
 /// `setDisplayName` name. Mainnet's file is unordered; this one is ranked, highest first, by
-/// `sort` (default `pnl`) in `window` (default `allTime`). PnL and ROI come from the `portfolio`
-/// history (deposits are not profit).
+/// `sort` (default `pnl`) in `window` (default `allTime`), ties by address. A sub-account is no
+/// row of its own: its value, PnL and volume count in its master's row. The figures come from
+/// the `portfolio` history ([`crate::portfolio`]): `accountValue` is the total value (perps,
+/// spot, vault shares), each window's PnL and ROI those of the total or the perp series,
+/// whichever made more, and its volume the total volume.
 async fn leaderboard(
     State(state): State<Shared>,
     axum::extract::Query(q): axum::extract::Query<LeaderboardQuery>,
@@ -296,28 +300,28 @@ async fn leaderboard(
     let rows = state
         .rt
         .view_capital_portfolio(move |e, capital, history| {
+            let t = e.now().max(1);
+            // Sub-accounts are not rows: each counts in its master's (mainnet's leaderboard
+            // has none of a master's 50 sub-accounts and the master's value is their sum).
             e.account_addresses()
                 .into_iter()
-                .filter_map(|a| {
-                    let acct = e.account(a)?;
-                    let value = e.clearinghouse_state(a).margin_summary.account_value;
-                    let now = crate::portfolio::Sample {
-                        t: e.now().max(1),
-                        value,
-                        pnl: capital.get(a).pnl(value),
-                    };
-                    let day_vlm = acct
-                        .daily_vlm
-                        .iter()
-                        .map(|(d, (t, m))| (*d, *t + *m))
-                        .collect();
-                    let perf = crate::portfolio::performances(
-                        history.samples(a),
-                        now,
-                        &day_vlm,
-                        acct.cum_vlm,
-                    );
-                    Some((a.to_string(), value, perf))
+                .filter(|a| e.sub_account_master(a).is_none())
+                .map(|a| {
+                    let mut members = vec![a];
+                    members.extend(e.sub_accounts_of(a).into_iter().map(|(s, _)| s));
+                    let group: Vec<(&[crate::portfolio::Sample], crate::portfolio::Sample)> =
+                        members
+                            .iter()
+                            .map(|m| {
+                                (
+                                    history.samples(m),
+                                    crate::portfolio::Sample::of(e, capital, m, t),
+                                )
+                            })
+                            .collect();
+                    let value = group.iter().map(|(_, now)| now.total.value).sum();
+                    let perf = crate::portfolio::performances(&group);
+                    (a.to_string(), value, perf)
                 })
                 .collect::<Vec<_>>()
         })
@@ -335,7 +339,7 @@ async fn leaderboard(
             _ => pnl,
         }
     };
-    rows.sort_by(|a, b| key(b).cmp(&key(a)).then_with(|| a.0.cmp(&b.0)));
+    crate::portfolio::rank(&mut rows, key, |r| r.0.as_str());
     let rows: Vec<Value> = rows
         .into_iter()
         .map(|(address, value, perf)| {
@@ -609,6 +613,39 @@ async fn oi_cap(State(state): State<Shared>, Json(body): Json<Value>) -> Respons
     Json(json!({ "coins": coins })).into_response()
 }
 
+/// `GET /shadowbook/post-only`: `{"untilMs": <engine time> | null}`.
+async fn post_only_get(State(state): State<Shared>) -> Response {
+    match state.rt.view(|e| e.post_only_until()).await {
+        Ok(until) => Json(json!({ "untilMs": until })).into_response(),
+        Err(e) => unavailable(e),
+    }
+}
+
+/// `POST /shadowbook/post-only {"secs": 60}`: for that long only ALO orders are accepted; any
+/// other order is rejected with mainnet's `Only post-only orders allowed immediately after a
+/// network upgrade`. `{"secs": 0}` ends the window. Answers like the `GET`.
+async fn post_only_set(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
+    let Some(secs) = body
+        .get("secs")
+        .and_then(Value::as_f64)
+        .filter(|s| s.is_finite() && *s >= 0.0)
+    else {
+        return bad("\"secs\" must be a non-negative number");
+    };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let ms = (secs * 1000.0).round() as u64;
+    if let Err(r) = run(
+        &state,
+        crate::state::OI_CAP_ACCOUNT,
+        Command::SetPostOnlyWindow { ms },
+    )
+    .await
+    {
+        return *r;
+    }
+    post_only_get(State(state)).await
+}
+
 async fn reset(
     State(state): State<Shared>,
     Path(addr): Path<String>,
@@ -842,6 +879,11 @@ fn annotation_request(body: &Value) -> Result<AnnotationRequest, String> {
             .ok_or("\"tags\" must be a list of strings")?,
         Some(_) => return Err("\"tags\" must be a list of strings".into()),
     };
+    let text = text_field("text")?.unwrap_or_default();
+    let data = body.get("data").cloned().unwrap_or(Value::Null);
+    if text.trim().is_empty() && data.is_null() {
+        return Err("an annotation needs a \"text\" or \"data\": this one says nothing".into());
+    }
     let decision_id = match text_field("decisionId")? {
         Some(d) => Some(d),
         None => text_field("decision_id")?,
@@ -850,8 +892,8 @@ fn annotation_request(body: &Value) -> Result<AnnotationRequest, String> {
         user,
         time,
         kind,
-        text: text_field("text")?.unwrap_or_default(),
-        data: body.get("data").cloned().unwrap_or(Value::Null),
+        text,
+        data,
         tags,
         cloid: text_field("cloid")?,
         decision_id,

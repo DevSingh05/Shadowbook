@@ -20,11 +20,12 @@ async fn limits_and_fee_discounts_reach_the_wire() {
         .await;
     assert_eq!(status, 200, "{row}");
 
-    // Price band (trading-rules 4.1): one error for the whole request.
+    // Price band (trading-rules 4.1): a sell at 0.2x the mark or below is refused, with one
+    // error for the whole request.
     let r = t
         .exchange(&w.l1(order_action(vec![
             limit(0, true, "50000", "0.001", "Gtc"),
-            limit(0, true, "200000", "0.001", "Gtc"),
+            limit(0, false, "10000", "0.001", "Gtc"),
         ])))
         .await;
     assert_eq!(

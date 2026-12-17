@@ -212,7 +212,9 @@ Config file (TOML), every key optional:
   ip_rate_limit = true             # mainnet's 1200 weight/min per IP, 429 + null past it
   address_rate_limit = true        # mainnet's 10000 + 1 per USDC traded actions per address
   sub_account_volume_requirement = false  # createSubAccount needs $100k traded, as on mainnet
+  schedule_cancel_volume_requirement = false  # scheduleCancel needs $1M traded, as on mainnet
   vault_create_fee = false         # createVault charges mainnet's 10000 USDC fee
+  replay_funding = true            # replays compute hourly funding the recording lacks
   admin_token = \"...\"            # admin API from any address with Authorization: Bearer
   [chaos]                          # fault injection, all off by default
   http_error_rate = 0.02           # share of requests answered 429 / 502, unprocessed
@@ -232,7 +234,11 @@ Admin API (loopback callers only, unless admin_token is set; then the token is r
   GET  /shadowbook/recordings                  POST /shadowbook/annotate {user, kind, text, ...}
   GET  /shadowbook/chaos                       POST /shadowbook/chaos {httpErrorRate?, lostReplyRate?, wsDropSecs?, wsErrorFrameRate?}
   GET  /shadowbook/accounts/<addr>/queue       POST /shadowbook/chaos/drop-websockets
-                                               (annotate is open to any caller)";
+  GET  /shadowbook/accounts/<addr>/rules       POST /shadowbook/accounts/<addr>/rules {maxDailyLoss?, maxDrawdown?, profitTarget?}
+  GET  /shadowbook/leaderboard?window=&sort=   POST /shadowbook/accounts/<addr>/fees {hypeStaked?, referred?}
+                                               POST /shadowbook/oi-cap {coins}
+                                               POST /shadowbook/clock/advance {toMs?} (--replay-pace strategy)
+                                               (annotate is open to any caller; every route: docs/configuration.md)";
 
 #[derive(Clone, Copy, ValueEnum)]
 enum PaceArg {
@@ -399,9 +405,17 @@ struct ServeArgs {
     #[arg(long, action = ArgAction::SetTrue)]
     sub_account_volume_requirement: bool,
 
+    /// Refuse scheduleCancel until the account traded $1,000,000, as mainnet does.
+    #[arg(long, action = ArgAction::SetTrue)]
+    schedule_cancel_volume_requirement: bool,
+
     /// Charge mainnet's 10000 USDC createVault fee.
     #[arg(long, action = ArgAction::SetTrue)]
     vault_create_fee: bool,
+
+    /// In a replay, do not compute hourly funding for hours the recording has no settlement for.
+    #[arg(long, action = ArgAction::SetTrue)]
+    no_replay_funding: bool,
 
     /// Use one upstream websocket instead of a primary and a warm standby.
     #[arg(long, action = ArgAction::SetTrue)]
@@ -534,8 +548,14 @@ fn build_config(args: &ServeArgs) -> anyhow::Result<ServerConfig> {
     if args.sub_account_volume_requirement {
         cfg.sub_account_volume_requirement = true;
     }
+    if args.schedule_cancel_volume_requirement {
+        cfg.schedule_cancel_volume_requirement = true;
+    }
     if args.vault_create_fee {
         cfg.vault_create_fee = true;
+    }
+    if args.no_replay_funding {
+        cfg.replay_funding = false;
     }
     if args.single_connection {
         cfg.feed_standby = false;

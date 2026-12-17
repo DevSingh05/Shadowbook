@@ -1,7 +1,7 @@
 //! An agent trades a HIP-4 outcome side through the MCP tools against the live mainnet feed:
 //! list_outcomes, transfer_usdc, a market buy in whole shares, a resting limit and its cancel,
 //! then close_position sells the shares. Needs the network, so it is opt-in:
-//! `cargo test -p sb-mcp --test outcomes_live -- --ignored --nocapture`.
+//! `cargo test -p shadowbook-mcp --test outcomes_live -- --ignored --nocapture`.
 
 use sb_mcp::{McpConfig, Session};
 use sb_server::{Server, ServerConfig};

@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::{Account, Engine};
 use crate::policy;
-use crate::types::{CommandOutcome, RejectReason};
+use crate::types::{CommandOutcome, Effect, Oid, OrderStatus, RejectReason};
 use sb_core::{Address, TimeMs};
 
 /// One vault.
@@ -176,13 +176,18 @@ impl Engine {
         initial: Decimal,
     ) -> CommandOutcome {
         let n = name.chars().count();
-        if !(policy::VAULT_NAME_MIN_CHARS..=policy::VAULT_NAME_MAX_CHARS).contains(&n) {
+        if n < policy::VAULT_NAME_MIN_CHARS {
             return CommandOutcome::Error(policy::ERR_VAULT_NAME.into());
         }
+        if n > policy::VAULT_NAME_MAX_CHARS {
+            return CommandOutcome::Error(policy::ERR_VAULT_NAME_LONG.into());
+        }
         let d = description.chars().count();
-        if !(policy::VAULT_DESCRIPTION_MIN_CHARS..=policy::VAULT_DESCRIPTION_MAX_CHARS).contains(&d)
-        {
+        if d < policy::VAULT_DESCRIPTION_MIN_CHARS {
             return CommandOutcome::Error(policy::ERR_VAULT_DESCRIPTION.into());
+        }
+        if d > policy::VAULT_DESCRIPTION_MAX_CHARS {
+            return CommandOutcome::Error(policy::ERR_VAULT_DESCRIPTION_LONG.into());
         }
         if initial < policy::VAULT_MIN_CREATE_USD || initial > policy::MAX_MAGNITUDE {
             return CommandOutcome::Error(policy::ERR_VAULT_INITIAL.into());
@@ -247,6 +252,7 @@ impl Engine {
         vault: &Address,
         is_deposit: bool,
         amount: Decimal,
+        fx: &mut Vec<Effect>,
     ) -> CommandOutcome {
         let full = !is_deposit && amount.is_zero();
         if (amount <= Decimal::ZERO && !full) || amount > policy::MAX_MAGNITUDE {
@@ -263,6 +269,9 @@ impl Engine {
         if is_deposit {
             if !v.allow_deposits && *user != v.leader {
                 return CommandOutcome::Error(policy::ERR_VAULT_DEPOSITS_CLOSED.into());
+            }
+            if amount < policy::VAULT_MIN_DEPOSIT {
+                return CommandOutcome::Error(policy::ERR_VAULT_MIN_DEPOSIT.into());
             }
             if v.total_shares > Decimal::ZERO && equity <= Decimal::ZERO {
                 return CommandOutcome::Error(policy::ERR_VAULT_NO_EQUITY.into());
@@ -308,7 +317,7 @@ impl Engine {
                 return CommandOutcome::Error(policy::ERR_VAULT_NO_SHARES.into());
             };
             if self.now < h.lockup_until {
-                return CommandOutcome::Error(policy::err_vault_locked(h.lockup_until));
+                return CommandOutcome::Error(policy::ERR_VAULT_LOCKED.into());
             }
             if equity <= Decimal::ZERO {
                 return CommandOutcome::Error(policy::ERR_VAULT_NO_EQUITY.into());
@@ -336,14 +345,27 @@ impl Engine {
                     return CommandOutcome::Error(policy::ERR_VAULT_LEADER_FLOOR.into());
                 }
             }
+            let total_shares = v.total_shares;
+            let leader = v.leader.clone();
+            // The vault's open orders are canceled to free margin ("vaultWithdrawalCanceled:
+            // Vaults only. Canceled due to a user's withdrawal from vault", info-endpoint docs).
+            if amount > self.vault_releasable(vault) {
+                let oids: Vec<Oid> = self
+                    .accounts
+                    .get(vault)
+                    .map(|a| a.open_orders.iter().copied().collect())
+                    .unwrap_or_default();
+                for oid in oids {
+                    self.finish(oid, OrderStatus::VaultWithdrawalCanceled, fx);
+                }
+            }
             if amount > self.vault_releasable(vault) {
                 return CommandOutcome::Error(policy::ERR_VAULT_NOT_RELEASABLE.into());
             }
             let commission = gross - amount;
-            let per_share = equity / v.total_shares;
+            let per_share = equity / total_shares;
             let burned = gross / per_share;
             let to_leader = commission / per_share;
-            let leader = v.leader.clone();
             let v = self.vaults.get_mut(vault).expect("checked above");
             let h = v.holders.get_mut(user).expect("checked above");
             let fraction = (gross / value).min(Decimal::ONE);

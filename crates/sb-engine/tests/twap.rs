@@ -216,6 +216,36 @@ fn cancel_stops_a_running_twap_and_bad_requests_are_refused() {
 }
 
 #[test]
+fn a_reduce_only_twap_must_reduce_an_open_position() {
+    let mut h = H::new();
+    h.open(A, dec!(100000));
+    h.ev(MarketEvent::Clock { time_ms: START });
+    let ro = |side: Side| Command::TwapOrder {
+        coin: BTC.into(),
+        side,
+        sz: dec!(0.01),
+        reduce_only: true,
+        minutes: 30,
+        randomize: false,
+    };
+    // No position: nothing to reduce (the node's text).
+    assert_eq!(
+        h.cmd(A, ro(Side::Ask)).0,
+        CommandOutcome::Twap(Err("Reduce-only TWAP order would increase position.".into()))
+    );
+    h.place(A, limit(BTC, Side::Bid, dec!(59119), dec!(0.01), Tif::Ioc));
+    // Long: a reduce-only buy would grow it; a sell reduces it.
+    assert_eq!(
+        h.cmd(A, ro(Side::Bid)).0,
+        CommandOutcome::Twap(Err(policy::ERR_TWAP_REDUCE_ONLY.into()))
+    );
+    assert!(matches!(
+        h.cmd(A, ro(Side::Ask)).0,
+        CommandOutcome::Twap(Ok(Some(_)))
+    ));
+}
+
+#[test]
 fn randomized_slices_vary_within_twenty_percent_and_the_total_still_fills() {
     let mut h = H::new();
     h.open(A, dec!(100000));

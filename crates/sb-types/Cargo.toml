@@ -1,16 +1,20 @@
 [package]
-name = "sb-types"
+name = "shadowbook-types"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+description = "Hyperliquid wire types (info, exchange, websocket) used by Shadowbook"
+
+[lib]
+name = "sb_types"
 
 [dependencies]
 base64 = "0.23.1"
 miniz_oxide = "0.9.1"
 rust_decimal = "1.43.0"
-sb-core = { version = "0.1.0", path = "../sb-core" }
+sb-core = { package = "shadowbook-core", version = "0.1.0", path = "../sb-core" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 thiserror = "2.0.21"

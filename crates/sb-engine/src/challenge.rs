@@ -1,9 +1,9 @@
 //! Prop-firm challenge rules: per-account loss limits an operator sets through the admin API.
 //! Shadowbook's own feature; Hyperliquid has nothing like it.
 //!
-//! An account's challenge equity is its first perp dex account value plus its spot USDC and the
-//! spot tokens that trade against USDC, valued at that pair's reference price (builder-dex
-//! balances are not counted). Money that arrives or leaves without trading (`Fund`, transfers)
+//! An account's challenge equity is the account value of every perp dex it uses (the first dex
+//! and each builder dex) plus its spot USDC and the spot tokens that trade against USDC, valued
+//! at that pair's reference price. Money that arrives or leaves without trading (`Fund`, transfers)
 //! moves the start, day-start and peak equity by the same amount, so a deposit is never profit
 //! and a withdrawal never a loss.
 //!
@@ -140,29 +140,9 @@ pub const ERR_CHALLENGE_LIMIT: &str = "Shadowbook: challenge limits must be posi
 impl Engine {
     /// Challenge equity of an account (see the module documentation).
     pub(crate) fn challenge_equity_of(&self, acct: &Account) -> Usd {
-        let mut equity = self.totals_in(acct, "").account_value();
-        for (token, b) in &acct.spot {
-            if b.total.is_zero() {
-                continue;
-            }
-            if token == "USDC" {
-                equity += b.total;
-                continue;
-            }
-            let px = self
-                .assets
-                .iter()
-                .find(|(_, m)| {
-                    m.spot
-                        .as_ref()
-                        .is_some_and(|p| p.base.name == *token && p.quote.name == "USDC")
-                })
-                .and_then(|(coin, _)| self.reference_px(coin));
-            if let Some(px) = px {
-                equity += b.total * px;
-            }
-        }
-        equity
+        // Every perp dex (the first and each builder dex), so moving USDC between them is
+        // neither a deposit nor a loss, plus spot.
+        self.perp_value_of(acct) + self.spot_value_of(acct)
     }
 
     /// Challenge equity of `address`, `None` for an unknown account.

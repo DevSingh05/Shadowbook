@@ -108,6 +108,18 @@ async fn a_server_session_records_replays_identically_and_keeps_annotations() {
         .await;
     assert_eq!(status, 400);
     assert!(err["error"].as_str().unwrap().contains("kind"));
+    // ... and so is a note that says nothing.
+    for body in [
+        json!({"user": w.address, "kind": "note"}),
+        json!({"user": w.address, "kind": "note", "text": "  "}),
+    ] {
+        let (status, err) = t.post("/shadowbook/annotate", &body).await;
+        assert_eq!(status, 400, "{err}");
+        assert!(
+            err["error"].as_str().unwrap().contains("says nothing"),
+            "{err}"
+        );
+    }
 
     let listing = t.get("/shadowbook/recordings").await;
     let current = listing["current"].as_str().unwrap().to_string();
@@ -164,7 +176,7 @@ async fn annotating_without_a_recording_is_a_conflict() {
     let (status, body) = t
         .post(
             "/shadowbook/annotate",
-            &json!({"user": w.address, "kind": "note"}),
+            &json!({"user": w.address, "kind": "note", "text": "flat into the close"}),
         )
         .await;
     assert_eq!(status, 409, "{body}");

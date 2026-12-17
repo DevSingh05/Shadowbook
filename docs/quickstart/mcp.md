@@ -11,6 +11,11 @@ shadowbook serve                                  # terminal 1: the paper exchan
 claude mcp add shadowbook -- shadowbook mcp       # Claude Code
 ```
 
+`shadowbook` comes from `tools/install.sh` (see the README) or, once published, `cargo install
+shadowbook`. Claude Desktop can also install the MCP bundle `shadowbook-<version>.mcpb` from a
+GitHub release: it carries the binaries and asks for the server URL, an admin token and optional
+order, position and coin limits. The exchange itself still runs with `shadowbook serve`.
+
 For Claude Desktop or another client, add a stdio server:
 
 ```json
@@ -30,20 +35,79 @@ has one.
 
 | Group | Tools |
 |---|---|
-| Market | `get_market` (mark, mid, oracle, funding, OI, size decimals, max leverage, top of book), `list_markets` (sorted by volume, funding or OI), `get_recent_trades`, `get_candles`, `get_funding_history` |
+| Market | `get_market` (mark, mid, oracle, funding, OI, size decimals, max leverage, top of book; spot pairs and builder-dex perps too), `list_markets` (main-dex perps sorted by volume, funding or OI; `market: "spot"` for spot pairs with their API coin names; `market: "dexes"` for the builder dexes, or a dex name for its perps), `get_server_time` (wall clock and the exchange clock, which is the recording's time in a replay), `get_recent_trades`, `get_candles`, `get_funding_history` |
+| Analysis | `get_indicators` (SMA 20/50/200, EMA 12/26, MACD 12/26/9, RSI 14, ATR 14, Bollinger 20/2 with %B, range position and a plain reading, from closed candles), `get_book_summary` (spread in bps, microprice, resting size and USDC within bands around the mid with the bid/ask imbalance of each), `get_order_flow` (aggressive buy and sell volume, delta, cumulative volume delta by bucket, VWAP and the largest trades over a window, from the public tape kept since the first call on the coin) |
 | Leaderboard | `leaderboard` (every paper account on the server ranked by PnL, ROI, volume or account value over a day, week, month or all time, and this account's place; deposits are not PnL) |
 | Prediction markets | `list_outcomes` (HIP-4 outcomes as plain questions, e.g. "Will BTC be at or above 44736 at 2026-12-17 06:00 UTC?", with the Yes and No coins, each side's mid and the implied probability; filter by `query` or `underlying`) |
 | Before trading | `estimate_fill` (average and worst price, slippage in bps from walking the live book), `preview_order` (the exact wire order, fee, taker or maker, size resting ahead, which limit would block it; sends nothing) |
-| Orders | `place_order` (limit, market, `size_usd`, `cloid`, `take_profit`/`stop_loss` bracket, or a stop/take-profit trigger with `trigger_px`), `modify_order` (cancel-and-replace: new oid, back of the queue, legs move with it), `cancel_order` (by oid or cloid), `cancel_all`, `schedule_cancel` (dead man's switch) |
+| Orders | `place_order` (limit, market, `size_usd`, `cloid`, `take_profit`/`stop_loss` bracket, or a stop/take-profit trigger with `trigger_px`), `place_orders` (up to 20 orders in one signed action, each answered on its own; risk limits checked for all before anything is sent), `modify_order` (cancel-and-replace: new oid, back of the queue, legs move with it), `cancel_order` (by oid or cloid), `cancel_all`, `schedule_cancel` (dead man's switch) |
 | Positions | `close_position` (all or a fraction), `set_position_tpsl`, `place_trailing_stop` (follows the best mark; protects the whole position by default), `place_twap` / `cancel_twap` (work a large order over 5 min to 7 days), `set_leverage`, `update_isolated_margin`, `close_all` (needs `confirm: true`) |
-| Account | `get_account` (with spot USDC and outcome shares), `transfer_usdc` (perp to spot and back), `get_open_orders`, `get_order_status`, `get_user_fills`, `get_my_funding`, `get_performance` (PnL, fees, volume, maker share, win rate) |
+| Account | `get_account` (with spot balances, outcome shares and each builder dex's margin and positions), `transfer_usdc` (between perp, spot and builder dexes), `get_rate_limit` (requests used, the cap of 10000 plus 1 per USDC traded, what is left), `get_open_orders`, `get_order_status`, `get_order_history` (every order in its latest state), `get_user_fills` (by coin and hours, with closed PnL, fee and net totals), `get_my_funding` (with totals per coin) |
+| Results | `get_performance` (PnL, fees, volume, maker share, win rate, average and largest win and loss, profit factor, and from the equity curve the return, max drawdown and hourly Sharpe), `get_portfolio_history` (account value and trading PnL over a day, week, month or all time, sampled every 15 minutes; deposits and transfers are not PnL) |
+| Sub-accounts | `create_sub_account`, `list_sub_accounts`, `sub_account_transfer` (USDC between master and a sub-account), `use_account` (every tool then reads and trades that sub-account or a vault you lead; `master` switches back) |
+| Vaults | `create_vault` (you lead it, first deposit at least 100 USDC), `vault_transfer` (deposit, or withdraw after the 1-day lockup; no amount withdraws everything), `get_vault` (leader, value, positions, your stake, followers, return, drawdown and Sharpe), `list_vaults` |
 | Waiting | `wait_for` (an order leaving the book, or the mid reaching a price, up to 120 s) |
 | Paper only | `paper_fund_account`, `paper_reset_account` (needs `confirm: true`), `paper_queue_position` (size ahead of each resting order; exact with `--order-level-url`) |
 | Safety | `get_risk_limits`, `challenge_status` (the operator's challenge rules on this account: equity, daily loss, drawdown, locked, breach; read-only), `halt_trading` (kill switch: cancels everything and refuses new risk until the MCP server restarts) |
-| Notes | `session_annotate`, shown by `shadowbook scope` and `report` |
+| Journal | `session_annotate` (why: linked to the next order placed, to `oid`, or to none with `link: false`; `tags`), `get_journal` (each order's fills rolled into one trade next to its notes) |
 
 Every answer carries `"paper": true`. A rejected order is a tool error with Hyperliquid's own
 message, e.g. `rejected: "Order price cannot be more than 80% away from the reference price"`.
+An order the operator's limits refuse is a tool error starting `blocked by risk limits:` that
+names the limit and what would pass, e.g. `order notional 865.3 USDC is over max_order_notional
+100; at 86530 the largest allowed size is 0.00115 BTC (or size_usd up to 100)`.
+
+## Resources and prompts
+
+Besides tools, the server offers five resources a client can attach to the conversation:
+`shadowbook://rules` (how the venue behaves, the operator's limits, the error formats and the
+coin, price and size conventions), `shadowbook://account` (as `get_account`),
+`shadowbook://journal` (as `get_journal`), `shadowbook://orders` (as `get_open_orders`) and
+`shadowbook://fills` (as `get_user_fills`). Two prompts: `trade_plan` (argument `coin`, optional
+`budget_usd`: research, decide, write down why, trade with a stop and target) and
+`session_review` (performance, equity curve and journal, and what to change).
+
+### Pushed updates instead of polling
+
+The resources can be subscribed to (`resources/subscribe` with the `uri`; the server announces
+`"subscribe": true`). The MCP server follows the active account's `orderUpdates` and `userFills`
+on the exchange's websocket and sends `notifications/resources/updated`:
+
+| Event | Resources updated |
+|---|---|
+| A fill (own order, trigger, liquidation) | `fills`, `account`, `journal`, `orders` |
+| An order rests, is canceled, modified or triggers | `orders` |
+| `use_account` switches account | every subscribed one |
+
+Frames that arrive together (an order and its fills) become one notification per resource. The
+client then reads the resource for the new state. `resources/unsubscribe` stops them; with
+nothing subscribed the websocket is closed.
+
+### Compact replies
+
+Tool replies are compact by default: no nulls or empty lists, no wire fields that are always the
+same (a plain limit's `triggerPx: "0.0"`, a fill's hash), USDC amounts to the cent, open orders
+as `{oid, coin, side: buy|sell, type, tif, px, sz, ...}`, book levels as `[px, sz]`, and long
+uniform lists as `columns` plus `rows`. Explanations that never change are in each tool's
+description, not in every reply. Pass `"verbose": true` to any tool for the full reply. On the
+bundled recording a typical call of every tool came to 15,958 bytes instead of 21,799 (27%
+less; open orders, queue position, performance, leaderboard, fills and order status about half);
+`python3 tools/demo/mcp_reply_sizes.py` measures it.
+
+### Regression check
+
+`python3 tools/demo/agent_eval.py` runs scripted agent scenarios over MCP on stdio, offline on
+the bundled recording: open, bracket, partial close, flip, a risk-limit refusal and recovery,
+and a sub-account. CI runs it on every push.
+
+## Journal
+
+Call `session_annotate` before the order it explains: the note is linked to the next order the
+session places (or give `oid`, or `link: false` for a decision not to trade). `get_journal` then
+shows each order's fills as one trade (size, average price, closed PnL, fees, maker or taker)
+with its notes, and the notes about no trade. Notes are kept in the MCP session and, when the
+server records, in the session file for `shadowbook scope`; with `--no-record` they stay in the
+journal only (the answer says `inRecording: false`).
 
 ## Limits the agent cannot change
 
@@ -77,11 +141,26 @@ first with `transfer_usdc` (`to: "spot"`) unless the server runs `--unified-acco
 refused on outcome coins (they are reduce-only or perp-only). Outcome markets need the live feed:
 a recording has none.
 
-Perpetuals on the main dex and outcome sides only for now. Other spot pairs and HIP-3 work over
-the normal API but not yet through these tools. In `--replay`, `get_candles` is built from the
+## Spot and builder dexes
+
+Spot pairs trade under their API names: `PURR/USDC` for canonical pairs, `@<index>` for the
+rest (`@107` is HYPE/USDC; `list_markets` with `market: "spot"` shows both names, and a readable
+name like `HYPE/USDC` is answered with the coin to use). They are paid from spot USDC
+(`transfer_usdc` with `to: "spot"`), sizes follow the base token's decimals, and prices allow
+`8 - szDecimals` decimals. A buy's fee is taken in the base token, so 2.5 HYPE bought leaves
+2.49825; `close_position` sells the balance down to the size step. Reduce-only orders,
+triggers, brackets and leverage are refused on spot pairs.
+
+Builder-deployed (HIP-3) perps are named `dex:COIN`, e.g. `xyz:XYZ100`. Each dex holds its own
+margin: move collateral with `transfer_usdc` (`to: "xyz"`, and `from: "xyz", to: "perp"` back),
+which sends the dex's collateral token. `get_account` lists each dex in use under
+`builderDexes`.
+
+In `--replay`, `get_candles` is built from the
 trades replayed so far and `get_funding_history` lists the funding settlements recorded so far (an
 hourly archive has them, a websocket recording does not; the premium is not recorded and reads
-`0.0`).
+`0.0`). `get_order_flow` keeps the tape from its first call on a coin (the server's recent trades
+seed it), so a long window fills in over time; `windowCovered` says whether it is complete.
 
 ## Afterwards
 

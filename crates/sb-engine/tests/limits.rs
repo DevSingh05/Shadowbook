@@ -53,25 +53,34 @@ fn modify(h: &mut H, target: OrderRef, order: OrderRequest, always_place: bool) 
 }
 
 // =============================================================================================
-// 4.1 Price band: mark 59119, so 80% is 47295.2 and the band is [11823.8, 106414.2]
+// 4.1 Price band: mark 59119. Below, 80% of the mark (47295.2) gives 11823.8; above, the order
+// price may be up to 5x the mark ("80% away" measured from the order price): 295595
 // =============================================================================================
 
 #[test]
 fn price_band_is_eighty_percent_of_the_mark_and_rejects_the_whole_request() {
     let mut h = H::new();
     h.open(A, dec!(10000));
-    // Edges inside the band rest (a sell far above the asks, a buy far below the bids).
+    // The passive side is not bounded: a sell far above the asks and a buy far below the bids
+    // rest (mainnet rests SOL bids at 0.09x).
     h.resting(
         A,
-        limit(BTC, Side::Ask, dec!(106414), dec!(0.001), Tif::Gtc),
+        limit(BTC, Side::Ask, dec!(600000), dec!(0.001), Tif::Gtc),
     );
-    h.resting(A, limit(BTC, Side::Bid, dec!(11824), dec!(0.001), Tif::Gtc));
-    for px in [dec!(106415), dec!(11823)] {
-        let side = if px > dec!(59119) {
-            Side::Ask
-        } else {
-            Side::Bid
-        };
+    h.resting(A, limit(BTC, Side::Bid, dec!(5000), dec!(0.002), Tif::Gtc));
+    // The aggressive side: a buy up to 5x the mark (59119) passes the band, above it is refused;
+    // a sell must stay strictly above 0.2x.
+    assert!(!policy::outside_price_band(
+        Side::Bid,
+        dec!(295595),
+        dec!(59119)
+    ));
+    assert!(!policy::outside_price_band(
+        Side::Ask,
+        dec!(11824),
+        dec!(59119)
+    ));
+    for (side, px) in [(Side::Bid, dec!(295596)), (Side::Ask, dec!(11823))] {
         let (o, fx) = h.cmd(
             A,
             order_cmd(vec![limit(BTC, side, px, dec!(0.001), Tif::Gtc)]),
@@ -88,7 +97,7 @@ fn price_band_is_eighty_percent_of_the_mark_and_rejects_the_whole_request() {
         A,
         order_cmd(vec![
             limit(BTC, Side::Bid, dec!(59000), dec!(0.001), Tif::Gtc),
-            limit(BTC, Side::Ask, dec!(110000), dec!(0.001), Tif::Gtc),
+            limit(BTC, Side::Ask, dec!(10000), dec!(0.001), Tif::Gtc),
         ]),
     );
     assert_eq!(o, CommandOutcome::Error(BAND.into()));
@@ -100,7 +109,7 @@ fn price_band_is_eighty_percent_of_the_mark_and_rejects_the_whole_request() {
         Command::BatchModify {
             modifies: vec![ModifyRequest {
                 target: OrderRef::Oid(oid),
-                order: limit(BTC, Side::Bid, dec!(11000), dec!(0.001), Tif::Gtc),
+                order: limit(BTC, Side::Bid, dec!(300000), dec!(0.001), Tif::Gtc),
                 always_place: false,
             }],
         },
@@ -119,10 +128,48 @@ fn price_band_reference_prefers_mark_then_oracle() {
         policy::band_reference_px(None, Some(dec!(2)), Some(dec!(3))),
         Some(dec!(2))
     );
-    assert!(!policy::outside_price_band(dec!(180), dec!(100)));
-    assert!(policy::outside_price_band(dec!(180.01), dec!(100)));
-    assert!(!policy::outside_price_band(dec!(20), dec!(100)));
-    assert!(policy::outside_price_band(dec!(19.99), dec!(100)));
+    // A buy: up to 5x inclusive. A sell: above 0.2x, strictly (the node's lower edge).
+    assert!(!policy::outside_price_band(Side::Bid, dec!(500), dec!(100)));
+    assert!(policy::outside_price_band(
+        Side::Bid,
+        dec!(500.01),
+        dec!(100)
+    ));
+    assert!(!policy::outside_price_band(
+        Side::Ask,
+        dec!(20.01),
+        dec!(100)
+    ));
+    assert!(policy::outside_price_band(Side::Ask, dec!(20), dec!(100)));
+    // The passive side is never outside.
+    assert!(!policy::outside_price_band(Side::Bid, dec!(1), dec!(100)));
+    assert!(!policy::outside_price_band(
+        Side::Ask,
+        dec!(100000),
+        dec!(100)
+    ));
+}
+
+/// The node's exemption test admits eight hard-coded accounts (HLP among them) without the band;
+/// everyone else is still checked.
+#[test]
+fn hard_coded_accounts_skip_the_perp_price_band() {
+    let mut h = H::new();
+    let hlp = "0xdfc24b077bc1425ad1dea75bcb6f8158e10df303";
+    h.open(hlp, dec!(100000));
+    h.open(A, dec!(100000));
+    let far = || {
+        order_cmd(vec![limit(
+            BTC,
+            Side::Bid,
+            dec!(300000),
+            dec!(0.001),
+            Tif::Ioc,
+        )])
+    };
+    assert_eq!(h.cmd(A, far()).0, CommandOutcome::Error(BAND.into()));
+    assert_ne!(h.cmd(hlp, far()).0, CommandOutcome::Error(BAND.into()));
+    assert!(policy::PRICE_BAND_EXEMPT.contains(&hlp));
 }
 
 // =============================================================================================
@@ -157,7 +204,7 @@ fn max_order_value_rejects_with_the_cap() {
         A,
         limit(BTC, Side::Bid, dec!(59119), dec!(508), Tif::Ioc),
     );
-    assert_eq!(msg, "Order value cannot exceed $30000000.");
+    assert_eq!(msg, "Order value too large. Max is $30000000.");
     assert_eq!(h.status(A, oid), OrderStatus::Rejected);
     assert_eq!(
         h.err(A, limit(BTC, Side::Bid, dec!(59119), dec!(507), Tif::Ioc)),
@@ -166,13 +213,68 @@ fn max_order_value_rejects_with_the_cap() {
     // GTC gets the limit cap, $300M: 5075 x 59119 = 300028925.
     assert_eq!(
         h.err(A, limit(BTC, Side::Ask, dec!(59119), dec!(5075), Tif::Gtc)),
-        "Order value cannot exceed $300000000."
+        "Order value too large. Max is $300000000."
     );
     // ENA (10x): IOC cap $2M. 2000001 x 1 is over by a dollar.
     assert_eq!(
         h.err(A, limit("ENA", Side::Bid, dec!(1), dec!(2000001), Tif::Ioc)),
-        "Order value cannot exceed $2000000."
+        "Order value too large. Max is $2000000."
     );
+}
+
+// =============================================================================================
+// 5 / 13.3 Open-order cap
+// =============================================================================================
+
+/// "When an order is placed with at least 1000 other open orders by the same user, it will be
+/// rejected if it is reduce-only or a trigger order" (rate-limits docs). With $5M of volume the
+/// cap is 1001, so a plain limit order still fits where a trigger order does not.
+#[test]
+fn trigger_orders_are_refused_at_1000_open_orders() {
+    let mut h = H::new();
+    h.open(A, dec!(10000000));
+    with_volume(&mut h, &[], Some(dec!(5000000)));
+    for i in 0..1000u32 {
+        let px = dec!(50000) - Decimal::from(i);
+        h.resting(A, limit(BTC, Side::Bid, px, dec!(0.001), Tif::Gtc));
+    }
+    let stop_buy = OrderRequest {
+        kind: OrderKind::Trigger {
+            is_market: true,
+            trigger_px: dec!(65000),
+            tpsl: Tpsl::Sl,
+        },
+        ..limit(BTC, Side::Bid, dec!(65000), dec!(0.001), Tif::Gtc)
+    };
+    assert_eq!(h.err(A, stop_buy.clone()), policy::ERR_TOO_MANY_OPEN_ORDERS);
+    let reduce_only = OrderRequest {
+        reduce_only: true,
+        ..limit(BTC, Side::Ask, dec!(60000), dec!(0.001), Tif::Gtc)
+    };
+    assert_eq!(h.err(A, reduce_only), policy::ERR_TOO_MANY_OPEN_ORDERS);
+    // The 1001st plain order fits the volume-raised cap; the next one does not.
+    h.resting(A, limit(BTC, Side::Bid, dec!(48000), dec!(0.001), Tif::Gtc));
+    assert_eq!(
+        h.err(A, limit(BTC, Side::Bid, dec!(47999), dec!(0.001), Tif::Gtc)),
+        policy::ERR_TOO_MANY_OPEN_ORDERS
+    );
+    // Below 1000 open orders a trigger order rests again.
+    let first = h.e.open_orders(A)[0].oid;
+    let (o, _) = h.cmd(
+        A,
+        Command::Cancel {
+            cancels: vec![(BTC.into(), first)],
+        },
+    );
+    assert_eq!(o, CommandOutcome::Cancel(vec![CancelStatus::Success]));
+    let (o, _) = h.cmd(
+        A,
+        Command::Cancel {
+            cancels: vec![(BTC.into(), h.e.open_orders(A)[0].oid)],
+        },
+    );
+    assert_eq!(o, CommandOutcome::Cancel(vec![CancelStatus::Success]));
+    h.resting(A, stop_buy);
 }
 
 // =============================================================================================

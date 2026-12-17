@@ -105,6 +105,44 @@ Change the base URL and nothing else:
 
 Keep your real key if you like. Shadowbook only recovers the address from the signature, and nothing reaches Hyperliquid. A new address gets 10000 USDC (`--starting-balance` changes that).
 
+## HIP-3 markets, spot and HIP-4 outcomes
+
+The SDK only knows the coins it loaded at start-up, and `Info.subscribe` and `Exchange.order`
+raise `KeyError` for any other name.
+
+- **HIP-3 (builder dex) perps** such as `xyz:XYZ100`: name the dexes when you build both
+  objects, then move USDC onto that dex first.
+
+  ```python
+  info = Info(URL, perp_dexs=["", "xyz"])
+  exchange = Exchange(wallet, URL, perp_dexs=["", "xyz"])
+  exchange.send_asset(wallet.address, "", "xyz", "USDC", 100.0)  # first dex -> xyz
+  exchange.market_open("xyz:XYZ100", True, 0.001)
+  ```
+
+- **Spot** pairs (`@107`, `PURR/USDC`) are loaded by default. Buy with spot USDC:
+  `exchange.usd_class_transfer(100, False)` moves it from perp to spot.
+
+- **HIP-4 outcome sides** (`#<10 × outcome + side>`, listed by `{"type": "outcomeMeta"}`) are not
+  in `spotMeta`, so register each one before trading it. The order asset is
+  `100000000 + enc`, sizes are whole shares, prices lie strictly between 0 and 1, and an order
+  must be worth at least 10 USDC. Shares are bought with spot USDC.
+
+  ```python
+  coin = "#114920"
+  asset = 100_000_000 + int(coin[1:])
+  exchange.info.name_to_coin[coin] = coin
+  exchange.info.coin_to_asset[coin] = asset
+  exchange.info.asset_to_sz_decimals[asset] = 0
+  exchange.usd_class_transfer(50, False)            # perp -> spot
+  exchange.market_open(coin, True, 150, None, 0.05)  # 150 Yes shares
+  exchange.market_open(coin, False, 150, None, 0.05) # sell them back
+  ```
+
+  Register the coin in the `Info` you subscribe with as well (`info.name_to_coin[coin] = coin`)
+  before `info.subscribe({"type": "l2Book", "coin": coin}, ...)`. `market_close` is for perps
+  only and returns `None` for a spot or outcome coin; sell instead.
+
 Notes:
 
 - On a custom URL the SDK signs as **testnet** (`source: "b"`). That is Shadowbook's default `--default-source testnet`, so no flag is needed.

@@ -20,6 +20,31 @@ A paper exchange that answers like Hyperliquid, so your bot can lose imaginary m
 
 </div>
 
+## Quickstart
+
+```sh
+cargo install --git https://github.com/DevSingh05/Shadowbook shadowbook --locked   # Rust 1.90+; other ways below
+shadowbook serve                                                                   # live mainnet data on :3001
+```
+
+In another terminal (`pip install hyperliquid-python-sdk`):
+
+```python
+from eth_account import Account
+from hyperliquid.exchange import Exchange
+print(Exchange(Account.create(), "http://localhost:3001").market_open("BTC", True, 0.001))
+```
+
+```text
+{'status': 'ok', 'response': {'type': 'order', 'data': {'statuses': [{'filled': {'totalSz': '0.001', 'avgPx': '59240.0', 'oid': 1}}]}}}
+```
+
+A throwaway key, a paper account with 10000 USDC, and a market buy filled against Hyperliquid's real BTC book. The order never left your machine.
+
+![The terminal dashboard on top, the three lines above run below; the fill lands: position 0.001 BTC, fills 1, equity 9,999.97](docs/img/demo.gif)
+
+<sub>Recorded offline on the bundled BTC recording (`shadowbook serve --replay fixtures/ws/BTC.all.jsonl`); `tools/demo/gif.sh` makes it again.</sub>
+
 ---
 
 > [!NOTE]
@@ -36,9 +61,12 @@ For the official Python SDK that is the whole migration. Your bot keeps its code
 
 Other clients need a little more. See [Works with](#works-with).
 
-## Quickstart
+## Install and run
 
-The installer uses stable Rust ([rustup](https://rustup.rs)) when available. Without Cargo it looks for a matching [release](https://github.com/DevSingh05/Shadowbook/releases) for macOS or Linux (glibc), on Intel/AMD x86-64 or ARM64. It checks the SHA-256 digest before installing. Until the first version is tagged, use Cargo.
+Other ways to get the binary:
+
+- `tools/install.sh` from a checkout uses stable Rust ([rustup](https://rustup.rs)) when available. Without Cargo it looks for a matching [release](https://github.com/DevSingh05/Shadowbook/releases) for macOS or Linux (glibc), on Intel/AMD x86-64 or ARM64, and checks its SHA-256 digest before installing. Until the first version is tagged, use Cargo.
+- [Docker](#docker), below.
 
 ```sh
 git clone https://github.com/DevSingh05/Shadowbook && cd Shadowbook
@@ -46,20 +74,7 @@ tools/install.sh               # add --root DIR to install into DIR/bin
 shadowbook serve               # live mainnet data on http://127.0.0.1:3001
 ```
 
-In another terminal, trade with the official Python SDK (`pip install hyperliquid-python-sdk`):
-
-```python
-from eth_account import Account
-from hyperliquid.exchange import Exchange
-from hyperliquid.utils import constants
-
-exchange = Exchange(Account.create(), constants.LOCAL_API_URL)  # http://localhost:3001, throwaway key
-print(exchange.market_open("BTC", True, 0.001))                 # fills against the real book
-```
-
-```text
-{'status': 'ok', 'response': {'type': 'order', 'data': {'statuses': [{'filled': {'totalSz': '0.001', 'avgPx': '59240.0', 'oid': 1}}]}}}
-```
+The [Quickstart](#quickstart) snippet is the whole client side for the official Python SDK; `constants.LOCAL_API_URL` is the same `http://localhost:3001`.
 
 Then watch it live in the terminal dashboard (Node 24+):
 
@@ -79,20 +94,56 @@ Run it from the directory you started `serve` in: live runs record to `./data/re
 
 A new address gets a paper account with 10000 USDC the first time it signs or reads its balance. No network? `shadowbook serve --replay fixtures/ws/BTC.all.jsonl --record data/recordings` runs against a bundled recording. Step-by-step guides per client are in [docs/quickstart/](docs/quickstart/).
 
+## Docker
+
+```sh
+docker build -t shadowbook .
+docker run --rm -p 127.0.0.1:3001:3001 -v shadowbook-data:/data shadowbook
+```
+
+The server listens on port 3001 (0.0.0.0 inside the container), so SDKs on the host keep using `http://127.0.0.1:3001`. Accounts, orders and Flight Recorder sessions go to `/data`. Keep it on a volume and they survive restarts. Recordings grow while the feed is live. The admin API (`/shadowbook/*`) answers only loopback callers, and requests from the host are not loopback inside the container. Pass `-e SHADOWBOOK_ADMIN_TOKEN=...` to reach it, and send that token as `Authorization: Bearer`.
+
+[`compose.yaml`](compose.yaml) runs Shadowbook next to a bot container. The example bot is the Python SDK end-to-end script; replace it with your own and point it at `http://shadowbook:3001`:
+
+```sh
+docker compose up --build --abort-on-container-exit --exit-code-from bot
+# offline, on the bundled BTC recording:
+docker compose -f compose.yaml -f docker/compose.replay.yaml up --build --abort-on-container-exit --exit-code-from bot
+```
+
 ## Works with
 
 | Client | Change needed | Server flag | Guide | Tested |
 |---|---|---|---|---|
-| [Python SDK](https://github.com/hyperliquid-dex/hyperliquid-python-sdk) | Base URL `constants.LOCAL_API_URL` | none | [quickstart](docs/quickstart/python-sdk.md) | 0.24.0, `tools/e2e_python_sdk.py` 37/37 steps (orders, modify, triggers, TP/SL, isolated margin, websocket); 52/52 with `--hip3-coin xyz:XYZ100 --spot-coin @107` against the live feed |
+| [Python SDK](https://github.com/hyperliquid-dex/hyperliquid-python-sdk) | Base URL `constants.LOCAL_API_URL` | none | [quickstart](docs/quickstart/python-sdk.md) | 0.24.0, `tools/e2e_python_sdk.py` 37/37 steps (orders, modify, triggers, TP/SL, isolated margin, websocket); 76/76 with `--hip3-coin xyz:XYZ100 --spot-coin @107` against the live feed (2026-12-17, SDK 0.24.1). HIP-3 and HIP-4 coins need a line of setup, see the [quickstart](docs/quickstart/python-sdk.md#hip-3-markets-spot-and-hip-4-outcomes) |
 | [Rust SDK](https://github.com/hyperliquid-dex/hyperliquid-rust-sdk) | `BaseUrl::Localhost`; `market_open`/`market_close` refuse non-production URLs, send an IOC limit instead | none | [quickstart](docs/quickstart/rust-sdk.md) | 0.6.0, `tools/compat/rust-sdk` 20/20 steps against the live feed |
 | [TypeScript SDK](https://github.com/nktkas/hyperliquid) (nktkas) | `apiUrl` / `url` on the transports, `isTestnet: true` | none | [quickstart](docs/quickstart/ts-sdk.md) | 0.33.3, `tools/compat/ts-sdk` 31/31 steps (HTTP and websocket transports), 27/28 subscriptions |
 | [ccxt](https://github.com/ccxt/ccxt) (Python) | Set `urls.api.public`, `urls.api.private` and, for ccxt.pro, `urls.api.ws`; no sandbox mode | `--default-source mainnet` | [quickstart](docs/quickstart/ccxt.md), [compat](docs/compat/ccxt.md) | 4.5.93, 34/34 REST and websocket steps |
 | [Freqtrade](https://github.com/freqtrade/freqtrade) | Set `urls.api.public`, `.private` and `.ws` under `exchange.ccxt_config`; run live (`"dry_run": false`), since dry-run never sends orders | `--default-source mainnet` | [quickstart](docs/quickstart/freqtrade.md), [compat](docs/compat/freqtrade.md) | 2026.11 (ccxt 4.5.97), `tools/compat/freqtrade` FINAL_STEPS steps live: futures, isolated, leverage 2/3/5, stoploss on exchange (fired), added entry, partial exit, restart, strategy session, funding over an hour |
 | [Hummingbot](https://github.com/hummingbot/hummingbot) | 4-line patch so the connector reads `HYPERLIQUID_PERPETUAL_BASE_URL` / `_WS_URL` (or set the two constants in code) | `--default-source mainnet` | [quickstart](docs/quickstart/hummingbot.md), [compat](docs/compat/hummingbot.md) | `3351ada`, connector 12/12 steps; CLI not tested |
 | [nofx](https://github.com/NoFxAiOS/nofx) | 3-line patch to read `NOFX_HYPERLIQUID_API_URL`, plus two nofx database flags | none | [quickstart](docs/quickstart/nofx.md), [compat](docs/compat/nofx.md) | `65e9037b`, about 2 h, TP, SL and manual close |
-| LLM agents over [MCP](https://modelcontextprotocol.io) (Claude Code, Claude Desktop, any MCP client) | None: run `shadowbook mcp` as the server command | none | [quickstart](docs/quickstart/mcp.md) | 37 tools with operator risk limits, HIP-4 prediction markets, read-only challenge status and a leaderboard; `crates/sb-mcp/tests`, and ETH and SOL round trips against the live feed |
+| LLM agents over [MCP](https://modelcontextprotocol.io) (Claude Code, Claude Desktop, any MCP client) | None: run `shadowbook mcp` as the server command | none | [quickstart](docs/quickstart/mcp.md) | 54 tools plus subscribable resources (pushed fill and order updates) and prompts, compact replies, with operator risk limits, perps, spot, builder dexes and HIP-4 prediction markets, batch orders, sub-accounts, vaults, order flow, indicators, an equity curve, a trade journal, read-only challenge status and a leaderboard; `crates/sb-mcp/tests`, `tools/demo/agent_eval.py` scenarios in CI, and ETH and SOL round trips against the live feed |
 
 The signing flag matters because a client pointed at a custom URL decides by itself whether to sign as mainnet or testnet, and Shadowbook has to know which to expect from a new address. Client internals: [docs/spec/client-compat.md](docs/spec/client-compat.md).
+
+### An LLM agent over MCP
+
+Add `shadowbook mcp` to Claude Code, Claude Desktop or any MCP client ([quickstart](docs/quickstart/mcp.md)) and ask in plain words. These are the tool calls behind one request and the server's real replies (the market read trimmed), on the bundled ETH recording:
+
+```text
+> buy $100 of ETH with a 2% stop
+
+→ get_market {"coin": "ETH"}
+← {"coin": "ETH", "markPx": "1622.7", "bestBid": "1626.3", "bestAsk": "1626.4", "szDecimals": 4, "...": "funding, open interest, 5 levels a side"}
+
+→ place_order {"coin": "ETH", "side": "buy", "size_usd": 100, "stop_loss": "1593.9"}
+← {"response": {"status": "ok", "response": {"type": "order", "data": {"statuses": [{"filled": {"totalSz": "0.0614", "avgPx": "1626.4", "oid": 1}}, {"resting": {"oid": 2}}]}}}, "sentPx": "1707.7", "paper": true}
+
+→ get_open_orders {}
+← {"orders": [{"oid": 2, "coin": "ETH", "side": "sell", "type": "Stop Market", "px": "1593.9", "sz": "0.0614", "triggerPx": "1593.9", "trigger": "Price below 1593.9", "reduceOnly": true, "time": 1795215810048}], "paper": true}
+```
+
+The buy filled at 1626.4 for 0.0614 ETH ($99.86: `size_usd` rounds down to the coin's size step), and the stop-loss leg waits 2% lower as a reduce-only stop market order. The agent can only do what the operator's limits allow (`--max-order-notional`, `--coins`, `--max-leverage` and more). `python3 tools/demo/mcp_transcript.py` prints this transcript against any running server.
 
 ## Why this exists
 
@@ -103,7 +154,7 @@ A backtest can tell you how a strategy behaved on yesterday's prices. A testnet 
 | Project | What to try it for |
 |---|---|
 | [HyPaper](https://github.com/GigabrainGG/HyPaper) | A paper backend that [takes the wallet in the request](https://github.com/GigabrainGG/HyPaper/blob/b054fdd2cea7e1a9f5c5ba03f85a56d74f67f972/src/api/routes/exchange.ts) and [checks limit prices against the mid](https://github.com/GigabrainGG/HyPaper/blob/b054fdd2cea7e1a9f5c5ba03f85a56d74f67f972/src/engine/order.ts). Useful when you control the client and want to skip signing. |
-| [slick-sim](https://github.com/SlickQuant/slick-sim) | A local exchange simulator with a [FIFO matching engine](https://github.com/SlickQuant/slick-sim/blob/c8240d214a64e12b1fece2a9b0427011a713d5fe/src/matching_engine/fifo_matching_engine.cpp) that matches against the front of a price queue. Shadowbook infers the volume ahead from public depth changes and trade prints, then [scores that estimate](docs/accuracy.md) against actual maker fills. |
+| slick-sim (SlickQuant; the repository is no longer public as of December 2026) | A local exchange simulator with a FIFO matching engine that matched against the front of a price queue. Shadowbook infers the volume ahead from public depth changes and trade prints, then [scores that estimate](docs/accuracy.md) against actual maker fills. |
 | [hftbacktest](https://github.com/nkaz001/hftbacktest) | Historical simulations with a choice of [conservative and probability-based queue models](https://github.com/nkaz001/hftbacktest/blob/5f3ec40b2afb764e0fea112f941ed85523ef4e88/hftbacktest/src/backtest/models/queue.rs). Shadowbook's focus is testing a running Hyperliquid client through its HTTP and websocket interfaces. |
 
 For a hosted strategy workflow, [Keel](https://usekeel.io/paper-trading) runs saved rules on a candle schedule and [Senpi HyperSim](https://senpi.ai/resources/learn/ai-trading-simulations-on-hyperliquid) runs agent-built strategies. Those links describe the products' own workflows.
@@ -221,10 +272,18 @@ cd tools/json-render-tui && npm ci --ignore-scripts && npm start      # SB_URL=h
 | Order book | 20 levels a side, a depth chart, imbalance, spread history |
 | Fills | Queue fills against book-walk fills, the trade tape, every fill |
 | Accounts | Every paper account; pick one and the dashboard follows it |
-| Health & chaos | Feed status, gaps, the recording, and the [fault injection](#break-it-on-purpose) buttons |
+| Leaderboard | Every account ranked by PnL, ROI, volume or value over a day, week, month or all time, with a profit and loss bar each; pick one and Account detail shows it |
+| Account detail | One account's equity and PnL curves from `portfolio`, its rank, positions, open orders and fills on every coin, and its [challenge rules](#configuration) with how much of each limit is used |
+| Health & chaos | Feed status and both upstream connections, gaps, the recording, every fault injection setting with its count, and the [fault injection](#break-it-on-purpose) buttons |
 | Customize | Which metrics the Overview shows |
 
-`←` `→` switch tabs; `Tab` then `←` `→` switches coin (BTC, ETH, SOL by default).
+`←` `→` switch tabs; `Tab` then `←` `→` switches coin (BTC, ETH, SOL by default), or the window and sort on Leaderboard and Account detail. In a table, `↑` `↓` then `Enter` picks an account.
+
+![Leaderboard tab: 24 paper accounts ranked by all-time PnL beside a bar per account, profit right and loss left](docs/img/dashboard-leaderboard.png)
+
+![Account detail tab: equity and PnL curves, a challenge locked after breaking its max daily loss, and positions, orders and fills on two coins](docs/img/dashboard-account.png)
+
+Both are drawn from the dashboard's test fixtures, not a live session: `FIXTURE_BOTS=20 node --import ./test/market.mjs app.ts --headless leaderboard --html` writes the frame as HTML for a browser to screenshot.
 
 Each resting order shows `ahead~ 2.555 of 16.4 BTC`: of the size at its price, how much the engine estimates is in front of it. That is the queue model on screen, and it is an estimate (see [Accuracy](#accuracy)). The shaded band spans the queue bounds and the vertical line marks the estimate. The numbers come from `GET /shadowbook/accounts/<addr>/queue`. Both dashboards, `scope` and `report` exclude net deposits from session PnL.
 
@@ -286,7 +345,7 @@ The demo above: the bot asks a model, buys 0.3 BTC as taker, rests a stop below 
 - **Built for bots that decide in seconds or minutes.** Sub-100ms market making and arbitrage cannot be simulated honestly from public data, so Shadowbook does not try.
 - **Queue position is an estimate on the public feed.** Hyperliquid's public feed shows total size per price level, not individual orders. Shadowbook infers the queue; see [Accuracy](#accuracy) for how far off it is. With `--order-level-url` pointed at a node's `order_book_server`, it counts the real orders ahead instead. That mode was measured on a public node dataset, not yet against a live node.
 - **Your orders do not move the market.** Paper takers share the remaining depth at each price. An unchanged book or best quote cannot refill it. Growth adds new size, and shrinkage (including trade prints) retires simulated consumption first. A price leaving the visible book or a feed gap clears that memory. Nobody reacts to a paper order. Large orders still raise a warning.
-- **A replay knows only its recording.** `candleSnapshot` and `fundingHistory` are built from what has been replayed so far, on the replay clock, so history starts where the recording does. Websocket recordings have no funding settlements, and no recording keeps the funding premium (it reads `0.0`). See [configuration](docs/configuration.md#replay-table).
+- **A replay knows only its recording.** `candleSnapshot` and `fundingHistory` are built from what has been replayed so far, on the replay clock, so history starts where the recording does. Websocket recordings have no funding settlements: the engine computes hourly funding from the replayed book instead (`replay_funding`, trading-rules 8.5a), and no recording keeps the funding premium (it reads `0.0`). See [configuration](docs/configuration.md#replay-table).
 - **Optional depth stress test.** With `--impact-share 0.25`, an order larger than 25% of visible opposite depth can take only 75% of each remaining level, rounded down to whole lots and still subject to its limit. The haircut lasts one walk. Recordings tag those fills `modelled`, and scope shows `IMPACT~`. This is an uncalibrated scenario, off by default. The SDK wire format stays unchanged.
 
 ## Accuracy
@@ -326,6 +385,12 @@ The per-coin settings from the first run (BTC `cancel_share` 0.8, ETH 0.0) ship 
 | **M4** Launch | Install script, quickstarts for the python SDK, ccxt, Hummingbot and nofx |
 
 Work is tracked in the [issues](../../issues). The design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the API specification the mirror is built from lives in [docs/spec/](docs/spec/).
+
+## Links
+
+- MCP server: `shadowbook mcp` ([quickstart](docs/quickstart/mcp.md))
+- MCP Registry name: `mcp-name: io.github.DevSingh05/shadowbook`
+- Releases and checksums: [GitHub releases](https://github.com/DevSingh05/Shadowbook/releases); how they are made: [docs/release.md](docs/release.md)
 
 ## Not affiliated
 

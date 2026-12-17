@@ -172,7 +172,7 @@ fn trigger_orders_rest_and_bad_groupings_are_rejected_cleanly() {
         },
     );
     // A bracket needs a parent and at least one reduce-only trigger child.
-    assert_eq!(o, CommandOutcome::Error(policy::ERR_TPSL_GROUPING.into()));
+    assert_eq!(o, CommandOutcome::Error(policy::ERR_TPSL_COUNT.into()));
     let (o, _) = h.cmd(
         A,
         Command::Order {
@@ -1056,7 +1056,7 @@ fn builder_fee_is_charged_on_top_and_recorded() {
         },
     );
     assert!(
-        matches!(&o, CommandOutcome::Order(s) if matches!(&s[0], PlaceStatus::Error { message, .. } if message == policy::ERR_BUILDER_FEE))
+        matches!(&o, CommandOutcome::Order(s) if matches!(&s[0], PlaceStatus::Error { message, .. } if message == policy::ERR_BUILDER_FEE_TOO_HIGH))
     );
 }
 
@@ -1309,6 +1309,82 @@ fn schedule_cancel_cancels_everything_at_its_time() {
     assert_eq!(h.status(A, oid), OrderStatus::Open);
 }
 
+/// The node's texts: too early, and the eleventh schedule of a UTC day once ten fired; with the
+/// volume gate on, `scheduleCancel` (set or clear) needs $1M traded, as on mainnet.
+#[test]
+fn schedule_cancel_daily_limit_and_volume_gate() {
+    let mut h = H::new();
+    h.open(A, dec!(10000));
+    let (o, _) = h.cmd(A, Command::ScheduleCancel { time: Some(5999) });
+    assert_eq!(
+        o,
+        CommandOutcome::Error(
+            "Scheduled cancel time too early, must be at least 5 seconds from now.".into()
+        )
+    );
+    let mut t = 1000;
+    for _ in 0..10 {
+        assert_eq!(
+            h.cmd(
+                A,
+                Command::ScheduleCancel {
+                    time: Some(t + 5000)
+                }
+            )
+            .0,
+            CommandOutcome::Default
+        );
+        t += 5000;
+        h.ev(MarketEvent::Clock { time_ms: t });
+    }
+    let (o, _) = h.cmd(
+        A,
+        Command::ScheduleCancel {
+            time: Some(t + 5000),
+        },
+    );
+    assert_eq!(
+        o,
+        CommandOutcome::Error(
+            "Too many scheduled cancels triggered for the day. Limit is 10.".into()
+        )
+    );
+    // Clearing is still allowed, and the next UTC day starts a new count.
+    assert_eq!(
+        h.cmd(A, Command::ScheduleCancel { time: None }).0,
+        CommandOutcome::Default
+    );
+    let next_day = 86_400_000 + 1000;
+    h.ev(MarketEvent::Clock { time_ms: next_day });
+    assert_eq!(
+        h.cmd(
+            A,
+            Command::ScheduleCancel {
+                time: Some(next_day + 5000)
+            }
+        )
+        .0,
+        CommandOutcome::Default
+    );
+
+    let mut h = H::with(EngineConfig {
+        schedule_cancel_min_volume: policy::SCHEDULE_CANCEL_VOLUME,
+        ..EngineConfig::default()
+    });
+    h.open(A, dec!(10000));
+    // 0.01 BTC at 59119 = 591.19 USDC of volume.
+    h.place(A, limit(BTC, Side::Bid, dec!(59119), dec!(0.01), Tif::Ioc));
+    for time in [Some(60_000), None] {
+        assert_eq!(
+            h.cmd(A, Command::ScheduleCancel { time }).0,
+            CommandOutcome::Error(
+                "Cannot set scheduled cancel time until enough volume traded. Required: $1000000. Traded: $591.19."
+                    .into()
+            )
+        );
+    }
+}
+
 #[test]
 fn feed_gap_tags_fills_as_resync_until_the_next_sample() {
     let mut h = H::new();
@@ -1504,13 +1580,19 @@ fn priority_grouping_rejects_mixed_reduce_only_and_over_100_percent() {
     let gtc = limit(BTC, Side::Ask, dec!(59125), dec!(0.1), Tif::Gtc);
     let mut ro = alo.clone();
     ro.reduce_only = true;
-    for (orders, p) in [
-        (vec![alo.clone(), ioc.clone()], 1),
-        (vec![gtc], 1),
-        (vec![ro], 1),
-        (vec![alo.clone()], 100_000_001),
+    let outcome = limit("#10", Side::Bid, dec!(0.5), dec!(20), Tif::Alo);
+    for (orders, p, want) in [
+        (
+            vec![alo.clone(), ioc.clone()],
+            1,
+            policy::ERR_PRIORITY_GROUPING,
+        ),
+        (vec![gtc], 1, policy::ERR_PRIORITY_TIF),
+        (vec![ro], 1, policy::ERR_PRIORITY_TIF),
+        (vec![alo.clone()], 100_000_001, policy::ERR_PRIORITY_RATE),
+        (vec![outcome], 1, policy::ERR_PRIORITY_ASSET),
     ] {
-        assert!(matches!(send(orders, p), CommandOutcome::Error(_)));
+        assert_eq!(send(orders, p), CommandOutcome::Error(want.into()));
     }
     assert!(matches!(
         send(vec![alo], 100_000_000),
@@ -1614,4 +1696,97 @@ fn a_zero_size_reduce_only_ioc_closes_the_whole_position_and_warns() {
     )));
     // Not reduce-only, or not IOC: still a zero-size error.
     assert_eq!(h.err(A, ioc_sell(dec!(0))), "Order has zero size.");
+}
+
+/// Mainnet accepts only post-only orders for a while after a network upgrade; every other order
+/// gets a per-order error (hummingbot issues 6730 and 6800). Shadowbook opens such a window on
+/// an admin command.
+#[test]
+fn a_post_only_window_rejects_every_order_but_alo() {
+    let mut h = H::new();
+    h.open(A, dec!(10000));
+    let (o, _) = h.cmd(A, Command::SetPostOnlyWindow { ms: 60_000 });
+    assert_eq!(o, CommandOutcome::Default);
+    let end = h.e.post_only_until().expect("open");
+    for tif in [Tif::Gtc, Tif::Ioc] {
+        assert_eq!(
+            h.err(A, limit(BTC, Side::Bid, dec!(59000), dec!(0.01), tif)),
+            "Only post-only orders allowed immediately after a network upgrade"
+        );
+    }
+    let alo = limit(BTC, Side::Bid, dec!(59000), dec!(0.01), Tif::Alo);
+    let oid = h.resting(A, alo);
+    assert!(matches!(
+        h.cmd(
+            A,
+            Command::Cancel {
+                cancels: vec![(BTC.into(), oid)]
+            }
+        )
+        .0,
+        CommandOutcome::Cancel(_)
+    ));
+    h.ev(MarketEvent::Clock { time_ms: end });
+    assert_eq!(h.e.post_only_until(), None);
+    assert!(matches!(
+        h.place(A, limit(BTC, Side::Bid, dec!(59000), dec!(0.01), Tif::Gtc))
+            .0,
+        PlaceStatus::Resting { .. }
+    ));
+}
+
+/// Replays of recordings without settlements compute funding themselves (trading-rules 8.1):
+/// premium sampled every 5 s from the impact prices against the oracle, the 8-hour rate
+/// `P + clamp(0.0001 − P, ±0.0005)` paid hourly at one eighth, a minute after the hour unless a
+/// mirrored settlement arrived.
+#[test]
+fn synthetic_funding_samples_the_premium_and_yields_to_a_mirrored_settlement() {
+    const HOUR: u64 = 3_600_000;
+    let run = |mirrored: bool| {
+        let mut h = H::with(EngineConfig {
+            synthetic_funding: true,
+            ..EngineConfig::default()
+        });
+        h.ev(book(
+            "ENA",
+            2000,
+            &[(dec!(1.01), dec!(100000))],
+            &[(dec!(1.02), dec!(100000))],
+        ));
+        h.ev(ctx("ENA", 2000, dec!(1.0), dec!(1.0)));
+        h.open(A, dec!(1000));
+        h.place(A, limit("ENA", Side::Bid, dec!(1.02), dec!(100), Tif::Ioc));
+        for t in [10_000, 20_000, 30_000] {
+            h.ev(MarketEvent::Clock { time_ms: t });
+        }
+        if mirrored {
+            h.ev(MarketEvent::FundingSettlement {
+                coin: "ENA".into(),
+                time_ms: HOUR + 20,
+                rate: dec!(0.00002),
+                oracle_px: dec!(1.0),
+            });
+        }
+        h.ev(MarketEvent::Clock {
+            time_ms: HOUR + 59_999,
+        });
+        assert!(h.e.account(A).unwrap().funding.len() <= usize::from(mirrored));
+        h.ev(MarketEvent::Clock {
+            time_ms: HOUR + 60_000,
+        });
+        h.e.account(A).unwrap().funding.clone()
+    };
+    // Impact bid 1.01 against oracle 1.0: premium 0.01 in every sample, so the 8-hour rate is
+    // 0.01 − 0.0005 and the hourly one 0.0011875; the long of 100 pays 0.11875.
+    let paid = run(false);
+    assert_eq!(paid.len(), 1);
+    assert_eq!(paid[0].time, HOUR);
+    assert_eq!(paid[0].funding_rate, dec!(0.0011875));
+    assert_eq!(paid[0].usdc, dec!(-0.11875));
+    assert_eq!(policy::hourly_funding_rate(dec!(0)), dec!(0.0000125));
+    assert_eq!(policy::hourly_funding_rate(dec!(-1)), dec!(-0.005));
+    // A mirrored settlement for the hour wins; the synthetic one is skipped.
+    let paid = run(true);
+    assert_eq!(paid.len(), 1);
+    assert_eq!(paid[0].funding_rate, dec!(0.00002));
 }

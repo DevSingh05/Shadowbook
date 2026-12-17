@@ -1,8 +1,8 @@
 //! Subscribes to the given coins on mainnet and prints one line per event.
 //!
 //! ```text
-//! cargo run -p sb-feed --example tail -- BTC ENA            # until Ctrl-C
-//! cargo run -p sb-feed --example tail -- --secs 30 BTC ENA  # stop after 30 s and print totals
+//! cargo run -p shadowbook-feed --example tail -- BTC ENA            # until Ctrl-C
+//! cargo run -p shadowbook-feed --example tail -- --secs 30 BTC ENA  # stop after 30 s and print totals
 //! ```
 //! `SB_HTTP_URL` and `SB_WS_URL` override the upstream URLs.
 

@@ -77,3 +77,22 @@ Use `clock.advance(to_ms=timestamp)` to request a particular exchange time.
 Pass `admin_token=...` to `StrategyClock` when the admin API requires it.
 For byte comparisons use separate, empty recording directories. Reusing
 one directory adds a session suffix to prevent overwriting the previous run.
+
+## MCP checks
+
+| Script | Does |
+|---|---|
+| `python3 tools/demo/agent_eval.py` | Scripted agent scenarios over MCP on stdio (open, bracket, partial close, flip, risk-limit refusal and recovery, sub-account), offline; exits 1 on a failure. In CI. |
+| `python3 tools/demo/mcp_reply_sizes.py` | Bytes of a typical reply of every MCP tool (a proxy for tokens), largest first; `--show TOOL` prints replies, `--json FILE` saves the sizes |
+
+Both start their own server on a free port with the bundled BTC recording and need a release build; `mcp_client.py` is the small MCP client they share.
+
+## README media
+
+All three run offline on the bundled recordings.
+
+| Script | Makes | Needs |
+|---|---|---|
+| `tools/demo/gif.sh` | `docs/img/demo.gif`: the dashboard and the Quickstart snippet (`gif/bot.py`) on `fixtures/ws/BTC.all.jsonl`; the tapes are `gif/*.tape` | vhs (with ttyd and ffmpeg), Node for the dashboard, `SB_PYTHON` with the Python SDK; port 3001 free |
+| `python3 tools/demo/mcp_transcript.py --url URL` | the README's MCP transcript, against a server started on `fixtures/ws/ETH.all.jsonl` (command in the script) | a release build |
+| `tools/demo/social-preview.sh` | `docs/img/social-preview.png` (1280x640) from `social-preview.html` | Chrome or Chromium (`CHROME=...`) |

@@ -129,6 +129,16 @@ pub enum MarketError {
         /// What is wrong.
         reason: String,
     },
+    /// The coin is subscribed upstream, but its book has not arrived yet, is being resynced or
+    /// is old, or the feed is reconnecting. Orders are refused; a websocket subscription is
+    /// still taken, and its data flows once the book is current.
+    #[error("no live market data for {coin}: {reason}")]
+    Stale {
+        /// The coin.
+        coin: String,
+        /// What is wrong.
+        reason: String,
+    },
 }
 
 /// The market-data side of the server.
@@ -279,9 +289,13 @@ impl Market {
                         self.max_coins
                     )));
                 }
+                let stale = |reason: String| MarketError::Stale {
+                    coin: coin.to_string(),
+                    reason,
+                };
                 match tokio::time::timeout(self.timeout, feed.subscribe(coin)).await {
                     Err(_) => {
-                        return Err(unavailable("timed out waiting for the first book".into()));
+                        return Err(stale("timed out waiting for the first book".into()));
                     }
                     Ok(Err(sb_feed::FeedError::Rejected(_))) => {
                         return Err(MarketError::UnknownCoin(coin.to_string()));
@@ -289,7 +303,7 @@ impl Market {
                     Ok(Err(e)) => return Err(unavailable(e.to_string())),
                     Ok(Ok(())) => {}
                 }
-                self.fresh(coin).map_err(unavailable)
+                self.fresh(coin).map_err(stale)
             }
             Kind::Replay(..) => {
                 let deadline = Instant::now() + self.timeout.min(Duration::from_secs(5));
@@ -402,11 +416,21 @@ impl Market {
                         "lastError": s.last_error,
                     })
                 };
+                // The upstream websocket opens on the first coin a request needs, so before
+                // that `connected` is false without anything being wrong: `state` says which.
+                let state = if feed.connected() {
+                    "connected"
+                } else if coins.is_empty() {
+                    "idle"
+                } else {
+                    "disconnected"
+                };
                 let mut connections = vec![connection("primary", &s)];
                 connections.extend(s.standby.as_deref().map(|b| connection("standby", b)));
                 serde_json::json!({
                     "mode": "live",
                     "connected": feed.connected(),
+                    "state": state,
                     "connections": connections,
                     "suppressedGaps": s.suppressed_gaps,
                     "duplicatesDropped": s.duplicates_dropped,

@@ -743,24 +743,9 @@ async fn account_request(state: &AppState, request: InfoRequest) -> Reply {
             let answer = state
                 .rt
                 .view_capital_portfolio(move |e, capital, history| {
-                    let a = e.account(&user)?;
-                    let value = e.clearinghouse_state(&user).margin_summary.account_value;
-                    let now = crate::portfolio::Sample {
-                        t: e.now().max(1),
-                        value,
-                        pnl: capital.get(&user).pnl(value),
-                    };
-                    let day_vlm = a
-                        .daily_vlm
-                        .iter()
-                        .map(|(day, (taker, maker))| (*day, *taker + *maker))
-                        .collect();
-                    Some(crate::portfolio::windows(
-                        history.samples(&user),
-                        now,
-                        &day_vlm,
-                        a.cum_vlm,
-                    ))
+                    e.account(&user)?;
+                    let now = crate::portfolio::Sample::of(e, capital, &user, e.now().max(1));
+                    Some(crate::portfolio::windows(history.samples(&user), now))
                 })
                 .await;
             match answer {
@@ -806,14 +791,45 @@ async fn account_request(state: &AppState, request: InfoRequest) -> Reply {
             Reply::json(&state.registry().builder_fee(&user, builder.as_str()))
         }
         InfoRequest::Referral { .. } => {
-            let code = state.registry().referrers.get(&user).cloned();
+            let (referred_by, own_code, n_referrals) = {
+                let reg = state.registry();
+                let referred_by = reg.referrers.get(&user).map(|code| {
+                    let referrer = reg.referral_codes.get(code).map_or(ZERO_ADDRESS, |o| o);
+                    json!({"referrer": referrer, "code": code})
+                });
+                let own = reg
+                    .referral_codes
+                    .iter()
+                    .find(|(_, owner)| **owner == user)
+                    .map(|(code, _)| code.clone());
+                let n = own
+                    .as_ref()
+                    .map_or(0, |c| reg.referrers.values().filter(|v| *v == c).count());
+                (referred_by, own, n)
+            };
+            let who = user.clone();
+            let vlm = state
+                .rt
+                .view(move |e| e.account(&who).map(|a| a.cum_vlm))
+                .await
+                .ok()
+                .flatten();
+            let cum_vlm = sb_types::num::to_response_string(vlm.unwrap_or_default());
+            let referrer_state = match own_code {
+                Some(code) => json!({"stage": "ready",
+                    "data": {"code": code, "nReferrals": n_referrals, "referralStates": []}}),
+                None if vlm.unwrap_or_default() >= sb_engine::policy::REFERRAL_CODE_VOLUME => {
+                    json!({"stage": "needToCreateCode"})
+                }
+                None => json!({"stage": "needToTrade", "data": {"required": "10000.0"}}),
+            };
             Reply::json(&json!({
-                "referredBy": code.map(|code| json!({"referrer": ZERO_ADDRESS, "code": code})),
-                "cumVlm": "0.0",
+                "referredBy": referred_by,
+                "cumVlm": cum_vlm,
                 "unclaimedRewards": "0.0",
                 "claimedRewards": "0.0",
                 "builderRewards": "0.0",
-                "referrerState": {"stage": "needToTrade", "data": {"required": "10000.0"}},
+                "referrerState": referrer_state,
                 "rewardHistory": [],
                 "tokenToState": [],
             }))

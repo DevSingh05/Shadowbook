@@ -155,7 +155,9 @@ TWAP as Shadowbook runs it:
   have `hash` 0x00…0 [DOCS] and carry `twapId` in `userFills` and `userTwapSliceFills`.
 - **Responses** [DOCS, exchange-endpoint]: `{"running":{"twapId":N}}`, `"success"` and `{"error":…}`
   inside `data.status`.
-  - Assumed texts: `TWAP order value must be at least $100.` and `Invalid TWAP size.`
+  - From the node's error table (`exchange.md` 13.3): `TWAP order value too small. Min is $100.`,
+    and `Reduce-only TWAP order would increase position.` for a reduce-only TWAP with no position
+    or on the position's own side. Assumed: `Invalid TWAP size.`
   - The twapId comes from the order-id sequence.
 - **`twapHistory`** (shape from the TypeScript SDK's `TwapHistoryResponse`): an `activated` row
   when a TWAP starts and a `finished` / `terminated` row when it ends. `time` is in seconds, and
@@ -181,7 +183,8 @@ mark update. Assumptions, since the docs are silent on them [ASSUMED]:
 - The level is `best × (1 ∓ pct)` or `best ∓ px`, rounded away from the mark to a valid perp price
   (5 significant figures, `6 − szDecimals` decimals), so it never fires early.
 - `pct` must carry a `%` sign and lie strictly between 0% and 100%; `px` must be positive and below
-  the mark for a sell. Anything else is `{"status":"err","response":"Invalid trailing stop retracement."}`.
+  the mark for a sell. Anything else is `{"status":"err","response":"Trailing stop retracement is invalid."}`
+  (the node table's text, `exchange.md` 13.3; which values it refuses is still assumed).
 - In the order views it is a `"Stop Market"` order (no trailing-specific `orderType` is documented),
   and it is canceled with `cancel` / `cancelByCloid` like any trigger order.
 - A spot asset is `"Trailing stops are only available for perp markets."`; a per-order rejection
@@ -281,6 +284,41 @@ What "reference price" is (mark, oracle or mid) is UNVERIFIED. The SDK's 5% mark
 server's 10% TP/SL slippage are both far inside the band, so a simulator that implements the 80%
 rule against mark covers every realistic client.
 
+**The band is not symmetric.** The node's band gate (release #115, reconstructed from the binary in
+github.com/lalalune/hyperliquid-source, `research/work-items/RE-004-order-band-gates-115`) admits
+`r = px / ref − 1` when `0.8 > |r|`, or when `r > 0` and `r ≤ 1 / (1 − 0.8) − 1 = 4`: "80% away"
+is measured from the order price above the reference, so the upper edge is **5×** (inclusive) and
+the lower edge 0.2× (strict).
+
+**Only the aggressive side is bounded.** Live open orders (`frontendOpenOrders` of about 1,790
+leaderboard accounts, `historicalOrders`, and `candleSnapshot` at each order's timestamp,
+2026-12-16) show passive orders far past both edges, from accounts with `userRole` `user` that are
+not on the exemption list:
+
+| Account | Order | Price when placed | Ratio |
+| --- | --- | --- | --- |
+| `0x469e…58a5` | SOL bid 5.0 (ladder 5.0–11.15) | 54.8–55.6 (15 m candle) | 0.090–0.091× |
+| `0x469e…58a5` | SOL bid 10.0 | 53.82–53.98 (1 m) | 0.185–0.186× |
+| `0x601c…4f54` | SOL bid 10.1 | 53.8–54.8 (15 m) | 0.184–0.188× |
+| `0x601c…4f54` | ONDO bid 0.029 | 0.234–0.236 (15 m) | 0.123× |
+| `0xa5fd…15ff` | MET bid 0.028 | 0.338–0.347 (1 h) | 0.081–0.083× |
+| `0xa5fd…15ff` | ALGO ask 0.95, GTC, not reduce-only | 0.0876–0.0925 (15 m) | **10.3–10.8×** |
+| several | asks at 1.9–4.3× (MELANIA, HYPE) | | |
+
+The ALGO ask is past the 5× edge as well, so neither edge bounds a passive order. A resting order
+can only show the passive side (a buy far above the market fills at once), and a
+refused order leaves no public trace, so the aggressive edges rest on the gate and on ccxt's error
+string. Shadowbook refuses a buy above 5× the reference and a sell at or below 0.2× of it, and
+admits any passive price.
+
+**Exempt accounts.** Before the band the perp gate calls an exemption test (binary `0x421a520`,
+GOT slot `0x64e5ae8`) that compares the user with eight hard-coded addresses and admits a match
+without the band. Their mainnet `userRole`: HLP `0xdfc2…f303` and its children Strategy A
+`0x0104…703a` and Strategy B `0x31ca…974b` (vaults); `0x7684…9b08` and `0xc64c…18d8` (users);
+`0x07be…c2ad`, `0x93e2…333d`, `0xa150…a0b0` (`missing`). Shadowbook exempts the same eight
+(`policy::PRICE_BAND_EXEMPT`); a paper account can only be one of them by opening it at that
+address. Neither SOL bidder above is on the list, so the exemption does not explain them.
+
 ### 4.2 Maximum order value
 
 [DOCS "Contract specifications"], confirmed by [LIVE] `{"type":"maxMarketOrderNtls"}` →
@@ -294,7 +332,8 @@ cap):
 | 10 – 19 | $2,000,000 | $20,000,000 |
 | < 10 | $500,000 | $5,000,000 |
 
-Limit cap = 10 × market cap [DOCS]. Rejection string UNVERIFIED. Which API orders count as "market"
+Limit cap = 10 × market cap [DOCS]. Rejection string: `Order value too large. Max is $<cap>.`, from
+the node's error table (`exchange.md` 13.3). Which API orders count as "market"
 (only `FrontendMarket`, or any marketable IOC) is UNVERIFIED.
 
 ### 4.3 Open-interest caps
@@ -328,11 +367,13 @@ orders in those coins; a paper account cannot move real OI.
 | Position size limit | "N/A" — no per-address position limit | [DOCS "Contract specifications"] |
 | Position vs leverage | A position's notional may not reach a margin tier whose max leverage is below the user's set leverage: `Order would cause position to exceed margin tier limit at current leverage` (`perpMaxPositionRejected`) | [DOCS]; tiers in section 10 |
 | Builder approvals | 10 active per user | [DOCS "Builder codes"] |
-| `scheduleCancel` | time ≥ now + 5 s; 10 triggers per UTC day | [DOCS] exchange endpoint |
+| `scheduleCancel` | time ≥ now + 5 s; 10 triggers per UTC day; $1,000,000 traded volume | [DOCS] exchange endpoint; volume from a mainnet reply (`exchange.md` 11.6) |
 | Unified / portfolio-margin accounts | 50,000 user actions per day | [DOCS "Account abstraction modes"] |
 
 Rejection string for the open-order cap is UNVERIFIED. Whether the cap counts untriggered trigger
-orders and bracket children is UNVERIFIED.
+orders and bracket children is UNVERIFIED. Shadowbook counts untriggered trigger orders and refuses
+a trigger order (reduce-only or not) and any reduce-only order once 1000 orders are open, even when
+volume has raised the cap above 1000 (test `trigger_orders_are_refused_at_1000_open_orders`).
 
 ---
 
@@ -470,7 +511,7 @@ ordinary fees; "there is no clearance fee on liquidations" [DOCS].
 | Case | Effect [DOCS "Fees"] |
 | --- | --- |
 | Spot | Separate rate columns (table above). Spot volume counts double toward the tier. Fee is charged in the asset received: buyer pays in base token, seller in quote (hence `feeToken`). |
-| Spot pair of two quote assets ("stable pair") | 80% lower taker fee, maker rebate and volume contribution (× 0.2). |
+| Spot pair of two quote assets ("stable pair") | 80% lower taker fee, maker rebate and volume contribution (× 0.2). [LIVE] fills on `@150` USDE/USDC and `@166` USDT0/USDC (2026-12-16): base-tier taker paid 0.00014 (0.0007 × 0.2; 0.0001344 with the referral discount), maker 0.00008 (0.0004 × 0.2), a −0.00001 rebate −0.000002: the positive maker fee is scaled too. Shadowbook scales the spot rate by 0.2 on a pair whose base is the quote of a listed pair; the volume factor is not modelled. |
 | Aligned quote asset | Taker × 0.8, maker rebate × 1.5, +20% volume contribution. |
 | HIP-3 perp | Rate × `scaleIfHip3`, where `deployerFeeScale` comes from `meta` (dex) `universe[i].deployerFeeScale`: `< 1` → `× (1 + scale)`; `≥ 1` → `× (2 × scale)`. With the common `"1.0"` the fee is **2×** the main-dex rate. Rebates are not scaled. |
 | HIP-3 growth mode (`growthMode: "enabled"`) | Fees, rebates and volume contribution × 0.1. All-in baseline taker 0.0045% – 0.009%. |
@@ -600,6 +641,26 @@ annualised = 0.0000125 × 24 × 365 = 10.95%  of notional (the docs' "11.6% APR"
 ```
 
 A short of the same size receives `+0.073961`.
+
+### 8.5a Synthetic funding in replays (Shadowbook)
+
+Live, Shadowbook applies mainnet's own settlements. A websocket recording (`fixtures/ws/*.jsonl`)
+has none, so a replay would charge no funding at all. With `replay_funding` (on by default in a
+replay) the engine computes it for main-dex perps from what it replays:
+
+- On every event, once per 5-second slot, it samples the premium of 8.1 from the visible book:
+  impact prices for 20000 USDC (BTC, ETH) or 6000 USDC (others), averaged over the levels shown
+  (a thinner book averages what it has), against the oracle; the mark, then the mid, stand in
+  when the recording has no `activeAssetCtx`.
+- When the hour ends, `F_hour = (P + clamp(0.0001 − P, ±0.0005)) / 8` from the hour's average,
+  capped at ±0.5%, rounded to 10 decimals. [LIVE] `fundingHistory` (2026-12-16, last 48 hours of BTC, ETH,
+  SOL, kPEPE, VVV, INIT, ZEC): every one of the 336 `fundingRate` values equals this formula
+  applied to the row's `premium` to within 1e-10, so `premium` is the hour's average. An hour without samples pays the interest rate alone,
+  `0.0000125`.
+- The payment is made one minute after the hour (stamped on the hour) and only if no mirrored
+  settlement for that hour arrived by then, so a recording that has settlements keeps them. The
+  position is the one held at that minute, not at the hour itself.
+- HIP-3 perps (deployer funding parameters) and hyperps are not computed.
 
 ### 8.6 Variants
 
@@ -792,18 +853,43 @@ Verified [LIVE] to all printed digits (10 decimals) on standard-mode accounts:
    The maintenance margin is **not returned** in a backstop liquidation.
 4. **ADL.** If an account or isolated position goes negative, opposite-side traders are ranked by
    `(mark_price / entry_price) × (notional_position / account_value)` and closed at the previous
-   mark price [DOCS "Auto-deleveraging"].
+   mark price [DOCS "Auto-deleveraging"]. The counterparty's fill has `dir` `"Auto-Deleveraging"` (no
+   fixture; the spelling nautilus_trader's Hyperliquid adapter parses from mainnet fills).
 
 Docs wording for step 1: "The orders are for the full size of the position" (below the 100k rule).
-For a cross account with several positions, which position goes first is not documented — UNVERIFIED.
+Seen on mainnet [LIVE, 2026-12-16, public `userFills` of the HLP vault's children and of the
+accounts they liquidated, `orderStatus` of the liquidation orders]:
+
+- **Every position at once.** Account `0x4a82…6ee2` held five cross shorts (BTC, ETH, XRP, VVV,
+  ZEC; 25k USDC in all). One liquidation sent five `LiquidationMarket` orders in the same block,
+  consecutive oids in asset-index order (0, 1, 25, 178, 214), each for the whole position, though
+  ETH alone (9568 USDC) would have restored the account. Shadowbook sends every position of the
+  scope, by asset id, in one pass.
+- **20% of a large position:** kPEPE short of 76,962,076 (about 285k USDC): `origSz` 15,392,415,
+  exactly a fifth.
+- **The bound:** `limitPx` is about 1.2× the fill's `markPx` for a buy (BTC 53679 over 44733,
+  PUMP 0.002933 over 0.002443, kPEPE 0.004456 over 0.003711); Shadowbook bounds at ±20% of the
+  mark. The order is `orderType` `"Market"`, `tif` `"LiquidationMarket"`, `reduceOnly` true.
+- **Book liquidation fills** read like any close: `dir` `"Close Short"`, `crossed` true, and the
+  liquidated user pays the taker fee (0.045% on all five orders above).
+- **Backstop fills** carry `method` `"backstop"`, `fee` `"0.0"`, and `dir`
+  `"Liquidated Cross Short"`, `"Liquidated Isolated Long"` and so on, on both sides (the
+  liquidator's fill repeats the liquidated position's description). The liquidated user's side is
+  `crossed` false, the liquidator's true.
+- **Backstop price:** not the mark. Account `0x0b69…26f2` (cross BTC and ETH shorts) was taken at
+  47102.1 over mark 46618.0 and 1459.2 over 1444.2: both 1.010385× the mark. That is the mark
+  moved against the trader by the share of notional the remaining equity covers, so the closes
+  themselves use up the equity and the trader keeps nothing. Shadowbook prices a backstop that
+  way (`policy::backstop_px`, rounded to the price decimals; any rounding residue is written off).
+  A second account (STRK short and ARB long) gave 1.02807× and 0.97173×, close to but not exactly
+  one share, so the venue's split across positions is not fully pinned down. A scope with
+  negative equity is closed at the mark and deleveraged (step 4).
 
 Traces left behind:
 
 - Fills carry a `liquidation` object: `{"liquidatedUser":"0x…","markPx":"84.955","method":"market"}`
   on **both** sides of the fill [LIVE fixture: seen on the maker counterparty]. `method` is
-  `"market"` for book liquidation; `"backstop"` for backstop is UNVERIFIED (recalled).
-- The liquidated user's fill `dir` is expected to read `"Liquidated Cross Long"` /
-  `"Liquidated Isolated Short"` etc. — UNVERIFIED (recalled; not in the fixtures).
+  `"market"` for book liquidation and `"backstop"` for backstop [LIVE, above].
 - The user's open orders are canceled with status `liquidatedCanceled` [DOCS status table].
 - Web-socket `userEvents` has a `liquidation` event (`lid`, `liquidator`, `liquidated_user`,
   `liquidated_ntl_pos`, `liquidated_account_value`) [RS types]; see the ws spec.
@@ -875,7 +961,8 @@ positions it stays inside the position's margin [DOCS].
 Closing trades: `closedPnl = side × (fill px − entryPx) × closed sz`, gross of fees (7.2); the fee
 is reported separately in `fee`. Opening trades: `closedPnl "0.0"`. `dir` values in the fixtures [LIVE]: `"Open Long"`,
 `"Open Short"`, `"Close Long"`, `"Close Short"`, and for spot `"Buy"` / `"Sell"`. A fill that flips
-a position is expected to read `"Long > Short"` / `"Short > Long"` — UNVERIFIED (recalled).
+a position reads `"Long > Short"` / `"Short > Long"` [LIVE: HLP Strategy A's `userFills`,
+2026-12-16, which also show `"Net Child Vaults"` for the parent vault netting its children].
 
 Empty account [LIVE]: all four summary numbers `"0.0"`, `crossMaintenanceMarginUsed "0.0"`,
 `withdrawable "0.0"`, `assetPositions []`.
@@ -942,7 +1029,7 @@ null
 | When exhausted | one request every **10 seconds** |
 | Cancels | separate, larger allowance: `min(limit + 100000, limit × 2)` — cancels still work when orders are throttled |
 | Stale `expiresAfter` | costs 5× (`exchange.md` section 9) |
-| Buying headroom | `reserveRequestWeight` action: 0.0005 USDC per request, paid from the perp balance [DOCS exchange endpoint] |
+| Buying headroom | `reserveRequestWeight` action: 0.0005 USDC per request, paid from the perp balance [DOCS exchange endpoint]; `destination` pays for another existing user |
 | Congestion | block space limited to the previous day's maker share; not relevant to a simulator |
 
 Observable state — `{"type":"userRateLimit","user":…}` [LIVE]:
@@ -965,6 +1052,16 @@ Response when exceeded — third-party capture only [CCXT], shape `status: "err"
 
 UNVERIFIED against a primary source; note `10436 ≈ 10000 + 437.92` rounded down, consistent with
 the cap formula.
+
+Reserved requests (Shadowbook). `reserveRequestWeight` takes `weight × 0.0005` USDC from the
+signer's cross perp balance (first dex) and credits `weight` requests to the signer or to
+`destination`. The info docs define the counters as `nRequestsUsed = max(0, used − reserved)` and
+`nRequestsSurplus = max(0, reserved − used)`; the limit compares `used − reserved` with the cap.
+The action is counted but never throttled, since it is how a throttled address buys its way out
+(`hyperliquid-python-sdk` issue 178 asks for exactly that). A balance that cannot pay, or
+`weight: 0`, answers `Insufficient balance to reserve request weight.` (the node's text,
+`exchange.md` 13.3); a `destination` that is no account answers Shadowbook's own
+`Destination user 0x… does not exist.`
 
 ### 13.3 Open-order caps
 
@@ -1065,9 +1162,10 @@ Closing these needs a testnet capture with a funded throwaway key (same route as
 4. ~~Is an oversized reduce-only order rejected or clipped (2.4)?~~ Clipped (testnet probe P1).
 5. Does the server use the request's `p` for `isMarket: true` triggers, or its own 10% bound (2.3)?
 6. Is the opening fee of an isolated position taken from the isolated margin (11.4)?
-7. Order in which a multi-position cross account is liquidated; `method` value for backstop;
-   liquidated-side `dir` strings (11.3).
-8. `dir` strings for position flips and liquidations (12, 11.3).
+7. Answered 2026-12-16 from mainnet fills (11.3): every position at once by asset id,
+   `"backstop"`, `"Liquidated Cross Long"` style `dir` for backstops only. Still open: the exact
+   split of a multi-position backstop's price shift.
+8. Answered 2026-12-16 (12, 11.3): flips read `"Long > Short"` / `"Short > Long"`.
 9. IP limiter: real bucket size and whether `userRole` really weighs 60 (13.1); `/exchange`
    response under an IP-limit breach.
 10. Funding cap: the docs say 0.5%/hour; never observed binding, so whether it clamps `F_hour`

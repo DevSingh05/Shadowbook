@@ -492,19 +492,42 @@ fn canceling_the_parent_cancels_the_children_and_a_filled_parent_places_them_at_
         matches!(&st[1], PlaceStatus::Error { message, .. } if message == policy::ERR_PARENT_NOT_PLACED)
     );
 
-    // Children must be reduce-only triggers.
-    let (o, _) = h.cmd(
-        A,
-        Command::Order {
-            orders: vec![
-                ioc(BTC, Side::Bid, dec!(59120), dec!(0.1)),
-                ioc(BTC, Side::Ask, dec!(59000), dec!(0.1)),
-            ],
-            grouping: Grouping::NormalTpsl,
-            builder: None,
-        },
-    );
-    assert_eq!(o, CommandOutcome::Error(policy::ERR_TPSL_GROUPING.into()));
+    // Children must be reduce-only triggers, in the main order's asset, on the closing side,
+    // one or two of them; the main order is no trigger (the node's texts).
+    let main = ioc(BTC, Side::Bid, dec!(59120), dec!(0.1));
+    let sl = trig(Side::Ask, dec!(0.1), dec!(58000), Tpsl::Sl, true);
+    let tp = trig(Side::Ask, dec!(0.1), dec!(60000), Tpsl::Tp, true);
+    let mut loose = sl.clone();
+    loose.reduce_only = false;
+    let mut same_side = sl.clone();
+    same_side.side = Side::Bid;
+    let mut eth = sl.clone();
+    eth.coin = ETH.into();
+    for (orders, want) in [
+        (
+            vec![main.clone(), ioc(BTC, Side::Ask, dec!(59000), dec!(0.1))],
+            policy::ERR_TPSL_LEG_TYPE,
+        ),
+        (vec![main.clone(), loose], policy::ERR_TPSL_GROUPING),
+        (vec![main.clone(), same_side], policy::ERR_TPSL_LEG_SIDE),
+        (vec![main.clone(), eth], policy::ERR_TPSL_LEG_ASSET),
+        (vec![sl.clone(), tp.clone()], policy::ERR_TPSL_MAIN_TRIGGER),
+        (
+            vec![main.clone(), sl.clone(), tp.clone(), sl.clone()],
+            policy::ERR_TPSL_COUNT,
+        ),
+        (vec![main], policy::ERR_TPSL_COUNT),
+    ] {
+        let (o, _) = h.cmd(
+            A,
+            Command::Order {
+                orders,
+                grouping: Grouping::NormalTpsl,
+                builder: None,
+            },
+        );
+        assert_eq!(o, CommandOutcome::Error(want.into()));
+    }
 }
 
 // =============================================================================================
@@ -612,13 +635,17 @@ fn isolated_margin_updates_and_refusals() {
     );
     assert_eq!(
         iso_margin(&mut h, A, BTC, dec!(-200)),
-        CommandOutcome::Error(policy::ERR_ISOLATED_MARGIN.into())
+        CommandOutcome::Error(policy::ERR_ISOLATED_MARGIN_REMOVE.into())
+    );
+    assert_eq!(
+        iso_margin(&mut h, A, BTC, dec!(0)),
+        CommandOutcome::Error(policy::ERR_ISOLATED_ZERO.into())
     );
     // 10% of 5911.9 must stay: 395.595 - 591.19 < 0, so even 1 USDC cannot leave... but the
     // requirement is max(initial, 10%) = 591.19 > 395.595 already.
     assert_eq!(
         iso_margin(&mut h, A, BTC, dec!(-1)),
-        CommandOutcome::Error(policy::ERR_ISOLATED_MARGIN.into())
+        CommandOutcome::Error(policy::ERR_ISOLATED_MARGIN_REMOVE.into())
     );
     assert_eq!(
         iso_margin(&mut h, A, BTC, dec!(300)),
@@ -636,7 +663,7 @@ fn isolated_margin_updates_and_refusals() {
     assert_eq!(lev(&mut h, A, BTC, 25, false), CommandOutcome::Default);
     assert_eq!(
         lev(&mut h, A, BTC, 5, false),
-        CommandOutcome::Error(policy::ERR_LEVERAGE_MARGIN.into())
+        CommandOutcome::Error(policy::ERR_LEVERAGE_MARGIN_ISOLATED.into())
     );
     assert_eq!(h.e.leverage_of(A, BTC), 25);
     // Closing returns everything to the cross balance.
@@ -703,6 +730,49 @@ fn isolated_only_assets_default_to_isolated_and_are_strict() {
     assert_eq!(liq.round_dp(10), dec!(0.2150829323));
 }
 
+/// The node's refusals for a leverage the position's margin tier cannot take, and for
+/// `updateIsolatedMargin` on a cross position.
+#[test]
+fn leverage_above_the_position_tier_and_margin_on_a_cross_position_are_refused() {
+    let mut assets = metas();
+    // 10x up to $100 of notional, 3x above.
+    assets.push(asset("TIER", 9, 0, 10, &[(dec!(0), 10), (dec!(100), 3)]));
+    let mut h = H::new();
+    h.ev(MarketEvent::Meta {
+        time_ms: 1500,
+        assets,
+    });
+    h.ev(book(
+        "TIER",
+        1500,
+        &[(dec!(9.99), dec!(1000))],
+        &[(dec!(10), dec!(1000))],
+    ));
+    h.ev(ctx("TIER", 1500, dec!(10), dec!(10)));
+    h.open(A, dec!(1000));
+    assert_eq!(lev(&mut h, A, "TIER", 3, true), CommandOutcome::Default);
+    h.place(A, ioc("TIER", Side::Bid, dec!(10), dec!(15)));
+    assert_eq!(szi(&h, A, "TIER"), dec!(15));
+    // $150 of notional sits in the 3x tier.
+    assert_eq!(
+        lev(&mut h, A, "TIER", 10, true),
+        CommandOutcome::Error(
+            "Max leverage at current position size is 3x. To increase leverage, reduce position size."
+                .into()
+        )
+    );
+    assert_eq!(h.e.leverage_of(A, "TIER"), 3);
+    assert_eq!(lev(&mut h, A, "TIER", 2, true), CommandOutcome::Default);
+    assert_eq!(
+        iso_margin(&mut h, A, "TIER", dec!(5)),
+        CommandOutcome::Error(policy::ERR_NOT_ISOLATED.into())
+    );
+    assert_eq!(
+        iso_margin(&mut h, A, BTC, dec!(5)),
+        CommandOutcome::Error(policy::ERR_NO_ISOLATED_POSITION.into())
+    );
+}
+
 // =============================================================================================
 // Liquidation
 // =============================================================================================
@@ -740,7 +810,9 @@ fn cross_long_is_liquidated_at_the_worked_example_price() {
     assert_eq!(fills.len(), 1);
     let f = &fills[0];
     assert_eq!((f.px, f.sz, f.side), (dec!(49700), dec!(0.1), Side::Ask));
-    assert_eq!(f.dir, "Liquidated Cross Long");
+    // [LIVE] a book liquidation fill reads like any close, with the taker fee.
+    assert_eq!(f.dir, "Close Long");
+    assert!(f.crossed);
     assert_eq!(f.fee, dec!(2.2365));
     assert_eq!(f.closed_pnl, dec!(-941.9));
     assert_eq!(
@@ -793,7 +865,7 @@ fn cross_short_is_liquidated_within_one_mark_update_of_its_liquidation_price() {
         // The first mark beyond the liquidation price liquidates.
         assert_eq!(liqs(&fx).len(), 1, "not liquidated at {m} > {liq}");
         let f = fills_of(&fx).remove(0);
-        assert_eq!((f.px, f.dir.as_str()), (fill_px, "Liquidated Cross Short"));
+        assert_eq!((f.px, f.dir.as_str()), (fill_px, "Close Short"));
         let fee_open = dec!(2.66031);
         let fee_close = (fill_px * dec!(0.1) * dec!(0.00045)).trunc_with_scale(6);
         let left = dec!(1000) - fee_open - dec!(0.1) * (fill_px - dec!(59118)) - fee_close;
@@ -840,14 +912,23 @@ fn a_book_that_cannot_absorb_the_liquidation_hands_it_to_the_backstop() {
     btc_book(
         &mut h,
         2000,
-        &[(dec!(44000), dec!(5))],
+        &[(dec!(39000), dec!(5))],
         &[(dec!(49800), dec!(1))],
     );
-    // Equity 55.439645, maintenance 62.125, two thirds 41.4167: a book liquidation first.
+    // Equity 55.439645, maintenance 62.125, two thirds 41.4167: a book liquidation first. The
+    // only bid is below the 20% bound (39760).
     let fx = mark(&mut h, BTC, 3000, dec!(49700));
     let ev = liqs(&fx).remove(0);
     assert_eq!(ev.method, LiquidationMethod::Backstop);
-    assert_eq!(ev.balance_adjustment, dec!(-55.439645));
+    // The backstop takes the 0.1 at 49700 − 554.39645 = 49145.60355, rounded to 49145.6: the
+    // closing loss overshoots the equity by 0.000355, which is written off.
+    let f = fills_of(&fx).remove(0);
+    assert_eq!(
+        (f.px, f.dir.as_str()),
+        (dec!(49145.6), "Liquidated Cross Long")
+    );
+    assert!(!f.crossed);
+    assert_eq!(ev.balance_adjustment, dec!(0.000355));
     let rejected = updates_of(&fx).into_iter().any(|o| {
         o.status == OrderStatus::MarketOrderNoLiquidityRejected && o.liquidation.is_some()
     });
@@ -892,7 +973,7 @@ fn large_positions_are_liquidated_a_fifth_at_a_time_then_in_full_during_the_cool
 }
 
 #[test]
-fn a_multi_position_cross_account_closes_the_largest_first_and_stops_when_healthy() {
+fn a_multi_position_cross_account_sends_every_position_in_asset_order() {
     let mut h = H::new();
     h.ev(book(
         ETH,
@@ -916,14 +997,15 @@ fn a_multi_position_cross_account_closes_the_largest_first_and_stops_when_health
     let ev = liqs(&fx).remove(0);
     assert_eq!(ev.liquidated_account_value, dec!(84.697145));
     assert_eq!(ev.method, LiquidationMethod::Market);
+    // Closing BTC alone would restore the account, but mainnet sends every position in the
+    // same pass, by asset id (BTC 0, then ETH 1).
     let fills = fills_of(&fx);
-    assert_eq!(fills.len(), 1);
-    assert_eq!(fills[0].coin, BTC);
+    assert_eq!(fills.len(), 2);
+    assert_eq!((fills[0].coin.as_str(), fills[1].coin.as_str()), (BTC, ETH));
+    assert!(fills[0].oid < fills[1].oid);
     assert_eq!(szi(&h, A, BTC), dec!(0));
-    assert_eq!(szi(&h, A, ETH), dec!(1));
-    assert_eq!(h.e.account(A).unwrap().cash, dec!(-1572.550605));
-    let s = h.e.clearinghouse_state(A);
-    assert!(s.cross_margin_summary.account_value >= s.cross_maintenance_margin_used);
+    assert_eq!(szi(&h, A, ETH), dec!(0));
+    assert!(h.e.clearinghouse_state(A).asset_positions.is_empty());
 }
 
 #[test]
@@ -958,7 +1040,7 @@ fn an_isolated_position_is_liquidated_while_the_cross_account_survives() {
     let ev = liqs(&fx).remove(0);
     assert_eq!(ev.isolated_coin.as_deref(), Some(BTC));
     let f = fills_of(&fx).remove(0);
-    assert_eq!(f.dir, "Liquidated Isolated Long");
+    assert_eq!(f.dir, "Close Long");
     assert_eq!(h.status(A, btc_order), OrderStatus::LiquidatedCanceled);
     assert_eq!(h.status(A, eth_order), OrderStatus::Open);
     assert_eq!(szi(&h, A, ETH), dec!(0.1));
@@ -1112,10 +1194,14 @@ fn a_backstop_with_equity_left_goes_to_the_vault_alone() {
     let ev = liqs(&fx).remove(0);
     assert_eq!(ev.method, LiquidationMethod::Backstop);
     assert_eq!(ev.liquidated_account_value, dec!(5.439645));
-    assert_eq!(ev.balance_adjustment, dec!(-5.439645));
+    // The vault takes the long at the mark less the share of notional the equity covers:
+    // 49200 × (1 − 5.439645 / 4920) = 49145.60355, rounded to 49145.6.
+    assert_eq!(ev.balance_adjustment, dec!(0.000355));
     let fills = fills_of(&fx);
     assert_eq!(fills.len(), 1);
-    assert_eq!((fills[0].sz, fills[0].px), (dec!(0.1), dec!(49200)));
+    assert_eq!((fills[0].sz, fills[0].px), (dec!(0.1), dec!(49145.6)));
+    assert_eq!(fills[0].dir, "Liquidated Cross Long");
+    assert_eq!(fills[0].fee, dec!(0));
     assert_eq!(szi(&h, B, BTC), dec!(-0.03));
     assert_eq!(szi(&h, C, BTC), dec!(-0.05));
 }
@@ -1165,7 +1251,19 @@ fn top_up(h: &mut H, account: &str, coin: &str, leverage: Decimal) -> CommandOut
 #[test]
 fn top_up_isolated_margin_targets_a_leverage_at_the_mark() {
     let mut h = H::new();
+    // Only strict-isolated assets take a top-up (the node's `Asset not strict isolated`); BTC is
+    // made one here so the worked numbers stay those of section 11.4.
+    let mut assets = metas();
+    assets[0].only_isolated = true;
+    h.ev(MarketEvent::Meta {
+        time_ms: 1500,
+        assets,
+    });
     h.open(A, dec!(1000));
+    assert_eq!(
+        top_up(&mut h, A, ETH, dec!(10)),
+        CommandOutcome::Error(policy::ERR_NOT_STRICT_ISOLATED.into())
+    );
     assert_eq!(
         top_up(&mut h, A, BTC, dec!(10)),
         CommandOutcome::Error(policy::ERR_NO_ISOLATED_POSITION.into())
@@ -1174,12 +1272,18 @@ fn top_up_isolated_margin_targets_a_leverage_at_the_mark() {
     h.place(A, ioc(BTC, Side::Bid, dec!(59119), dec!(0.1)));
     let used = |h: &H| h.e.clearinghouse_state(A).asset_positions[0].margin_used;
     assert_eq!(used(&h), dec!(295.595));
-    for bad in [dec!(0.5), dec!(41)] {
+    for bad in [dec!(0), dec!(41)] {
         assert_eq!(
             top_up(&mut h, A, BTC, bad),
             CommandOutcome::Error(policy::ERR_INVALID_LEVERAGE.into())
         );
     }
+    // A leverage under 1 is valid (the nktkas SDK's testnet test sends "0.5"): here it asks for
+    // 11823.8 of margin, more than the cross account has.
+    assert_eq!(
+        top_up(&mut h, A, BTC, dec!(0.5)),
+        CommandOutcome::Error(policy::ERR_ISOLATED_MARGIN.into())
+    );
     // 10x at mark 59119: 591.19 needed, 295.595 added from the cross balance.
     assert_eq!(top_up(&mut h, A, BTC, dec!(10)), CommandOutcome::Default);
     assert_eq!(used(&h), dec!(591.19));

@@ -240,7 +240,7 @@ fn spot_builder_fee_is_charged_on_sells_only() {
         },
     );
     assert!(
-        matches!(&o, CommandOutcome::Order(s) if matches!(&s[0], PlaceStatus::Error { message, .. } if message == policy::ERR_BUILDER_FEE)),
+        matches!(&o, CommandOutcome::Order(s) if matches!(&s[0], PlaceStatus::Error { message, .. } if message == policy::ERR_BUILDER_FEE_TOO_HIGH)),
         "{o:?}"
     );
 }
@@ -284,10 +284,8 @@ fn spot_validation_uses_base_size_decimals_and_eight_price_decimals() {
     // Spot has nothing to reduce.
     let mut ro = limit(HYPE, Side::Ask, dec!(80), dec!(1), Tif::Gtc);
     ro.reduce_only = true;
-    assert_eq!(
-        h.err(A, ro),
-        "Reduce only order would increase position. asset=10107"
-    );
+    // Spot has nothing to reduce: the node's own text for it.
+    assert_eq!(h.err(A, ro), "Reduce-only is invalid for spot trading.");
 }
 
 #[test]
@@ -859,4 +857,75 @@ fn taking_one_outcome_side_uses_up_the_mirrored_depth_of_the_other() {
     let (_, fx) = h.place(A, limit("#111", Side::Ask, dec!(0.5), dec!(50), Tif::Ioc));
     let sold: Decimal = fills_of(&fx).iter().map(|f| f.sz).sum();
     assert_eq!(sold, dec!(40));
+}
+
+/// A token traded only against another quote (mainnet: `STHYPE` against `USDH`) is valued
+/// through that quote's USDC pair.
+#[test]
+fn a_token_without_a_usdc_pair_is_valued_through_its_quote() {
+    let mut v = assets();
+    let usdh = token("USDH", 360, 2, 8);
+    v.push(spot("@230", 230, usdh.clone()));
+    let mut sthype = asset("@297", 10297, 2, 1, &[]);
+    sthype.spot = Some(SpotPairMeta {
+        base: token("STHYPE", 400, 2, 8),
+        quote: usdh,
+    });
+    v.push(sthype);
+    let mut h = H::new();
+    h.ev(MarketEvent::Meta {
+        time_ms: 1000,
+        assets: v,
+    });
+    h.ev(book(
+        "@230",
+        1000,
+        &[(dec!(0.999), dec!(1000))],
+        &[(dec!(1.001), dec!(1000))],
+    ));
+    h.ev(book(
+        "@297",
+        1000,
+        &[(dec!(60), dec!(100))],
+        &[(dec!(62), dec!(100))],
+    ));
+    let usdh_px = h.e.token_px("USDH").expect("USDH has a USDC pair");
+    let sthype_px = h.e.token_px("STHYPE").expect("valued through USDH");
+    assert_eq!(sthype_px, h.e.reference_px("@297").unwrap() * usdh_px);
+    assert_eq!(h.e.token_px("NOPE"), None);
+}
+
+/// A pair of two quote tokens pays a fifth of the spot rates (trading-rules 7.4; mainnet fills on
+/// USDT0/USDC charge 0.00014 to a base-tier taker).
+#[test]
+fn a_stable_pair_pays_a_fifth_of_the_spot_fee() {
+    let mut v = assets();
+    let usdt0 = token("USDT0", 268, 2, 8);
+    v.push(spot("@166", 166, usdt0.clone()));
+    let mut rubt = asset("@273", 10273, 2, 1, &[]);
+    rubt.spot = Some(SpotPairMeta {
+        base: token("RUBT", 500, 2, 8),
+        quote: usdt0,
+    });
+    v.push(rubt);
+    let mut h = H::new();
+    h.ev(MarketEvent::Meta {
+        time_ms: 1000,
+        assets: v,
+    });
+    h.ev(book(
+        "@166",
+        1000,
+        &[(dec!(0.9988), dec!(100000))],
+        &[(dec!(0.9989), dec!(100000))],
+    ));
+    h.open(A, dec!(10000));
+    transfer(&mut h, perp(""), Pool::Spot, dec!(2000));
+    let (_, fx) = h.place(
+        A,
+        limit("@166", Side::Bid, dec!(0.9989), dec!(1000), Tif::Ioc),
+    );
+    let f = fills_of(&fx).remove(0);
+    // 1000 USDT0 bought as taker: 1000 × 0.0007 × 0.2 = 0.14 USDT0.
+    assert_eq!((f.fee, f.fee_token.as_str()), (dec!(0.14), "USDT0"));
 }

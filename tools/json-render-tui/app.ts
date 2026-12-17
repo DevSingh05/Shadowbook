@@ -40,10 +40,23 @@ const get = (path: string) => call(path);
 const once = (path: string): Promise<Json> => fetch(`${API}${path}`).then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))));
 let queueRoute = true;
 const info = (body: Json) => post("/info", body);
+/** Routes this server answered 404 to: an older server. They are not asked again. */
+const missing = new Set<string>();
+/** A route that may not exist: null when it is missing or keeps failing (chaos), with retries. */
+async function optional(name: string, path: string): Promise<Json> {
+  if (missing.has(name)) return null;
+  try {
+    return await call(path);
+  } catch (e) {
+    if (String(e).includes("HTTP 404")) missing.add(name);
+    return null;
+  }
+}
 
 const num = (v: unknown, d = 2) =>
   v == null || isNaN(Number(v)) ? "–" : Number(v).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 const signed = (v: number, d = 4) => (isNaN(v) ? "–" : `${v >= 0 ? "+" : ""}${num(v, d)}`);
+const pct = (v: unknown) => `${num(Number(v ?? 0) * 100, 0)}%`;
 const short = (a?: string) => (a ? `${a.slice(0, 8)}…${a.slice(-4)}` : "none");
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
@@ -219,10 +232,12 @@ async function snapshot(user: string | undefined) {
   // A replayed recording only holds some coins; asking the server for the others is slow and fails.
   const held: string[] | null = health.feed?.mode === "replay" ? (health.feed.coins ?? []).map((c: Json) => c.coin ?? c) : null;
   const want = COINS.filter((c) => !held || held.includes(c));
-  const [accounts, chaos, recs, ...raw] = await Promise.all([
+  const [accounts, chaos, recs, boardReply, ...raw] = await Promise.all([
     get("/shadowbook/accounts"),
     get("/shadowbook/chaos").catch(() => null),
     get("/shadowbook/recordings").catch(() => null),
+    // Every window and every sort key comes in each row, so one request serves all orderings.
+    optional("leaderboard", "/shadowbook/leaderboard"),
     // Every coin is polled, not only the one on screen, so its charts have history when you switch to it.
     ...want.map((coin) => info({ type: "l2Book", coin }).catch(() => null)),
   ]);
@@ -251,14 +266,16 @@ async function snapshot(user: string | undefined) {
   });
   if (!Object.keys(books).length) throw new Error("no order book for any of " + COINS.join(", "));
 
-  let st: Json = null, allOrders: Json[] = [], allFills: Json[] = [], queues: Json = null;
+  let st: Json = null, allOrders: Json[] = [], allFills: Json[] = [], queues: Json = null, portfolio: Json = null, rules: Json = null;
   if (user) {
-    [st, allOrders, allFills, queues] = await Promise.all([
+    [st, allOrders, allFills, queues, portfolio, rules] = await Promise.all([
       info({ type: "clearinghouseState", user }),
       info({ type: "frontendOpenOrders", user }),
       info({ type: "userFills", user }),
       // Each order's estimated place in the queue. Older servers do not have this route.
       queueRoute ? once(`/shadowbook/accounts/${user}/queue`).catch(() => ((queueRoute = false), null)) : null,
+      info({ type: "portfolio", user }).catch(() => null),
+      optional("rules", `/shadowbook/accounts/${user}/rules`),
     ]);
     const byOid = new Map<number, Json>((Array.isArray(queues) ? queues : []).map((q: Json) => [q.oid, q.queue]));
     if (Array.isArray(allOrders)) for (const o of allOrders) o.queue = byOid.get(o.oid) ?? null;
@@ -269,7 +286,8 @@ async function snapshot(user: string | undefined) {
     if (st?.marginSummary) push((hist.eq[user] ||= []), Number(st.marginSummary.accountValue));
   }
   // bids, asks, mid, orders and fills are the selected coin's; `focus` fills them in before each draw.
-  return { health, accts, books, user, st, allOrders, allFills, chaos, recs, bids: [] as Json[], asks: [] as Json[], mid: 0, orders: [] as Json[], fills: [] as Json[] };
+  const board: Json[] | null = Array.isArray(boardReply?.leaderboardRows) ? boardReply.leaderboardRows : null;
+  return { health, accts, books, user, st, allOrders, allFills, chaos, recs, board, portfolio, rules, bids: [] as Json[], asks: [] as Json[], mid: 0, orders: [] as Json[], fills: [] as Json[] };
 }
 type Snap = Awaited<ReturnType<typeof snapshot>>;
 
@@ -446,13 +464,17 @@ const kv = (label: string, value: string, w: number) =>
 
 // ---------------------------------------------------------------- tabs
 
+/** Whether any fault injection is switched on. */
+const chaosActive = (ch: Json) =>
+  (ch?.httpErrorRate ?? 0) > 0 || (ch?.lostReplyRate ?? 0) > 0 || (ch?.wsDropSecs ?? 0) > 0 || (ch?.wsErrorFrameRate ?? 0) > 0;
+
 function header(s: Snap, W: number) {
   const feed = s.health.feed ?? {};
-  const live = feed.connected || feed.mode === "replay";
-  const chaosOn = (s.chaos?.settings?.httpErrorRate ?? 0) > 0;
+  const live = feed.connected || feed.state === "idle" || feed.mode === "replay";
+  const chaosOn = chaosActive(s.chaos?.settings);
   const acct = `account ${short(s.user)}`;
   const replay = feed.mode === "replay";
-  const badge = replay ? " ▶ REPLAY " : live ? " ● LIVE " : " ○ RECONNECTING ";
+  const badge = replay ? " ▶ REPLAY " : feed.state === "idle" ? " ○ IDLE " : live ? " ● LIVE " : " ○ RECONNECTING ";
   const soft = BG === P.alert ? mix(P.cream, P.alert, 0.3) : P.mute;
   return hs(
     [
@@ -615,7 +637,7 @@ function fillsTab(s: Snap, W: number, H: number) {
   const cols = (c: string[]) => `${c[0].padEnd(13)}${c[1].padEnd(15)}${c[2].padStart(10)}${c[3].padStart(10)}${c[4].padStart(11)}   `;
   const list = s.fills.slice(0, Math.max(3, H - rows - 10)).map((f: Json) => {
     const buy = f.side === "B", pnl = Number(f.closedPnl);
-    const a = cols([new Date(f.time).toLocaleTimeString(), f.dir, pxf(f.px), String(f.sz), num(Number(f.px) * Number(f.sz), 2)]);
+    const a = cols([new Date(f.time).toISOString().slice(11, 19), f.dir, pxf(f.px), String(f.sz), num(Number(f.px) * Number(f.sz), 2)]);
     return hs(
       [
         t(a.slice(0, 13), { fg: P.mute, size: 13 }),
@@ -638,7 +660,7 @@ function fillsTab(s: Snap, W: number, H: number) {
       title("Trade tape", `fills on the price path · fees ${num(st.feesPaid, 4)} · realized ${signed(st.realized)}`),
       canvas(chart.shapes, rows),
       gap(),
-      t(cols(["time", "direction", "price", "size", "notional"]) + "liquidity".padEnd(14) + "fee".padStart(9) + "closed PnL".padStart(12) + "   order", { fg: P.mute, size: 1 }),
+      t(cols(["time UTC", "direction", "price", "size", "notional"]) + "liquidity".padEnd(14) + "fee".padStart(9) + "closed PnL".padStart(12) + "   order", { fg: P.mute, size: 1 }),
       ...list,
     ],
     {},
@@ -659,7 +681,7 @@ function accountsTab(s: Snap, W: number) {
         ],
         { size: 9, gap: 2 },
       ),
-      title("Paper accounts", "↑ ↓ to select one · the whole dashboard follows it"),
+      title("Paper accounts", "↑ ↓ then Enter picks one · the whole dashboard follows it"),
       add(
         {
           type: "Table",
@@ -687,13 +709,316 @@ function accountsTab(s: Snap, W: number) {
   );
 }
 
+// ---------------------------------------------------------------- many accounts
+
+const WINDOWS = [
+  { value: "day", label: " Day " }, { value: "week", label: " Week " }, { value: "month", label: " Month " }, { value: "allTime", label: " All time " },
+];
+const SORTS = [
+  { value: "pnl", label: " PnL " }, { value: "roi", label: " ROI " }, { value: "vlm", label: " Volume " }, { value: "accountValue", label: " Value " },
+];
+const windowName = (w: string) => (w === "allTime" ? "all time" : `this ${w}`);
+type Ranked = { address: string; name: string | null; value: number; pnl: number; roi: number; vlm: number };
+
+/**
+ * The leaderboard in `window`, ranked by `sort` as the server ranks it (highest first, ties by
+ * address). Each row carries every window, so changing either redraws without a request. A
+ * server without the route gets a ranking by session PnL from /shadowbook/accounts.
+ */
+function ranking(s: Snap, window: string, sort: string): Ranked[] {
+  const rows: Ranked[] = s.board
+    ? s.board.map((r: Json) => {
+        const p = (r.windowPerformances ?? []).find((w: Json) => w[0] === window)?.[1] ?? {};
+        return { address: r.ethAddress, name: r.displayName ?? null, value: Number(r.accountValue), pnl: Number(p.pnl), roi: Number(p.roi), vlm: Number(p.vlm) };
+      })
+    : s.accts.map((a: Json) => ({ address: a.address, name: null, value: Number(a.accountValue), pnl: Number(a.pnl), roi: NaN, vlm: NaN }));
+  const key = (r: Ranked) => {
+    const v = sortKey(r, sort);
+    return Number.isFinite(v) ? v : -Infinity;
+  };
+  return rows.sort((a, b) => key(b) - key(a) || (a.address < b.address ? -1 : a.address > b.address ? 1 : 0));
+}
+const sortKey = (r: Ranked, sort: string) => (sort === "accountValue" ? r.value : sort === "roi" ? r.roi : sort === "vlm" ? r.vlm : r.pnl);
+const nameOf = (r: Ranked | undefined, w = 22) => (r?.name ? r.name.slice(0, w) : short(r?.address));
+const roiText = (roi: number) => (Number.isFinite(roi) ? `${signed(roi * 100, Math.abs(roi) < 0.001 && roi !== 0 ? 4 : 2)}%` : "–");
+
+/** A row of tabs that sits in a horizontal stack: its width is that of its labels. */
+const pickTabs = (id: string, items: { value: string; label: string }[], path: string) =>
+  add({ type: "Tabs", props: { items, value: { $bindState: path }, size: items.reduce((w, x) => w + x.label.length + 2, 2) }, children: [] }, id);
+const windowPicker = (id: string, extra: string[] = []) =>
+  hs([t("Window ", { fg: P.mute, size: 7 }), pickTabs(id, WINDOWS, "/lbWindow"), ...extra], { size: 1 });
+
+/** Bars either side of zero, one per account: green right for profit, red left for loss. */
+function divergingRows(rows: Ranked[], w: number) {
+  const lw = 16, half = Math.floor((w - lw - 1) / 2);
+  const max = Math.max(...rows.map((r) => Math.abs(r.pnl) || 0), 1e-9);
+  return rows.map((r) => {
+    const k = Number.isFinite(r.pnl) ? Math.round((Math.abs(r.pnl) / max) * half) : 0;
+    const neg = r.pnl < 0;
+    return hs(
+      [
+        t(nameOf(r, lw - 1).padEnd(lw), { fg: P.mute, size: lw }),
+        t((neg ? "█".repeat(k) : "").padStart(half), { fg: P.ask, size: half }),
+        t("│", { fg: P.line, size: 1 }),
+        t(!neg ? "█".repeat(k) : "", { fg: P.bid, size: half }),
+      ],
+      { size: 1 },
+    );
+  });
+}
+
+function leaderboardTab(s: Snap, W: number, H: number, window: string, sort: string) {
+  const rows = ranking(s, window, sort);
+  const n = rows.length;
+  const finite = (xs: number[]) => xs.filter(Number.isFinite);
+  const pnls = finite(rows.map((r) => r.pnl));
+  const total = pnls.reduce((a, b) => a + b, 0), vol = finite(rows.map((r) => r.vlm)).reduce((a, b) => a + b, 0);
+  const up = pnls.filter((x) => x > 0).length, down = pnls.filter((x) => x < 0).length;
+  const lead = rows[0];
+  const leadValue = !lead ? "–" : sort === "accountValue" ? num(lead.value, 0) : sort === "roi" ? roiText(lead.roi) : sort === "vlm" ? num(lead.vlm, 0) : signed(lead.pnl, 2);
+  const sortLabel = SORTS.find((x) => x.value === sort)?.label.trim() ?? sort;
+  const tw = Math.floor((W - 6) / 4);
+  const byPnl = [...pnls].sort((a, b) => b - a);
+  const tiles = hs(
+    [
+      tile("Accounts", "on this server", String(n), P.blue, finite(rows.map((r) => r.value)).sort((a, b) => b - a), tw, `${up} up · ${down} down · ${n - up - down} flat ${windowName(window)}`),
+      tile("Total PnL", windowName(window), signed(total, 2), pnlColor(total), byPnl.length ? byPnl : [0], tw, "chart: accounts, best to worst"),
+      tile("Volume", `${windowName(window)} · USDC`, num(vol, 0), P.amber, finite(rows.map((r) => r.vlm)).sort((a, b) => b - a), tw, n ? `${num(vol / n, 0)} per account` : ""),
+      tile("Leader", `by ${sortLabel}`, leadValue, P.cream, finite(rows.map((r) => sortKey(r, sort))), tw, lead ? `${nameOf(lead, 30)} · ${short(lead.address)}` : "no accounts yet"),
+    ],
+    { size: 9, gap: 2 },
+  );
+  const TW = 92, RW = W - TW - 2;
+  const listH = Math.max(4, H - 16);
+  // Every row when they all fit, beside the table; otherwise the best and the worst.
+  const room = listH - 2, all = rows.length <= room;
+  const half = Math.floor((room - 1) / 2);
+  const shown = all ? rows : [...rows.slice(0, half), ...rows.slice(-half)];
+  const table = add(
+    {
+      type: "Table",
+      props: {
+        columns: [
+          { label: "#", width: 4, align: "right" }, { label: "Account", width: 30 }, { label: "Value", width: 13, align: "right" },
+          { label: "PnL", width: 13, align: "right" }, { label: "ROI", width: 10, align: "right" }, { label: "Volume", width: 14, align: "right" },
+        ],
+        rows: rows.map((r, i) => ({
+          value: r.address,
+          cells: [String(i + 1), (r.address === s.user ? "● " : "  ") + (r.name ? `${r.name.slice(0, 14)} ${short(r.address)}` : r.address.slice(0, 26)), num(r.value, 2), signed(r.pnl, 2), roiText(r.roi), num(r.vlm, 0)],
+        })),
+        value: { $bindState: "/selected" },
+        size: Math.min(listH, rows.length + 2),
+      },
+      children: [],
+    },
+    "lb_table",
+  );
+  const note = s.board ? "↑ ↓ then Enter picks one · Account detail shows it" : "this server has no /shadowbook/leaderboard: session PnL from /shadowbook/accounts";
+  return vs(
+    [
+      windowPicker("lb_window", [t("   Sort by ", { fg: P.mute, size: 11 }), pickTabs("lb_sort", SORTS, "/lbSort")]),
+      tiles,
+      gap(),
+      hs(
+        [
+          vs([title(`Leaderboard · ${windowName(window)}`, `by ${sortLabel} · ${note}`), table], { size: TW }),
+          vs(
+            [
+              title(`PnL ${windowName(window)}`, `loss ◀ 0 ▶ profit · ${all ? "every account" : `best ${half} and worst ${half} of ${rows.length}`}`),
+              t("", { size: 1 }),
+              ...(all ? divergingRows(shown, RW) : [...divergingRows(shown.slice(0, half), RW), t("  ⋮", { fg: P.mute, size: 1 }), ...divergingRows(shown.slice(half), RW)]),
+            ],
+            { size: RW },
+          ),
+        ],
+        { gap: 2, size: listH + 1 },
+      ),
+    ],
+    {},
+    "leaderboard",
+  );
+}
+
+/** One portfolio window's series, by time: `[t, value]` pairs as numbers. */
+function portfolioSeries(s: Snap, window: string, key: "accountValueHistory" | "pnlHistory"): [number, number][] {
+  const w = (Array.isArray(s.portfolio) ? s.portfolio : []).find((p: Json) => p[0] === window)?.[1];
+  return (w?.[key] ?? []).map((p: Json) => [Number(p[0]), Number(p[1])] as [number, number]).filter((p: number[]) => p.every(Number.isFinite));
+}
+/** A step curve over time: each column holds the last sample at or before its time. */
+function stepValues(points: [number, number][], w: number) {
+  if (!points.length) return [];
+  const t0 = points[0][0], t1 = points[points.length - 1][0];
+  let i = 0;
+  return Array.from({ length: w }, (_, x) => {
+    const at = t0 + ((t1 - t0) * x) / Math.max(1, w - 1);
+    while (i + 1 < points.length && points[i + 1][0] <= at) i++;
+    return points[i][1];
+  });
+}
+function curveShapes(values: number[], rows: number, color: string) {
+  const h = rows * 2;
+  let lo = Math.min(...values), hi = Math.max(...values);
+  const pad = Math.max((hi - lo) * 0.12, Math.abs(hi) * 1e-6, 0.01);
+  lo -= pad; hi += pad;
+  return { shapes: areaShapes(values.map((v) => Math.round(((hi - v) / (hi - lo)) * (h - 1))), h, color), lo, hi };
+}
+const when = (ms: number) => (Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString().slice(0, 16).replace("T", " ") : "–");
+
+/** A gauge for one challenge rule: how much of the limit is used. */
+function ruleRow(label: string, used: number, limit: number, w: number, good = false) {
+  const frac = clamp(used / limit, 0, 1);
+  const bw = Math.max(4, w - 39), k = Math.round(frac * bw);
+  const color = good ? (frac >= 1 ? P.bid : P.mint) : frac < 0.5 ? P.bid : frac < 0.85 ? P.amber : P.ask;
+  return hs(
+    [
+      t(label.padEnd(16), { fg: P.mute, size: 16 }),
+      t("█".repeat(k), { fg: color, size: k }),
+      t("░".repeat(bw - k), { fg: mix(P.line, P.text, 0.3), size: bw - k }),
+      t(` ${num(Math.max(0, used), 2)} of ${num(limit, 2)}`.padStart(22), { fg: color, bold: true }),
+    ],
+    { size: 1 },
+  );
+}
+
+function challengePanel(s: Snap, w: number) {
+  const r = s.rules?.rules, st = s.rules?.status;
+  if (missing.has("rules")) return [title("Challenge rules", "needs a newer server")];
+  if (!r || !st) {
+    return [
+      title("Challenge rules", "none"),
+      ...prose([`No max daily loss, max drawdown or profit target on this account. POST /shadowbook/accounts/${short(s.user)}/rules {"maxDailyLoss": "500"} starts one.`], w),
+    ];
+  }
+  const badge = st.locked ? " LOCKED · reduce-only " : st.targetReached ? " TARGET REACHED " : " IN CHALLENGE ";
+  const color = st.locked ? P.ask : st.targetReached ? P.bid : P.blue;
+  const lines = [
+    hs([t("Challenge rules  ", { bold: true, fg: P.cream, size: 17 }), t(badge, { bold: true, fg: P.bg, bg: color, size: badge.length })], { size: 1 }),
+    ...(r.maxDailyLoss ? [ruleRow("max daily loss", Number(st.dailyLoss), Number(r.maxDailyLoss), w)] : []),
+    ...(r.maxDrawdown ? [ruleRow("max drawdown", Number(st.drawdown), Number(r.maxDrawdown), w)] : []),
+    ...(r.profitTarget ? [ruleRow("profit target", Number(st.pnl), Number(r.profitTarget), w, true)] : []),
+    t(`equity ${num(st.equity, 2)} · start ${num(st.startEquity, 2)} · peak ${num(st.peakEquity, 2)}`, { fg: P.mute, size: 1 }),
+    t(`day start ${num(st.dayStartEquity, 2)} · pnl ${signed(Number(st.pnl), 2)}`, { fg: P.mute, size: 1 }),
+    t(`since ${when(Number(st.setAt))}${st.targetReachedAt ? ` · target reached ${when(Number(st.targetReachedAt))}` : ""}`, { fg: P.mute, size: 1 }),
+  ];
+  if (st.breach) lines.push(...prose([String(st.breach.message ?? `breached ${st.breach.rule}`)], w).map((id) => ((E[id].props.fg = P.ask), id)));
+  return lines;
+}
+
+function accountTab(s: Snap, W: number, H: number, window: string, sort: string) {
+  const rows = ranking(s, window, sort);
+  const rank = rows.findIndex((r) => r.address === s.user);
+  const me = rows[rank];
+  const values = portfolioSeries(s, window, "accountValueHistory"), pnls = portfolioSeries(s, window, "pnlHistory");
+  const wpnl = pnls.at(-1)?.[1] ?? NaN;
+  const vlm = Number((Array.isArray(s.portfolio) ? s.portfolio : []).find((p: Json) => p[0] === window)?.[1]?.vlm);
+  const tw = Math.floor((W - 6) / 4);
+  const tiles = hs(
+    [
+      tile("Equity", "paper USDC", num(equityOf(s), 2), P.mint, values.map((p) => p[1]), tw, `withdrawable ${num(s.st?.withdrawable, 2)} · margin ${num(s.st?.marginSummary?.totalMarginUsed, 2)}`),
+      tile("PnL", windowName(window), signed(wpnl, 2), pnlColor(wpnl), pnls.map((p) => p[1]), tw, `roi ${roiText(me?.roi ?? NaN)} · deposits are not profit`),
+      tile("Volume", `${windowName(window)} · USDC`, num(vlm, 0), P.amber, fillRate(s.allFills), tw, `${s.allFills.length} ${s.allFills.length === 1 ? "fill" : "fills"} · chart: fills per 10s`),
+      tile("Rank", `of ${rows.length} by ${SORTS.find((x) => x.value === sort)?.label.trim()}`, rank < 0 ? "–" : String(rank + 1), P.blue, rows.map((r) => sortKey(r, sort)).filter(Number.isFinite), tw, me?.name ? `name ${me.name}` : "no display name"),
+    ],
+    { size: 9, gap: 2 },
+  );
+
+  const CW = Math.min(64, Math.floor(W * 0.4)), GW = W - CW - 2;
+  const eqRows = 5;
+  const eqVals = stepValues(values, GW), pnVals = stepValues(pnls, GW);
+  const eq = eqVals.length ? curveShapes(eqVals, eqRows, P.mint) : null;
+  const span0 = values[0]?.[0], span1 = values.at(-1)?.[0];
+  const charts = vs(
+    [
+      title("Equity", eq ? `${windowName(window)} · ${when(span0)} to ${when(span1)} UTC · high ${num(eq.hi, 2)} · low ${num(eq.lo, 2)}` : "no portfolio history"),
+      eq ? canvas(eq.shapes, eqRows) : t("", { size: eqRows }),
+      title("PnL", `${values.length} ${values.length === 1 ? "sample" : "samples"} · one every 15 minutes of exchange time, and now`),
+      area(pnVals.length ? pnVals : [0], GW, 2, Number.isFinite(wpnl) && wpnl < 0 ? P.ask : P.bid),
+    ],
+    { size: GW },
+  );
+  const top = hs([charts, vs(challengePanel(s, CW), { size: CW })], { gap: 2, size: eqRows + 4 });
+
+  const listN = Math.max(3, H - 9 - 9 - eqRows - 6);
+  const third = Math.floor((W - 4) / 3);
+  const positions: Json[] = (s.st?.assetPositions ?? []).map((x: Json) => x.position);
+  const posList = vs(
+    [
+      title(`Positions · ${positions.length}`, "all coins"),
+      t(`${"coin".padEnd(7)}${"size".padStart(9)}${"entry".padStart(10)}${"uPnL".padStart(10)}${"liq".padStart(9)}  lev`, { fg: P.mute, size: 1 }),
+      ...(positions.length ? positions.slice(0, listN).map((p) => {
+        const u = Number(p.unrealizedPnl);
+        return hs([
+          t(String(p.coin).slice(0, 6).padEnd(7), { bold: true, size: 7 }),
+          t(String(p.szi).padStart(9), { fg: Number(p.szi) >= 0 ? P.bid : P.ask, size: 9 }),
+          t(String(p.entryPx ?? "–").padStart(10), { size: 10 }),
+          t(signed(u, 2).padStart(10), { fg: pnlColor(u), bold: true, size: 10 }),
+          t(String(p.liquidationPx ?? "–").padStart(9), { fg: P.mute, size: 9 }),
+          t(`  ${p.leverage?.value ?? "–"}x`, { fg: P.mute }),
+        ], { size: 1 });
+      }) : [t("flat on every coin", { fg: P.mute, size: 1 })]),
+    ],
+    { size: third },
+  );
+  const orderList = vs(
+    [
+      title(`Open orders · ${s.allOrders.length}`, "all coins"),
+      t(`${"coin".padEnd(10)}${"side".padEnd(6)}${"size".padStart(10)}${"price".padStart(12)}  type`, { fg: P.mute, size: 1 }),
+      ...(s.allOrders.length ? s.allOrders.slice(0, listN).map((o: Json) => hs([
+        t(String(o.coin).slice(0, 9).padEnd(10), { bold: true, size: 10 }),
+        t((o.side === "B" ? "buy" : "sell").padEnd(6), { fg: o.side === "B" ? P.bid : P.ask, bold: true, size: 6 }),
+        t(String(o.sz).padStart(10), { size: 10 }),
+        t(String(o.isTrigger ? o.triggerPx : o.limitPx).padStart(12), { size: 12 }),
+        t(`  ${o.orderType}`, { fg: o.isTrigger ? P.violet : P.amber }),
+      ], { size: 1 })) : [t("no resting orders", { fg: P.mute, size: 1 })]),
+    ],
+    { size: third },
+  );
+  const fillList = vs(
+    [
+      title("Recent fills", `${s.allFills.length} on all coins · newest first`),
+      t(`${"time".padEnd(9)}${"coin".padEnd(8)}${"direction".padEnd(13)}${"size".padStart(9)}${"closed PnL".padStart(12)}`, { fg: P.mute, size: 1 }),
+      ...(s.allFills.length ? s.allFills.slice(0, listN).map((f: Json) => {
+        const c = Number(f.closedPnl);
+        return hs([
+          t(new Date(f.time).toISOString().slice(11, 19).padEnd(9), { fg: P.mute, size: 9 }),
+          t(String(f.coin).slice(0, 7).padEnd(8), { bold: true, size: 8 }),
+          t(String(f.dir).slice(0, 12).padEnd(13), { fg: f.side === "B" ? P.bid : P.ask, size: 13 }),
+          t(String(f.sz).padStart(9), { size: 9 }),
+          t(signed(c, 2).padStart(12), { fg: pnlColor(c), bold: c !== 0, size: 12 }),
+        ], { size: 1 });
+      }) : [t("no fills yet", { fg: P.mute, size: 1 })]),
+    ],
+    { size: W - 2 * third - 4 },
+  );
+
+  const agents = accountOf(s)?.agents?.length ?? 0;
+  const who = (me?.name ? `${me.name} · ${s.user}` : s.user ?? "no account") + (agents ? ` · ${agents} agent wallet${agents === 1 ? "" : "s"}` : "");
+  return vs(
+    [
+      windowPicker("ad_window", [t(`   ${who}`, { fg: P.cream, bold: true })]),
+      tiles,
+      gap(),
+      top,
+      gap(),
+      hs([posList, orderList, fillList], { gap: 2, size: listN + 2 }),
+    ],
+    {},
+    "detail",
+  );
+}
+
 function healthTab(s: Snap, W: number, alert: boolean) {
   const f = s.health.feed ?? {}, e = s.health.engine ?? {};
   const ch = s.chaos?.settings ?? {}, inj = s.chaos?.injected ?? {};
   const sessions: Json[] = s.recs?.sessions ?? [];
   const ink = alert ? P.cream : P.text, soft = alert ? mix(P.cream, P.alert, 0.35) : P.mute, good = alert ? P.cream : P.bid;
-  const rate = Math.round((ch.httpErrorRate ?? 0) * 100);
-  const live = f.connected || f.mode === "replay";
+  // The headline fault: the first one switched on.
+  const [rate, line1, line2] =
+    ch.httpErrorRate > 0 ? [Math.round(ch.httpErrorRate * 100), "of HTTP requests answered with a", "mainnet-style error, to test the bot"]
+    : ch.lostReplyRate > 0 ? [Math.round(ch.lostReplyRate * 100), "of orders and cancels carried out but", "answered with an error: did it go through?"]
+    : ch.wsErrorFrameRate > 0 ? [Math.round(ch.wsErrorFrameRate * 100), "of websocket posts get a stray error", "frame first, with no request id"]
+    : [0, "of HTTP requests answered with a", "mainnet-style error, to test the bot"];
+  const live = f.connected || f.state === "idle" || f.mode === "replay";
   const hero = alert ? (rate ? `${rate}%` : "0") : String(f.gaps ?? 0);
   const tw = Math.floor((W - 6) / 4);
   const small = (label: string, value: string) =>
@@ -714,8 +1039,8 @@ function healthTab(s: Snap, W: number, alert: boolean) {
           vs([big(hero, good, 4, 2)], { size: bigWidth(hero, 4) }),
           vs([
             gap(),
-            t(alert ? "of HTTP requests answered with a" : "gaps in the market data feed", { fg: ink, size: 1 }),
-            t(alert ? "mainnet-style error, to test the bot" : `after ${num(f.events, 0)} events`, { fg: soft, size: 1 }),
+            t(alert ? (rate || !ch.wsDropSecs ? line1 : `websockets dropped every ~${ch.wsDropSecs}s`) : "gaps in the market data feed", { fg: ink, size: 1 }),
+            t(alert ? (rate || !ch.wsDropSecs ? line2 : "without a close frame") : `after ${num(f.events, 0)} events`, { fg: soft, size: 1 }),
           ], { size: 60 }),
         ],
         { size: 6, gap: 2 },
@@ -743,11 +1068,26 @@ function healthTab(s: Snap, W: number, alert: boolean) {
       ...Object.entries(s.books).map(([coin, book]) => {
         const status = (f.coins ?? []).find((c: Json) => c.coin === coin);
         const state = f.mode === "replay" ? "recorded" : status?.fresh ? "fresh" : "stale";
-        return t(`${coin.padEnd(10)}${state.padEnd(12)}bid ${book.bids[0].px}    ask ${book.asks[0].px}    ${book.bids.length} × ${book.asks.length} levels`, { fg: state === "stale" ? P.amber : ink, size: 1 });
+        const age = status?.ageMs == null ? "" : `    updated ${num(status.ageMs / 1000, 1)}s ago`;
+        return t(`${coin.padEnd(10)}${state.padEnd(12)}bid ${book.bids[0].px}    ask ${book.asks[0].px}    ${book.bids.length} × ${book.asks.length} levels${age}`, { fg: state === "stale" ? P.amber : ink, size: 1 });
       }),
+      gap(),
+      title("Fault injection", chaosActive(ch) ? "on · POST /shadowbook/chaos {} turns all of it off" : "all off"),
+      t(
+        `http errors ${pct(ch.httpErrorRate)} (${inj.httpErrors ?? 0} sent) · lost replies ${pct(ch.lostReplyRate)} (${inj.lostReplies ?? 0}) · ` +
+          `websocket drops ${ch.wsDropSecs ? `every ~${ch.wsDropSecs}s` : "off"} (${inj.wsDrops ?? 0}) · stray ws error frames ${pct(ch.wsErrorFrameRate)} (${inj.wsErrorFrames ?? 0})`,
+        { fg: chaosActive(ch) ? ink : soft, size: 1 },
+      ),
       gap(),
       title("Server", "connections and workload"),
       t(`feed ${f.mode ?? "–"} · connects ${f.connects ?? 0} · disconnects ${f.disconnects ?? 0} · resubscribes ${f.resubscribes ?? 0} · last error ${f.lastError ?? "none"}`, { fg: soft, size: 1 }),
+      ...(Array.isArray(f.connections)
+        ? [t(
+            f.connections.map((c: Json) => `${c.role} ${c.connected ? "up" : "DOWN"} (${c.connects ?? 0} connects, ${c.connectFailures ?? 0} failed)`).join(" · ") +
+              ` · gaps suppressed by the standby ${f.suppressedGaps ?? 0} · duplicates dropped ${num(f.duplicatesDropped, 0)}`,
+            { fg: f.connections.some((c: Json) => !c.connected) ? P.amber : soft, size: 1 },
+          )]
+        : []),
       t(`engine accounts ${e.accounts ?? 0} · queued commands ${e.pendingCommands ?? 0}`, { fg: soft, size: 1 }),
       t(`flight recorder: ${sessions.length} session(s), recording ${s.recs?.current ?? "–"} · replays end byte-for-byte identical`, { fg: soft, size: 1 }),
       gap(),
@@ -807,6 +1147,9 @@ function helpTab(W: number) {
           "- Book walk (taker): a market or crossing order eats the mirrored book level by level, paying taker fees.",
           "- On Overview, each open order shows ahead~: the engine's estimate of the size in front of it at its price. Green means near the front.",
           "- Queue (maker): a resting order waits behind the size already at its price. The queue shrinks with trades at that price and, by a calibrated share, with cancels. Trades through the price fill it outright.",
+          "# Many bots on one server",
+          "- Leaderboard ranks every account by PnL, ROI, volume or value over a day, week, month or all time. Pick a row and the whole dashboard moves to that account.",
+          "- Account detail shows that account on every coin: equity and PnL curves, positions, orders, fills, and its challenge rules with how much of each limit is used.",
           "# Keys",
           "Tab / Shift+Tab move focus · ← → switch tabs · ↑ ↓ move rows · Space or Enter presses · Ctrl+C quits.",
           "To change coin: press Tab once to reach the BTC / ETH / SOL row, then ← →.",
@@ -824,6 +1167,8 @@ const TABS = [
   { value: "book", label: " Order book " },
   { value: "fills", label: " Fills " },
   { value: "accounts", label: " Accounts " },
+  { value: "leaderboard", label: " Leaderboard " },
+  { value: "detail", label: " Account detail " },
   { value: "health", label: " Health & chaos " },
   { value: "customize", label: " Customize " },
   { value: "help", label: " Help " },
@@ -835,18 +1180,20 @@ const dims = () => ({
 });
 
 /** Builds the spec. Only the open tab is built in full; the others are placeholders. */
-function build(s: Snap, tab: string, metrics: string[], coin: string) {
+function build(s: Snap, { tab, metrics, coin, window, sort }: View) {
   E = {};
   seq = 0;
   focus(s, coin);
   const { W, H } = dims();
-  const chaosOn = (s.chaos?.settings?.httpErrorRate ?? 0) > 0 || !(s.health.feed?.connected || s.health.feed?.mode === "replay");
+  const chaosOn = chaosActive(s.chaos?.settings) || !(s.health.feed?.connected || s.health.feed?.state === "idle" || s.health.feed?.mode === "replay");
   BG = tab === "health" && chaosOn ? P.alert : P.bg;
   header(s, W);
   for (const x of TABS) if (x.value !== tab) t("", {}, x.value);
   if (tab === "book") bookTab(s, W, H);
   else if (tab === "fills") fillsTab(s, W, H);
   else if (tab === "accounts") accountsTab(s, W);
+  else if (tab === "leaderboard") leaderboardTab(s, W, H, window, sort);
+  else if (tab === "detail") accountTab(s, W, H, window, sort);
   else if (tab === "health") healthTab(s, W, chaosOn);
   else if (tab === "customize") customizeTab(W);
   else if (tab === "help") helpTab(W);
@@ -876,11 +1223,17 @@ let last: Snap | null = null;
 let drawn = "";
 let drawing = false;
 let misses = 0;
-let polling = false;
+let polling: Promise<void> | null = null;
+let again = false;
 
-const view = (session: Session) => {
+type View = { tab: string; coin: string; metrics: string[]; window: string; sort: string };
+const view = (session: Session): View => {
   const picked = session.getValue("/metrics");
-  return { tab: String(session.getValue("/tab") ?? "overview"), coin: String(session.getValue("/coin") ?? COINS[0]), metrics: Array.isArray(picked) ? (picked as string[]) : DEFAULT_METRICS };
+  return {
+    tab: String(session.getValue("/tab") ?? "overview"), coin: String(session.getValue("/coin") ?? COINS[0]),
+    metrics: Array.isArray(picked) ? (picked as string[]) : DEFAULT_METRICS,
+    window: String(session.getValue("/lbWindow") ?? "allTime"), sort: String(session.getValue("/lbSort") ?? "pnl"),
+  };
 };
 function draw(session: Session) {
   if (!last || drawing) return;
@@ -888,14 +1241,12 @@ function draw(session: Session) {
   try {
     const v = view(session);
     drawn = JSON.stringify(v);
-    session.dispatch({ type: "spec.set", spec: build(last, v.tab, v.metrics, v.coin) });
+    session.dispatch({ type: "spec.set", spec: build(last, v) });
   } finally {
     drawing = false;
   }
 }
-async function refresh(session: Session) {
-  if (polling) return; // never stack polls when the server is slow
-  polling = true;
+async function poll(session: Session) {
   try {
     const selected = session.getValue("/selected");
     if (typeof selected === "string" && selected.startsWith("0x")) current = selected;
@@ -908,14 +1259,34 @@ async function refresh(session: Session) {
     if (++misses < 8 && last) return;
     last = null;
     session.dispatch({ type: "spec.set", spec: waiting(String(e)) });
-  } finally {
-    polling = false;
   }
 }
-/** Redraw at once when the tab or the picked metrics change, instead of waiting for the next tick. */
+/**
+ * Reads the server and redraws. Polls never stack when the server is slow: a call during a poll
+ * waits for it, and an `urgent` one (another account was selected) polls again right after.
+ */
+function refresh(session: Session, urgent = false): Promise<void> {
+  if (polling) {
+    again ||= urgent;
+    return polling;
+  }
+  polling = (async () => {
+    do {
+      again = false;
+      await poll(session);
+    } while (again);
+  })().finally(() => (polling = null));
+  return polling;
+}
+/**
+ * Redraw at once when the tab, coin, window, sort or picked metrics change, and read the server at
+ * once when another account is selected, instead of waiting for the next tick.
+ */
 const follow = (session: Session) =>
   session.subscribe(() => {
     if (!drawing && last && JSON.stringify(view(session)) !== drawn) draw(session);
+    const selected = session.getValue("/selected");
+    if (typeof selected === "string" && selected.startsWith("0x") && selected !== current) refresh(session, true);
   });
 
 const actions = {
@@ -935,7 +1306,48 @@ const actions = {
   },
 };
 
-const initial = { tab: process.argv[3] ?? "overview", coin: process.env.SB_COIN ?? COINS[0], msg: "", selected: current ?? "", metrics: DEFAULT_METRICS };
+const initial = {
+  tab: process.argv.slice(2).find((a) => !a.startsWith("--")) ?? "overview", coin: process.env.SB_COIN ?? COINS[0], msg: "", selected: current ?? "", metrics: DEFAULT_METRICS,
+  lbWindow: process.env.SB_WINDOW ?? "allTime", lbSort: process.env.SB_SORT ?? "pnl",
+};
+
+/** An xterm 256-colour index as #rrggbb. */
+function xterm(n: number) {
+  const base = ["#000000", "#cd0000", "#00cd00", "#cdcd00", "#0000ee", "#cd00cd", "#00cdcd", "#e5e5e5", "#7f7f7f", "#ff0000", "#00ff00", "#ffff00", "#5c5cff", "#ff00ff", "#00ffff", "#ffffff"];
+  if (n < 16) return base[n];
+  const hex = (v: number) => v.toString(16).padStart(2, "0");
+  if (n >= 232) return "#" + hex(8 + 10 * (n - 232)).repeat(3);
+  const c = n - 16, k = (v: number) => (v ? 55 + 40 * v : 0);
+  return "#" + hex(k(Math.floor(c / 36))) + hex(k(Math.floor(c / 6) % 6)) + hex(k(c % 6));
+}
+/**
+ * The frame as an HTML page, every cell a fixed box with its colours, for screenshots
+ * (`--headless --html`). Block characters are painted as boxes, so they join without gaps.
+ */
+function html(tui: Json, cols: number, rows: number) {
+  const color = (c: Json, fallback: string) => (typeof c === "number" ? xterm(c) : typeof c === "string" && c.startsWith("#") ? c : fallback);
+  const esc = (x: string) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  const lower = " ▁▂▃▄▅▆▇█";
+  const lines: string[] = [];
+  for (let y = 0; y < rows; y++) {
+    let line = "";
+    for (let x = 0; x < cols; x++) {
+      const c = tui.cell(x, y);
+      if (c.text === "") continue;
+      let fg = color(c.fg, P.text), bg = color(c.bg, P.bg);
+      if (c.inverse) [fg, bg] = [bg, fg];
+      const k = lower.indexOf(c.text);
+      let paint = `background:${bg}`, text = c.text;
+      if (k > 0) [paint, text] = [`background:linear-gradient(${bg} ${100 - k * 12.5}%,${fg} 0)`, ""];
+      else if (c.text === "▀") [paint, text] = [`background:linear-gradient(${fg} 50%,${bg} 0)`, ""];
+      else if (c.text === "░" || c.text === "▒") [paint, text] = [`background:${mix(bg, fg, c.text === "░" ? 0.25 : 0.5)}`, ""];
+      line += `<i style="${paint};color:${fg}${c.bold ? ";font-weight:700" : ""}">${esc(text)}</i>`;
+    }
+    lines.push(`<div>${line}</div>`);
+  }
+  return `<!DOCTYPE html><meta charset="utf-8"><style>body{margin:0;background:${P.bg};padding:10px;width:${cols * 10}px}` +
+    `div{height:20px;white-space:pre}i{display:inline-block;width:10px;height:20px;font:normal 16px/20px Menlo,monospace;text-align:center;vertical-align:top;overflow:hidden}</style>${lines.join("")}`;
+}
 
 if (process.argv.includes("--headless")) {
   const cols = Number(process.env.COLS ?? 160), rows = Number(process.env.ROWS ?? 44);
@@ -954,7 +1366,7 @@ if (process.argv.includes("--headless")) {
     await refresh(app.session as Session);
   }
   app.settle();
-  console.log(app.screen().join("\n"));
+  console.log(process.argv.includes("--html") ? html(app.tui as Json, cols, rows) : app.screen().join("\n"));
   process.exit(0);
 } else {
   const app = runTui({ spec: waiting("starting"), state: initial, actions, theme: THEME } as Json);

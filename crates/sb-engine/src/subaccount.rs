@@ -58,7 +58,10 @@ impl Engine {
             .get(master)
             .map_or(Decimal::ZERO, |a| a.cum_vlm);
         if volume < self.config.sub_account_min_volume {
-            return CommandOutcome::Error(policy::ERR_SUB_ACCOUNT_VOLUME.into());
+            return CommandOutcome::Error(policy::err_sub_account_volume(
+                self.config.sub_account_min_volume,
+                volume,
+            ));
         }
         if let Err(e) = self.check_sub_account_name(master, &name, None) {
             return e;
