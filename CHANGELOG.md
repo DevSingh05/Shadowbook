@@ -2,6 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
+- A vault withdrawal the vault's free margin cannot cover first cancels the vault's open orders with status `vaultWithdrawalCanceled`, as the info docs describe; it was refused while orders held the margin.
 - `POST /shadowbook/post-only {secs}` opens a post-only window like the one mainnet runs after a network upgrade: every order but ALO is rejected per order with `Only post-only orders allowed immediately after a network upgrade` (hummingbot issues 6730, 6800), so a bot's handling of it can be tested.
 - Builder fees: `approveBuilderFee` above 1% and an eleventh active approval are refused, `0%` removes an approval, and an order fee above the venue cap answers `Builder fee is too high.`. `approveAgent` refuses a name over 16 characters and the signer's own address with the node's texts.
 - `reserveRequestWeight` works: 0.0005 USDC per request from the perp balance, for the signer or an existing `destination`, offsetting `nRequestsUsed` and showing in `nRequestsSurplus`; it is never throttled, so a rate-limited bot can buy its way out (python-sdk issue 178). It answered `not supported` before.

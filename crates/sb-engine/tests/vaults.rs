@@ -333,3 +333,41 @@ fn usd_zero_withdraws_everything() {
         policy::ERR_INVALID_AMOUNT
     );
 }
+
+/// A withdrawal the vault's free margin cannot cover first cancels the vault's open orders
+/// (`vaultWithdrawalCanceled`, info-endpoint docs), then pays.
+#[test]
+fn a_withdrawal_cancels_the_vaults_orders_to_free_margin() {
+    let mut h = H::new();
+    h.open(A, dec!(5000));
+    h.open(B, dec!(5000));
+    assert_eq!(create(&mut h, A, dec!(1000)), CommandOutcome::Default);
+    assert_eq!(
+        transfer(&mut h, B, true, dec!(1000)),
+        CommandOutcome::Default
+    );
+    let (o, _) = h.cmd(
+        V,
+        Command::UpdateLeverage {
+            coin: BTC.into(),
+            is_cross: true,
+            leverage: 10,
+        },
+    );
+    assert_eq!(o, CommandOutcome::Default);
+    // 0.3 BTC at 50000 at 10x holds 1500 of the vault's 2000.
+    let oid = h.resting(V, limit(BTC, Side::Bid, dec!(50000), dec!(0.3), Tif::Gtc));
+    assert!(h.e.vault_releasable(V) < dec!(1000));
+    at(&mut h, 1000 + DAY, dec!(59119));
+    let before = cash(&h, B);
+    assert_eq!(
+        transfer(&mut h, B, false, dec!(1000)),
+        CommandOutcome::Default
+    );
+    assert_eq!(cash(&h, B) - before, dec!(1000));
+    assert_eq!(h.status(V, oid), OrderStatus::VaultWithdrawalCanceled);
+    assert_eq!(
+        h.e.historical_orders(V, 1)[0].status,
+        OrderStatus::VaultWithdrawalCanceled
+    );
+}

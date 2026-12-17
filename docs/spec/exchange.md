@@ -849,9 +849,11 @@ pages, read 2026-12-16); action shapes from [PY] and [TS].
   mainnet treats `usd` as gross or net is not documented.)
 - **Leader floor.** "You must maintain ≥5% of the vault at all times" [DOCS]: a leader withdrawal
   that would leave less is refused.
-- **Free margin.** Mainnet closes positions to free margin for a withdrawal [DOCS]; Shadowbook
-  refuses a withdrawal larger than the vault's transferable USDC and the leader must reduce first.
-  `alwaysCloseOnWithdraw` is stored and reported only.
+- **Free margin.** Mainnet closes positions to free margin for a withdrawal [DOCS]. Shadowbook
+  first cancels the vault's open orders with status `vaultWithdrawalCanceled` ("Vaults only.
+  Canceled due to a user's withdrawal from vault", info-endpoint docs; also a `nonUserCancel`),
+  then refuses a withdrawal still larger than the vault's transferable USDC: the leader must
+  reduce positions. `alwaysCloseOnWithdraw` is stored and reported only.
 - **Settings and payouts.** `vaultModify {vaultAddress, allowDeposits, alwaysCloseOnWithdraw}`
   (`null` keeps a setting) and `vaultDistribute {vaultAddress, usd}` [TS], leader only (`Only leader
   can perform this vault action.`: [TS]'s test asserts the text, the node table adds the period). A distribution pays every holder in

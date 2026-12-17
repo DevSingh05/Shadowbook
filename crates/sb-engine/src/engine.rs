@@ -1410,7 +1410,7 @@ impl Engine {
                 vault,
                 is_deposit,
                 amount,
-            } => self.vault_transfer(account, &vault, is_deposit, amount),
+            } => self.vault_transfer(account, &vault, is_deposit, amount, fx),
             Command::VaultModify {
                 vault,
                 allow_deposits,

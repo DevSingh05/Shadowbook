@@ -879,7 +879,7 @@ pub fn top_up_amount(notional: Usd, equity: Usd, leverage: Decimal) -> Usd {
 /// Whether an order update goes out as a `userEvents` `nonUserCancel` `{coin, oid}`: every
 /// status that names a system cancel (`marginCanceled`, `selfTradeCanceled`, `scheduledCancel`,
 /// `liquidatedCanceled`, `openInterestCapCanceled`, `delistedCanceled`,
-/// `siblingFilledCanceled`), except `reduceOnlyCanceled`: a testnet capture saw the fill that
+/// `siblingFilledCanceled`, `vaultWithdrawalCanceled`), except `reduceOnlyCanceled`: a testnet capture saw the fill that
 /// closed the position on `userEvents` and the cancel only on `orderUpdates` (tickwright probe
 /// P2b, 2026-10-06). Plain `canceled` is excluded, so the
 /// [`POSITION_TPSL_FLAT_STATUS`] cancel and a partial IOC's remainder are not reported. Which
@@ -895,6 +895,7 @@ pub fn non_user_cancel(status: OrderStatus) -> bool {
             | OrderStatus::OpenInterestCapCanceled
             | OrderStatus::DelistedCanceled
             | OrderStatus::SiblingFilledCanceled
+            | OrderStatus::VaultWithdrawalCanceled
     )
 }
 
