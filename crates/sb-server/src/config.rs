@@ -180,6 +180,10 @@ pub struct ServerConfig {
     /// Charge mainnet's 10000 USDC `createVault` fee (vault leader docs). Off by default: a
     /// fresh paper account would spend most of its balance on it.
     pub vault_create_fee: bool,
+    /// In a replay, settle hourly funding computed from the replayed book for hours the
+    /// recording has no settlement for (trading-rules 8.1). On by default; live runs mirror
+    /// mainnet's settlements and never compute their own.
+    pub replay_funding: bool,
     /// Share of unexplained level shrinkage assumed to be ahead of a resting paper order.
     pub cancel_share: Decimal,
     /// Fraction of each level unavailable to large takers in the optional stress model.
@@ -268,6 +272,7 @@ impl Default for ServerConfig {
             address_rate_limit: true,
             sub_account_volume_requirement: false,
             schedule_cancel_volume_requirement: false,
+            replay_funding: true,
             vault_create_fee: false,
             cancel_share: Decimal::new(5, 1),
             impact_share: Decimal::ZERO,

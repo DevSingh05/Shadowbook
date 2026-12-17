@@ -675,6 +675,46 @@ pub fn round_fee(fee: Usd) -> Usd {
     fee.round_dp_with_strategy(6, RoundingStrategy::ToZero)
 }
 
+// Synthetic funding (trading-rules 8.1), for replays whose recording has no settlements.
+
+/// Interest component of the 8-hour rate: "0.01% every 8 hours".
+pub const FUNDING_INTEREST_8H: Decimal = dec!(0.0001);
+/// `clamp(interest − P, −0.0005, 0.0005)`.
+pub const FUNDING_CLAMP_8H: Decimal = dec!(0.0005);
+/// "Funding on Hyperliquid is capped at 0.5%/hour".
+pub const FUNDING_CAP_HOURLY: Decimal = dec!(0.005);
+/// "The premium is sampled every 5 seconds and averaged over the hour."
+pub const PREMIUM_SAMPLE_MS: u64 = 5_000;
+/// A synthetic settlement waits this long after the hour for a mirrored one (live settlements
+/// arrive tens of milliseconds after it) and is skipped when one came.
+pub const SYNTHETIC_FUNDING_GRACE_MS: u64 = 60_000;
+
+/// Impact notional for the premium: 20000 USDC for BTC and ETH, 6000 for every other asset
+/// (contract specifications docs).
+pub fn impact_notional(coin: &str) -> Decimal {
+    if coin == "BTC" || coin == "ETH" {
+        dec!(20000)
+    } else {
+        dec!(6000)
+    }
+}
+
+/// One premium sample: `(max(impact_bid − oracle, 0) − max(oracle − impact_ask, 0)) / oracle`.
+pub fn premium_sample(impact_bid: Px, impact_ask: Px, oracle: Px) -> Decimal {
+    ((impact_bid - oracle).max(Decimal::ZERO) - (oracle - impact_ask).max(Decimal::ZERO)) / oracle
+}
+
+/// The hourly rate from the hour's average premium: `(P + clamp(0.0001 − P, ±0.0005)) / 8`,
+/// capped at 0.5% and printed with at most 10 decimals (live `fundingHistory`).
+pub fn hourly_funding_rate(avg_premium: Decimal) -> Decimal {
+    let f8 = avg_premium
+        + (FUNDING_INTEREST_8H - avg_premium).clamp(-FUNDING_CLAMP_8H, FUNDING_CLAMP_8H);
+    (f8 / Decimal::from(8))
+        .clamp(-FUNDING_CAP_HOURLY, FUNDING_CAP_HOURLY)
+        .round_dp_with_strategy(10, RoundingStrategy::MidpointAwayFromZero)
+        .normalize()
+}
+
 /// Funding payment rounding (section 8.4: `usdc` has 6 decimals; the worked example rounds
 /// `0.073960875` to `0.073961`, i.e. to nearest).
 pub fn round_funding(usdc: Usd) -> Usd {

@@ -621,6 +621,24 @@ annualised = 0.0000125 × 24 × 365 = 10.95%  of notional (the docs' "11.6% APR"
 
 A short of the same size receives `+0.073961`.
 
+### 8.5a Synthetic funding in replays (Shadowbook)
+
+Live, Shadowbook applies mainnet's own settlements. A websocket recording (`fixtures/ws/*.jsonl`)
+has none, so a replay would charge no funding at all. With `replay_funding` (on by default in a
+replay) the engine computes it for main-dex perps from what it replays:
+
+- On every event, once per 5-second slot, it samples the premium of 8.1 from the visible book:
+  impact prices for 20000 USDC (BTC, ETH) or 6000 USDC (others), averaged over the levels shown
+  (a thinner book averages what it has), against the oracle; the mark, then the mid, stand in
+  when the recording has no `activeAssetCtx`.
+- When the hour ends, `F_hour = (P + clamp(0.0001 − P, ±0.0005)) / 8` from the hour's average,
+  capped at ±0.5%, rounded to 10 decimals. An hour without samples pays the interest rate alone,
+  `0.0000125`.
+- The payment is made one minute after the hour (stamped on the hour) and only if no mirrored
+  settlement for that hour arrived by then, so a recording that has settlements keeps them. The
+  position is the one held at that minute, not at the hour itself.
+- HIP-3 perps (deployer funding parameters) and hyperps are not computed.
+
 ### 8.6 Variants
 
 | Market | Difference | Source |

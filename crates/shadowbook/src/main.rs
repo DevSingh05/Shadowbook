@@ -214,6 +214,7 @@ Config file (TOML), every key optional:
   sub_account_volume_requirement = false  # createSubAccount needs $100k traded, as on mainnet
   schedule_cancel_volume_requirement = false  # scheduleCancel needs $1M traded, as on mainnet
   vault_create_fee = false         # createVault charges mainnet's 10000 USDC fee
+  replay_funding = true            # replays compute hourly funding the recording lacks
   admin_token = \"...\"            # admin API from any address with Authorization: Bearer
   [chaos]                          # fault injection, all off by default
   http_error_rate = 0.02           # share of requests answered 429 / 502, unprocessed
@@ -408,6 +409,10 @@ struct ServeArgs {
     #[arg(long, action = ArgAction::SetTrue)]
     vault_create_fee: bool,
 
+    /// In a replay, do not compute hourly funding for hours the recording has no settlement for.
+    #[arg(long, action = ArgAction::SetTrue)]
+    no_replay_funding: bool,
+
     /// Use one upstream websocket instead of a primary and a warm standby.
     #[arg(long, action = ArgAction::SetTrue)]
     single_connection: bool,
@@ -544,6 +549,9 @@ fn build_config(args: &ServeArgs) -> anyhow::Result<ServerConfig> {
     }
     if args.vault_create_fee {
         cfg.vault_create_fee = true;
+    }
+    if args.no_replay_funding {
+        cfg.replay_funding = false;
     }
     if args.single_connection {
         cfg.feed_standby = false;
