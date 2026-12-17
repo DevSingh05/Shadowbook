@@ -1056,7 +1056,7 @@ fn builder_fee_is_charged_on_top_and_recorded() {
         },
     );
     assert!(
-        matches!(&o, CommandOutcome::Order(s) if matches!(&s[0], PlaceStatus::Error { message, .. } if message == policy::ERR_BUILDER_FEE))
+        matches!(&o, CommandOutcome::Order(s) if matches!(&s[0], PlaceStatus::Error { message, .. } if message == policy::ERR_BUILDER_FEE_TOO_HIGH))
     );
 }
 

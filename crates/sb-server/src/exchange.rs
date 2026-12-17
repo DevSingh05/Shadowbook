@@ -563,13 +563,16 @@ async fn user_signed(
             };
             let agent = agent.as_str().to_string();
             if agent == account {
-                return err("An account cannot be its own agent.");
+                return err(eng::policy::ERR_AGENT_IS_USER);
             }
             let raw_name = a.agent_name.unwrap_or_default();
             let (name, valid_until) = match raw_name.split_once(" valid_until ") {
                 Some((n, t)) => (n.to_string(), t.trim().parse::<u64>().ok()),
                 None => (raw_name, None),
             };
+            if name.chars().count() > eng::policy::AGENT_NAME_MAX_CHARS {
+                return err(eng::policy::ERR_AGENT_NAME);
+            }
             if agent == ZERO_ADDRESS {
                 // Approving the zero address deregisters the agent of that name (the unnamed one
                 // for an empty name). What the Hyperliquid UI sends to remove an API wallet;
@@ -631,10 +634,27 @@ async fn user_signed(
             else {
                 return err("Invalid max fee rate.");
             };
-            state
-                .registry()
+            // At most the spot cap (1%), the larger of the two venue caps.
+            if tenths > u64::from(eng::policy::MAX_BUILDER_FEE_SPOT) {
+                return err(eng::policy::ERR_BUILDER_FEE_TOO_HIGH);
+            }
+            let key = format!("{account}|{}", builder.as_str());
+            let mut reg = state.registry();
+            if tenths == 0 {
+                reg.builder_fees.remove(&key);
+                return Reply::json(&ExchangeResponse::default_ok());
+            }
+            let prefix = format!("{account}|");
+            let active = reg
                 .builder_fees
-                .insert(format!("{account}|{}", builder.as_str()), tenths);
+                .iter()
+                .filter(|(k, v)| k.starts_with(&prefix) && **v > 0)
+                .count();
+            if !reg.builder_fees.contains_key(&key) && active >= eng::policy::MAX_BUILDER_APPROVALS
+            {
+                return err(eng::policy::ERR_TOO_MANY_BUILDERS);
+            }
+            reg.builder_fees.insert(key, tenths);
             Reply::json(&ExchangeResponse::default_ok())
         }
         UserSignedAction::UsdClassTransfer(a) => {

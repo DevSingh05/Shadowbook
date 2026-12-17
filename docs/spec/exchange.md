@@ -657,6 +657,11 @@ Refusals [NODE]:
 `agentAddress` is sent **checksummed** by [PY] (it is typed `address`, so casing does not matter for
 the signature). `agentName` spellings: see 7.3. Rules: 7.3.
 
+Refusals [NODE] (13.3): a name over 16 characters answers
+`Extra agent name must be between 1 and 16 characters long.`; the signer's own address answers
+`Cannot use existing user address as agent`. Shadowbook does not refuse other addresses that hold a
+paper account, since it opens accounts for unknown signers more readily than mainnet does.
+
 ### 11.11 `approveBuilderFee` (user-signed)
 
 ```json
@@ -669,6 +674,14 @@ the signature). `agentName` spellings: see 7.3. Rules: 7.3.
 the builder needs ≥ 100 USDC perps account value, max 10 active approvals per user, perps cap 0.1%,
 spot cap 1%. `/info {"type":"maxBuilderFee","user","builder"}` returns a bare JSON number in tenths
 of a basis point — `0` when not approved [LIVE].
+
+Shadowbook enforces (texts [NODE], 13.3): a `maxFeeRate` above 1% answers
+`Builder fee is too high.`; an eleventh active approval answers
+`Too many builders approved. Remove a builder by calling approve with max fee of 0.`, and a max
+fee of `0%` removes one. An order whose `f` is above the venue cap (100 on perps, 1000 on spot)
+is rejected per order with `Builder fee is too high.` (it was `Builder fee has not been
+approved.`). The builder's 100 USDC is not checked: builders are mainnet addresses with no paper
+account.
 
 ### 11.12 Other actions (shape only; not required for v1)
 

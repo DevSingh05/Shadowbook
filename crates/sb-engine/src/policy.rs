@@ -59,6 +59,21 @@ pub const ERR_DUPLICATE_CLOID: &str = "Client order id is already in use by an o
 pub const ERR_TOO_MANY_OPEN_ORDERS: &str = "Too many open orders.";
 /// Builder fee above the cap. Recalled string (`exchange.md` 13.2).
 pub const ERR_BUILDER_FEE: &str = "Builder fee has not been approved.";
+/// A builder fee above the venue's cap (0.1% perps, 1% spot), on an order or in
+/// `approveBuilderFee`. [NODE]
+pub const ERR_BUILDER_FEE_TOO_HIGH: &str = "Builder fee is too high.";
+/// `approveAgent` naming the signer itself. [NODE]
+pub const ERR_AGENT_IS_USER: &str = "Cannot use existing user address as agent";
+/// Longest agent name (the `nktkas/hyperliquid` SDK validates the same 16).
+pub const AGENT_NAME_MAX_CHARS: usize = 16;
+/// An agent name over [`AGENT_NAME_MAX_CHARS`]. [NODE]
+pub const ERR_AGENT_NAME: &str = "Extra agent name must be between 1 and 16 characters long.";
+/// "Each user can have a maximum of 10 active builder code approvals at a time" (docs: builder
+/// codes).
+pub const MAX_BUILDER_APPROVALS: usize = 10;
+/// An eleventh active builder approval. [NODE]
+pub const ERR_TOO_MANY_BUILDERS: &str =
+    "Too many builders approved. Remove a builder by calling approve with max fee of 0.";
 // TP/SL groupings (`exchange.md` 12.5): whole-request refusals, texts from the node's error
 // table ([NODE], see the leverage block below).
 /// A TP/SL leg that is not reduce-only. [NODE]

@@ -1671,7 +1671,7 @@ impl Engine {
                 return Err(RejectReason::MinTradeSpotNtl(pair.quote.name.clone()));
             }
             if builder.is_some_and(|b| b.fee > policy::MAX_BUILDER_FEE_SPOT) {
-                return Err(RejectReason::BuilderFee);
+                return Err(RejectReason::BuilderFeeTooHigh);
             }
             return Ok(());
         }
@@ -1695,7 +1695,7 @@ impl Engine {
             return Err(RejectReason::MaxOrderValue { cap });
         }
         if builder.is_some_and(|b| b.fee > policy::MAX_BUILDER_FEE_PERP) {
-            return Err(RejectReason::BuilderFee);
+            return Err(RejectReason::BuilderFeeTooHigh);
         }
         Ok(())
     }

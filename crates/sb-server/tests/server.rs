@@ -570,6 +570,28 @@ async fn agent_wallet_trades_for_its_master() {
     let r = t.exchange(&agent.user_signed(approve, n)).await;
     assert_eq!(r["status"], "err");
 
+    // The node's refusals for a 17-character name and for the master itself.
+    for (address, name, want) in [
+        (
+            Wallet::new(9, Source::Testnet).address,
+            "seventeen-chars-x",
+            "Extra agent name must be between 1 and 16 characters long.",
+        ),
+        (
+            master.address.clone(),
+            "self",
+            "Cannot use existing user address as agent",
+        ),
+    ] {
+        let n = nonce();
+        let approve = json!({
+            "type": "approveAgent", "hyperliquidChain": "Testnet", "signatureChainId": "0x66eee",
+            "agentAddress": address, "agentName": name, "nonce": n,
+        });
+        let r = t.exchange(&master.user_signed(approve, n)).await;
+        assert_eq!(r, json!({"status": "err", "response": want}));
+    }
+
     // An agent registered through the admin API works the same way.
     let other = Wallet::new(8, Source::Mainnet);
     let r = t
@@ -881,6 +903,37 @@ async fn builder_fields_are_accepted_unless_strict() {
     );
     let r = t.exchange(&w.l1(with_builder())).await;
     assert!(statuses(&r)[0]["filled"].is_object(), "{r}");
+
+    // Above the 1% spot cap, and an eleventh active builder (docs: "a maximum of 10 active
+    // builder code approvals"); a max fee of 0 removes one (the node's texts).
+    let approve = |rate: &str, b: String| {
+        let n = nonce();
+        let a = json!({"type": "approveBuilderFee", "hyperliquidChain": "Testnet",
+            "signatureChainId": "0x66eee", "maxFeeRate": rate, "builder": b, "nonce": n});
+        w.user_signed(a, n)
+    };
+    let e = |s: &str| json!({"status": "err", "response": s});
+    let ok = json!({"status": "ok", "response": {"type": "default"}});
+    assert_eq!(
+        t.exchange(&approve("1.001%", builder.into())).await,
+        e("Builder fee is too high.")
+    );
+    let others: Vec<String> = (1..=10).map(|i| format!("0x{i:040x}")).collect();
+    for b in &others[..9] {
+        assert_eq!(t.exchange(&approve("0.01%", b.clone())).await, ok);
+    }
+    assert_eq!(
+        t.exchange(&approve("0.01%", others[9].clone())).await,
+        e("Too many builders approved. Remove a builder by calling approve with max fee of 0.")
+    );
+    assert_eq!(t.exchange(&approve("0%", others[0].clone())).await, ok);
+    assert_eq!(t.exchange(&approve("0.01%", others[9].clone())).await, ok);
+    // An order's fee above the 0.1% perp cap, though the user approved 1% (the spot cap).
+    assert_eq!(t.exchange(&approve("1%", builder.into())).await, ok);
+    let mut a = with_builder();
+    a["builder"]["f"] = json!(101);
+    let r = t.exchange(&w.l1(a)).await;
+    assert_eq!(statuses(&r)[0]["error"], "Builder fee is too high.", "{r}");
 }
 
 #[tokio::test]

@@ -512,6 +512,8 @@ pub enum RejectReason {
     DuplicateCloid,
     TooManyOpenOrders,
     BuilderFee,
+    /// A builder fee above the venue's cap.
+    BuilderFeeTooHigh,
     /// A trigger order whose condition already holds at the current mark price.
     BadTriggerPx,
     /// A server-side market order (triggered TP/SL) found no liquidity within its bound.
@@ -567,6 +569,7 @@ impl RejectReason {
             Self::DuplicateCloid => policy::ERR_DUPLICATE_CLOID.into(),
             Self::TooManyOpenOrders => policy::ERR_TOO_MANY_OPEN_ORDERS.into(),
             Self::BuilderFee => policy::ERR_BUILDER_FEE.into(),
+            Self::BuilderFeeTooHigh => policy::ERR_BUILDER_FEE_TOO_HIGH.into(),
             Self::BadTriggerPx => "Invalid TP/SL price.".into(),
             Self::MarketOrderNoLiquidity => "No liquidity available for market order.".into(),
             Self::ParentNotPlaced => policy::ERR_PARENT_NOT_PLACED.into(),
