@@ -290,7 +290,7 @@ Data frames use `"channel":"user"`. `data` is an object with exactly one key:
 {"channel":"userFills","data":{"user":"0x010461c1...703a","fills":[{"coin":"kFLOKI","px":"0.016154","sz":"987.0","side":"A","time":1795215567660,"startPosition":"1487906.0","dir":"Close Long","closedPnl":"-1.349229","hash":"0x033a...039d","oid":612015799376,"crossed":true,"fee":"0.002295","tid":668683271834815,"feeToken":"USDC","twapId":null}]}}
 ```
 
-- Fill row keys in order: `coin, px, sz, side, time, startPosition, dir, closedPnl, hash, oid, crossed, fee, tid, feeToken, twapId`. `twapId` is always present (`null` for ordinary fills). `cloid`, `builderFee`, `liquidation` appear only when applicable (as in `/info` `userFills`; not observed on WS, **UNVERIFIED**).
+- Fill row keys in order: `coin, px, sz, side, time, startPosition, dir, closedPnl, hash, oid, crossed, fee, tid, feeToken, twapId`. `twapId` is always present (`null` for ordinary fills). `builderFee` (right after `fee`), `cloid` and `liquidation` (between `tid` and `feeToken`) appear only when applicable, as in `/info` `userFills` (that order seen live on `/info`; on WS **UNVERIFIED**).
 - Snapshot: recent fills oldest first. An active account returned 30 rows, quieter accounts 2 and 6; the cap looks like 30 but the selection rule is **UNVERIFIED**. An account with no fills gets `"fills":[]`.
 - The snapshot frame is sent even when empty. Streaming frames have no `isSnapshot` key.
 - `aggregateByTime:true` is accepted and echoed.

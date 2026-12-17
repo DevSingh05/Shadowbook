@@ -396,7 +396,8 @@ pub struct FillLiquidation {
 }
 
 /// One fill: rows of `userFills`, `userFillsByTime`, and of the websocket `userFills` and `user`
-/// channels. Field order is the wire order, with the optional keys between `tid` and `feeToken`.
+/// channels. Field order is the wire order: optional `builderFee` after `fee`, optional `cloid`
+/// and `liquidation` between `tid` and `feeToken`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Fill {
@@ -422,8 +423,12 @@ pub struct Fill {
     pub oid: u64,
     /// `true` when the user was the taker.
     pub crossed: bool,
-    /// Fee in `fee_token`; negative for rebates.
+    /// Fee in `fee_token`, the builder fee included; negative for rebates.
     pub fee: Num,
+    /// The builder's share of `fee`; absent when zero. Mainnet puts it right after `fee`
+    /// (live fills, 2026-12-16).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builder_fee: Option<Num>,
     /// Trade id.
     pub tid: u64,
     /// Client order id; absent when the order had none.
@@ -432,9 +437,6 @@ pub struct Fill {
     /// Present on liquidation fills only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub liquidation: Option<FillLiquidation>,
-    /// Builder fee; absent when zero.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub builder_fee: Option<Num>,
     /// Token the fee was charged in.
     pub fee_token: String,
     /// TWAP id; always present, `null` for ordinary fills.

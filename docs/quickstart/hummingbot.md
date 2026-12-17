@@ -70,4 +70,5 @@ Known gaps, from the compat run:
 
 - The full CLI (`bin/hummingbot.py`) needs the complete dependency set from Hummingbot's `setup.py`, which `setup_hb.sh` does not install.
 - On a freshly started Shadowbook, the first `trades` websocket frame can be empty and the connector logs one `TypeError` from `parse_symbol`, then carries on.
-- Not tested: strategies, `api_wallet` mode, a resting maker order filling through the queue, funding payments.
+- Not tested: strategies, `api_wallet` mode.
+- Tested 2026-12-17 (same checkout, live, 28 minutes): `LIMIT_MAKER` quotes at the touch filled through the queue (42 of 43 fills maker, partial fills included, 1.5 bp each) and arrived as `OrderFilled` events; the 06:00 UTC funding arrived as `FundingPaymentCompleted` (rate 0.0000125, mainnet's for that hour). The connector's balance equalled `accountValue` (9999.902191), and the account's fills, fees and funding summed to it exactly. Hummingbot asks `maxBuilderFee`, gets 0 and sends no builder fee.

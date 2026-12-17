@@ -498,7 +498,8 @@ wire says `0.104039`. Fees are floating-point or truncated toward zero at 6 deci
 8 decimals (spot). Shadowbook should truncate, and should not expect to reproduce the last digit.
 
 Fill fields: `fee` (string, positive = paid), `feeToken` (`"USDC"` for perps), `crossed`
-(`true` = this side was the taker), optional `builderFee` (string) when a builder fee was charged.
+(`true` = this side was the taker), optional `builderFee` (string) when a builder fee was charged. `fee` includes the builder fee and
+`builderFee` repeats that share (live mainnet fills, 2026-12-16; see `docs/spec/info.md` `userFills`).
 
 When the fee is charged: on every fill, deducted from the perp balance. `closedPnl` in `userFills`
 is **gross of fees**: the HYPE row above has `closedPnl "829.92267"` for closing 39.29 short at

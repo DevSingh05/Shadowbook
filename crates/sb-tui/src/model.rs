@@ -477,7 +477,7 @@ fn push_fill(rows: &mut Vec<FillRow>, account: &str, fill: &Fill) {
         }
         last.sz = sz;
         last.closed_pnl += fill.closed_pnl;
-        last.fee += fill.fee;
+        last.fee += fill.total_fee();
         last.pieces += 1;
         return;
     }
@@ -490,7 +490,7 @@ fn push_fill(rows: &mut Vec<FillRow>, account: &str, fill: &Fill) {
         sz: fill.sz,
         start_position: fill.start_position,
         closed_pnl: fill.closed_pnl,
-        fee: fill.fee,
+        fee: fill.total_fee(),
         oid: fill.oid,
         dir: fill.dir.clone(),
         liquidity,

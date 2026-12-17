@@ -344,7 +344,9 @@ pub fn fill(f: &eng::Fill) -> wire::Fill {
         hash: f.hash.clone(),
         oid: f.oid,
         crossed: f.crossed,
-        fee: usd(f.fee),
+        // Mainnet's `fee` includes the builder fee (`builderFee` repeats that share).
+        fee: usd(f.total_fee()),
+        builder_fee: f.builder_fee.filter(|b| !b.is_zero()).map(usd),
         tid: f.tid,
         cloid: f.cloid.clone(),
         liquidation: f.liquidation.as_ref().map(|l| wire::FillLiquidation {
@@ -352,7 +354,6 @@ pub fn fill(f: &eng::Fill) -> wire::Fill {
             mark_px: num(l.mark_px),
             method: l.method.as_str().to_string(),
         }),
-        builder_fee: f.builder_fee.filter(|b| !b.is_zero()).map(usd),
         fee_token: f.fee_token.clone(),
         twap_id: f.twap_id,
     }
