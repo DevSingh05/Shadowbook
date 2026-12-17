@@ -930,7 +930,7 @@ async fn chaos_set(State(state): State<Shared>, Json(body): Json<Value>) -> Resp
 
 /// `POST /shadowbook/chaos/drop-websockets`: drops every open websocket connection now.
 async fn chaos_drop(State(state): State<Shared>) -> Response {
-    Json(json!({"dropped": state.chaos.drop_websockets()})).into_response()
+    Json(json!({"dropped": state.rt.router().drop_all()})).into_response()
 }
 
 #[cfg(test)]

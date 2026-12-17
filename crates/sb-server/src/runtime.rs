@@ -35,6 +35,8 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+
+use crate::fanout::EffectRouter;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -134,6 +136,7 @@ enum Msg {
 pub struct Runtime {
     tx: mpsc::Sender<Msg>,
     effects: broadcast::Sender<Arc<EffectBatch>>,
+    router: Arc<EffectRouter>,
     notes: broadcast::Sender<MarketNote>,
     feed_ended: Arc<AtomicBool>,
     recording: Option<RecordingInfo>,
@@ -171,6 +174,7 @@ impl Runtime {
     ) -> Self {
         let (tx, rx) = mpsc::channel(1024);
         let (effects, _) = broadcast::channel(4096);
+        let router = Arc::new(EffectRouter::default());
         let (notes, _) = broadcast::channel(8192);
         let feed_ended = Arc::new(AtomicBool::new(false));
         let recording = recorder.as_ref().map(|r| RecordingInfo {
@@ -209,12 +213,14 @@ impl Runtime {
             pending: HashMap::new(),
             next_id: next_id.clone(),
             effects: effects.clone(),
+            router: router.clone(),
             notes: notes.clone(),
         };
         tokio::spawn(task.run(events, rx));
         Self {
             tx,
             effects,
+            router,
             notes,
             feed_ended,
             recording,
@@ -251,6 +257,11 @@ impl Runtime {
     /// Subscribes to every batch of engine effects.
     pub fn effects(&self) -> broadcast::Receiver<Arc<EffectBatch>> {
         self.effects.subscribe()
+    }
+
+    /// The batches of engine effects by account, for websocket connections.
+    pub fn router(&self) -> &Arc<EffectRouter> {
+        &self.router
     }
 
     /// Subscribes to cache-change hints.
@@ -397,6 +408,7 @@ struct Task {
     pending: HashMap<u64, oneshot::Sender<CommandOutcome>>,
     next_id: Arc<AtomicU64>,
     effects: broadcast::Sender<Arc<EffectBatch>>,
+    router: Arc<EffectRouter>,
     notes: broadcast::Sender<MarketNote>,
 }
 
@@ -638,10 +650,12 @@ impl Task {
                 let _ = reply.send(outcome.clone());
             }
         }
-        let _ = self.effects.send(Arc::new(EffectBatch {
+        let batch = Arc::new(EffectBatch {
             time_ms: self.engine.now(),
             effects: fx,
-        }));
+        });
+        self.router.send(&batch);
+        let _ = self.effects.send(batch);
     }
 }
 

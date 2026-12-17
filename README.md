@@ -341,6 +341,7 @@ The demo above: the bot asks a model, buys 0.3 BTC as taker, rests a stop below 
 
 ## Honest limits
 
+- **One server, thousands of bots.** On a laptop, one server handled 2000 bots trading and subscribed at once: about 8000 requests a second, 1.5 cores and 0.7 GB, with no errors. Up to 1000 bots, `/info` stayed under 15 ms at p99. See [docs/performance.md](docs/performance.md) and `tools/bench`.
 - **Built for bots that decide in seconds or minutes.** Sub-100ms market making and arbitrage cannot be simulated honestly from public data, so Shadowbook does not try.
 - **Queue position is an estimate on the public feed.** Hyperliquid's public feed shows total size per price level, not individual orders. Shadowbook infers the queue; see [Accuracy](#accuracy) for how far off it is. With `--order-level-url` pointed at a node's `order_book_server`, it counts the real orders ahead instead. That mode was measured on a public node dataset, not yet against a live node.
 - **Your orders do not move the market.** Paper takers share the remaining depth at each price. An unchanged book or best quote cannot refill it. Growth adds new size, and shrinkage (including trade prints) retires simulated consumption first. A price leaving the visible book or a feed gap clears that memory. Nobody reacts to a paper order. Large orders still raise a warning.
