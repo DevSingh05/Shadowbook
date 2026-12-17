@@ -265,7 +265,8 @@ impl Engine {
         let dex = scope_dex(scope);
         let cash_start = self.accounts.get(addr).map_or(zero, |a| a.cash_of(&dex));
         let figures = self.scope_figures(addr, scope);
-        let adl = figures.is_some_and(|(equity, _, _)| policy::adl_applies(equity));
+        let adl = self.config.auto_deleverage
+            && figures.is_some_and(|(equity, _, _)| policy::adl_applies(equity));
         // The share of notional the scope's equity covers: each position is taken that far
         // beyond its mark ([`policy::backstop_px`]).
         let share = figures

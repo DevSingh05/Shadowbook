@@ -103,6 +103,12 @@ pub struct EngineConfig {
     /// of recordings without settlements; off (the default) everywhere else.
     #[serde(default, skip_serializing_if = "is_false")]
     pub synthetic_funding: bool,
+    /// Close a backstopped scope with negative equity against opposite-side paper accounts
+    /// (trading-rules 11.3 step 4) instead of handing it all to the liquidator vault. Off by
+    /// default: mainnet's vault took a bankrupt cross account at prices in the trader's favour
+    /// with no ADL fill anywhere (`policy::backstop_px`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_deleverage: bool,
     /// Traded volume (`cumVlm`) an account needs before `scheduleCancel` succeeds. Mainnet asks
     /// for 1000000 USDC ([`policy::SCHEDULE_CANCEL_VOLUME`]); zero (the default, and what older
     /// states load with) lets a fresh paper account use the dead man's switch.
@@ -213,6 +219,7 @@ impl Default for EngineConfig {
             vault_create_fee: Decimal::ZERO,
             schedule_cancel_min_volume: Decimal::ZERO,
             synthetic_funding: false,
+            auto_deleverage: false,
         }
     }
 }

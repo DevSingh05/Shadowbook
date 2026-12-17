@@ -1790,9 +1790,10 @@ async fn trigger_orders_brackets_isolated_margin_and_liquidation() {
     assert_eq!(f["dir"], "Liquidated Isolated Long", "{fills}");
     assert_eq!(f["liquidation"]["liquidatedUser"], v.address.as_str());
     assert_eq!(f["liquidation"]["markPx"], "44999.0");
-    // Isolated equity at 44999 is far below two thirds of maintenance: the backstop, at the mark.
+    // Isolated equity at 44999 is negative: the backstop takes the long at its bankruptcy price,
+    // above the mark, as mainnet's vault does (trading-rules 11.3).
     assert_eq!(f["liquidation"]["method"], "backstop");
-    assert_eq!(f["px"], "44999.0");
+    assert_eq!(f["px"], "52681.0");
     assert_eq!(f["fee"], "0.0");
     let ev = ws.next_on("user").await;
     let ev = if ev["data"]["fills"].is_array() {

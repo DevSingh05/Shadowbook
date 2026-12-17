@@ -893,12 +893,14 @@ fn a_gap_through_two_thirds_of_maintenance_goes_to_the_backstop() {
     assert_eq!(h.status(A, oid), OrderStatus::LiquidatedCanceled);
     let ev = liqs(&fx).remove(0);
     assert_eq!(ev.method, LiquidationMethod::Backstop);
-    // Equity at 48000 is 997.339645 - 1111.9 = -114.560355: the debt is written off with the
-    // positions; the trader keeps nothing.
+    // Equity at 48000 is 997.339645 - 1111.9 = -114.560355. The vault takes the long at the
+    // price that zeroes it, in the trader's favour as mainnet does for a bankrupt account:
+    // 48000 × (1 + 114.560355 / 4800) = 49145.60355, rounded to 49145.6; the 0.000355 left is
+    // written off and the trader keeps nothing.
     assert_eq!(ev.liquidated_account_value, dec!(-114.560355));
-    assert_eq!(ev.balance_adjustment, dec!(114.560355));
+    assert_eq!(ev.balance_adjustment, dec!(0.000355));
     let f = fills_of(&fx).remove(0);
-    assert_eq!((f.px, f.fee), (dec!(48000), dec!(0)));
+    assert_eq!((f.px, f.fee), (dec!(49145.6), dec!(0)));
     assert_eq!(f.liquidation.unwrap().method, LiquidationMethod::Backstop);
     let s = h.e.clearinghouse_state(A);
     assert!(s.asset_positions.is_empty());
@@ -1062,6 +1064,14 @@ const C: &str = "0x00000000000000000000000000000000000000cc";
 
 /// A long 0.1 BTC (section 11.4); B (10000 USDC) short 0.03 and C (20000 USDC) short 0.05, both
 /// sold at 59118. B also rests a reduce-only buy that ADL leaves with nothing to reduce.
+/// ADL is off by default (mainnet's vault takes bankrupt accounts); these tests turn it on.
+fn adl_engine() -> H {
+    H::with(EngineConfig {
+        auto_deleverage: true,
+        ..EngineConfig::default()
+    })
+}
+
 fn adl_setup(h: &mut H) -> Oid {
     long_0_1(h);
     h.open(B, dec!(10000));
@@ -1075,7 +1085,7 @@ fn adl_setup(h: &mut H) -> Oid {
 
 #[test]
 fn a_negative_backstop_auto_deleverages_the_best_ranked_opposite_positions_at_the_mark() {
-    let mut h = H::new();
+    let mut h = adl_engine();
     let ro = adl_setup(&mut h);
     // Opening fees: B 1773.54 x 0.00045 = 0.798093, C 2955.9 x 0.00045 = 1.330155.
     assert_eq!(h.e.account(B).unwrap().cash, dec!(11772.741907));
@@ -1208,7 +1218,7 @@ fn a_backstop_with_equity_left_goes_to_the_vault_alone() {
 
 #[test]
 fn an_isolated_bankrupt_position_deleverages_without_touching_the_cross_balance() {
-    let mut h = H::new();
+    let mut h = adl_engine();
     h.open(A, dec!(1000));
     lev(&mut h, A, BTC, 20, false);
     h.place(A, ioc(BTC, Side::Bid, dec!(59119), dec!(0.1)));

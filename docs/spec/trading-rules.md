@@ -876,14 +876,20 @@ accounts they liquidated, `orderStatus` of the liquidation orders]:
   `"Liquidated Cross Short"`, `"Liquidated Isolated Long"` and so on, on both sides (the
   liquidator's fill repeats the liquidated position's description). The liquidated user's side is
   `crossed` false, the liquidator's true.
-- **Backstop price:** not the mark. Account `0x0b69…26f2` (cross BTC and ETH shorts) was taken at
-  47102.1 over mark 46618.0 and 1459.2 over 1444.2: both 1.010385× the mark. That is the mark
-  moved against the trader by the share of notional the remaining equity covers, so the closes
-  themselves use up the equity and the trader keeps nothing. Shadowbook prices a backstop that
-  way (`policy::backstop_px`, rounded to the price decimals; any rounding residue is written off).
-  A second account (STRK short and ARB long) gave 1.02807× and 0.97173×, close to but not exactly
-  one share, so the venue's split across positions is not fully pinned down. A scope with
-  negative equity is closed at the mark and deleveraged (step 4).
+- **Backstop price:** not the mark. Every position of the scope is taken at its mark moved by one
+  common relative share, against the trader, so the closes themselves use up the equity:
+  `px = mark × (1 − side × equity / notional)`, rounded to the price decimals (`6 − szDecimals`,
+  no significant-figure limit). Shadowbook does this (`policy::backstop_px`); a rounding residue is
+  written off. Evidence: 462 backstops in the fills of HLP's child vaults (2026-12-16); all nine
+  multi-position cross backstops moved every position by the same share, equal to within the
+  printed precision of `markPx` (SOL, BTC and ETH longs of one account all at −1.1082%; BTC and
+  ETH pairs at −0.8652%, −0.8632%, −0.9636%, −1.2306%). The earlier STRK/ARB pair (1.02807× and
+  0.97173×) is the one sample off by more than that.
+- **A bankrupt account goes to the vault, not to ADL.** Account `0x2f4a…` was backstopped with
+  negative equity: its HYPE, XPL and ETH longs were taken 2.042% *above* their marks and its ZEC
+  short 2.042% below, i.e. at the prices that bring its equity to zero, and none of the latest
+  2,000 fills of any of HLP's seven children reads `Auto-Deleveraging`. Shadowbook's backstop does the same by default;
+  paper ADL (step 4) is opt-in (`auto_deleverage`).
 
 Traces left behind:
 

@@ -925,17 +925,20 @@ pub fn adl_rank(
 }
 
 /// Price at which the backstop takes a position: the mark moved against the trader by
-/// `share = equity / notional` of the whole scope, so that the scope's equity is used up by the
-/// closes themselves, rounded to the asset's price decimals (`6 − szDecimals`, no significant-
-/// figure limit). [LIVE] account 0x0b69…26f2 backstopped at 1796560316892 with BTC and ETH
-/// shorts: fills at 47102.1 over mark 46618.0 and 1459.2 over mark 1444.2, both `1.010385`. A
-/// non-positive equity gives the mark.
+/// `share = equity / notional` of the whole scope, the same relative move for every position, so
+/// that the closes themselves use up the equity; a negative equity moves the prices in the
+/// trader's favour and the vault absorbs the deficit. Rounded to the asset's price decimals
+/// (`6 − szDecimals`, no significant-figure limit).
+///
+/// [LIVE] (backstop fills of HLP's child vaults, 462 liquidations, 2026-12-16): every one of the
+/// nine multi-position cross backstops moved all its positions by one relative share, equal to
+/// within the printed precision of `markPx` (e.g. SOL, BTC, ETH longs all at −1.1082%; BTC and ETH
+/// at −0.9636%). One of them, account 0x2f4a…, was bankrupt: its HYPE, XPL and ETH longs were
+/// taken 2.042% *above* the mark and its ZEC short 2.042% below, with no ADL fill.
 pub fn backstop_px(long: bool, mark: Px, share: Decimal, sz_decimals: u32) -> Px {
-    if share <= Decimal::ZERO {
-        return mark;
-    }
     let sign = if long { -Decimal::ONE } else { Decimal::ONE };
-    (mark * (Decimal::ONE + sign * share)).round_dp(6u32.saturating_sub(sz_decimals))
+    let px = (mark * (Decimal::ONE + sign * share)).round_dp(6u32.saturating_sub(sz_decimals));
+    if px <= Decimal::ZERO { mark } else { px }
 }
 
 /// `method` of an ADL counterparty's fill. Not in the spec: Shadowbook's own spelling.
