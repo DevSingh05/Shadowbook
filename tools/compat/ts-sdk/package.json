@@ -5,6 +5,6 @@
   "description": "@nktkas/hyperliquid against Shadowbook: node flow.mjs [http://localhost:3001]; node subs.mjs for every subscription",
   "dependencies": {
     "@nktkas/hyperliquid": "0.33.3",
-    "viem": "2.58.4"
+    "viem": "2.58.14"
   }
 }
