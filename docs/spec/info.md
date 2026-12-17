@@ -666,6 +666,10 @@ Request: `{"type":"referral","user":addr}`.
 
 No activity: `referredBy: null`, zero amounts, `referrerState {"stage":"needToTrade","data":{"required":"10000.0"}}`, `tokenToState: []`. Row shapes inside `referralStates` and `rewardHistory` were not captured.
 
+Shadowbook fills `cumVlm` from the paper account and moves `referrerState` through `needToTrade`,
+`needToCreateCode` (after $10,000 traded) and `ready` (after `registerReferrer`; `referralStates`
+stays empty); see `exchange.md` 11.12.
+
 Weight 20. Fixtures: `referral`, `referral__empty`, `referral__vault`.
 
 ### 5.17 `subAccounts`

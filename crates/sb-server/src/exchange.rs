@@ -34,6 +34,35 @@ fn paper_mode(what: &str) -> Reply {
     ))
 }
 
+/// `registerReferrer`: a code for an account that traded $10,000, one per account and owner
+/// (`exchange.md` 11.13; the node's texts).
+async fn register_referrer(state: &AppState, account: &str, code: String) -> Reply {
+    if code.is_empty() {
+        return Reply::e422();
+    }
+    if code.chars().count() > eng::policy::REFERRAL_CODE_MAX_CHARS {
+        return err(eng::policy::ERR_REFERRAL_CODE_LONG);
+    }
+    let user = account.to_string();
+    let vlm = state
+        .rt
+        .view(move |e| e.account(&user).map_or(Decimal::ZERO, |a| a.cum_vlm))
+        .await
+        .unwrap_or_default();
+    if vlm < eng::policy::REFERRAL_CODE_VOLUME {
+        return err(eng::policy::ERR_REFERRAL_VOLUME);
+    }
+    let mut reg = state.registry();
+    if reg.referral_codes.values().any(|owner| owner == account) {
+        return err(eng::policy::ERR_REFERRAL_CODE_OWNED);
+    }
+    if reg.referral_codes.contains_key(&code) {
+        return err(eng::policy::ERR_REFERRAL_CODE_TAKEN);
+    }
+    reg.referral_codes.insert(code, account.to_string());
+    Reply::json(&ExchangeResponse::default_ok())
+}
+
 fn unsupported(what: &str) -> Reply {
     err(format!("{what} is not supported by Shadowbook yet."))
 }
@@ -1376,7 +1405,20 @@ async fn l1_action(
         }
         L1Action::Noop => Reply::json(&ExchangeResponse::default_ok()),
         L1Action::SetReferrer { code } => {
-            state.registry().referrers.insert(account.to_string(), code);
+            let mut reg = state.registry();
+            if reg.referrers.contains_key(account) {
+                return err(eng::policy::ERR_REFERRER_SET);
+            }
+            // A code nobody registered on paper is accepted: it may be a mainnet code (ccxt
+            // sends `CCXT1` on start-up and ignores the answer).
+            if reg
+                .referral_codes
+                .get(&code)
+                .is_some_and(|owner| owner == account)
+            {
+                return err(eng::policy::ERR_SELF_REFER);
+            }
+            reg.referrers.insert(account.to_string(), code);
             Reply::json(&ExchangeResponse::default_ok())
         }
         L1Action::UpdateIsolatedMargin { asset, ntli, .. } => {
@@ -1518,7 +1560,7 @@ async fn l1_action(
             respond_trailing(state.rt.submit(account, command, tx_hash, timeout).await)
         }
         L1Action::ReserveRequestWeight { .. } => unsupported("reserveRequestWeight"),
-        L1Action::ClaimRewards => unsupported("claimRewards"),
+        L1Action::ClaimRewards => err(eng::policy::ERR_NO_REWARDS),
         L1Action::AgentSetAbstraction { abstraction } => {
             set_abstraction(state, account, &abstraction).await
         }
@@ -1545,7 +1587,10 @@ async fn l1_action(
             send_asset(state, account, &a).await
         }
         // Shown on `GET /shadowbook/leaderboard`; an empty name clears it.
-        L1Action::SetDisplayName { display_name } if display_name.chars().count() <= 20 => {
+        L1Action::SetDisplayName { display_name } => {
+            if display_name.chars().count() > eng::policy::DISPLAY_NAME_MAX_CHARS {
+                return err(eng::policy::ERR_DISPLAY_NAME_LONG);
+            }
             let mut reg = state.registry();
             if display_name.is_empty() {
                 reg.display_names.remove(account);
@@ -1554,11 +1599,7 @@ async fn l1_action(
             }
             Reply::json(&ExchangeResponse::default_ok())
         }
-        // Accepted; nothing on paper shows a registered code.
-        L1Action::RegisterReferrer { code } if (1..=20).contains(&code.chars().count()) => {
-            Reply::json(&ExchangeResponse::default_ok())
-        }
-        L1Action::SetDisplayName { .. } | L1Action::RegisterReferrer { .. } => Reply::e422(),
+        L1Action::RegisterReferrer { code } => register_referrer(state, account, code).await,
         L1Action::EvmUserModify { .. } => unsupported("evmUserModify"),
         L1Action::CreateSubAccount { name } => create_sub_account(state, account, name).await,
         L1Action::SubAccountModify {

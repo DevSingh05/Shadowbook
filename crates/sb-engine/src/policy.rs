@@ -952,3 +952,31 @@ pub fn twap_jitter(id: u64, k: u64) -> Decimal {
     let step = i64::try_from(h % 401).unwrap_or(0) - 200;
     Decimal::new(step, 3)
 }
+
+// ---------------------------------------------------------------------------------------------
+// Referrals and rewards (docs: referrals; texts are [NODE])
+// ---------------------------------------------------------------------------------------------
+
+/// Volume an account must trade before `registerReferrer` ("referrerState" `needToTrade`
+/// `required: "10000.0"` on every fresh account).
+pub const REFERRAL_CODE_VOLUME: Decimal = dec!(10000);
+/// Longest referral code Shadowbook accepts.
+pub const REFERRAL_CODE_MAX_CHARS: usize = 20;
+/// Longest display name Shadowbook accepts.
+pub const DISPLAY_NAME_MAX_CHARS: usize = 20;
+/// `registerReferrer` under [`REFERRAL_CODE_VOLUME`].
+pub const ERR_REFERRAL_VOLUME: &str = "Cannot generate referral code until enough volume traded";
+/// `registerReferrer` with a code over [`REFERRAL_CODE_MAX_CHARS`].
+pub const ERR_REFERRAL_CODE_LONG: &str = "Referral code too long";
+/// `registerReferrer` with a code another account owns.
+pub const ERR_REFERRAL_CODE_TAKEN: &str = "Referral code already registered by another user";
+/// `registerReferrer` by an account that already has a code.
+pub const ERR_REFERRAL_CODE_OWNED: &str = "Referral code already registered for this user";
+/// `setReferrer` with the account's own code.
+pub const ERR_SELF_REFER: &str = "Cannot self-refer";
+/// `setReferrer` once a referrer is set.
+pub const ERR_REFERRER_SET: &str = "Referrer already set";
+/// `claimRewards` with nothing to claim (paper accounts accrue no referral rewards).
+pub const ERR_NO_REWARDS: &str = "No rewards to claim";
+/// `setDisplayName` over [`DISPLAY_NAME_MAX_CHARS`].
+pub const ERR_DISPLAY_NAME_LONG: &str = "User display name too long";

@@ -752,6 +752,80 @@ async fn exchange_rejections_and_paper_mode_answers() {
     assert_eq!(referral["referredBy"]["code"], "CCXT1");
 }
 
+/// Referral codes, referrers, rewards and display names answer with the node's texts
+/// (`exchange.md` 11.13).
+#[tokio::test]
+async fn referral_codes_need_volume_and_refuse_repeats() {
+    let t = start().await;
+    let w = Wallet::new(81, Source::Testnet);
+    let friend = Wallet::new(82, Source::Testnet);
+    let e = |s: &str| json!({"status": "err", "response": s});
+    let ok = json!({"status": "ok", "response": {"type": "default"}});
+    let register = |code: &str| json!({"type": "registerReferrer", "code": code});
+
+    assert_eq!(
+        t.exchange(&w.l1(register("PAPERW"))).await,
+        e("Cannot generate referral code until enough volume traded")
+    );
+    let referral = t.info(json!({"type": "referral", "user": w.address})).await;
+    assert_eq!(referral["referrerState"]["stage"], "needToTrade");
+    // $11,800 of volume: 0.1 BTC bought and sold at about 59,000.
+    for buy in [true, false] {
+        let px = if buy { "65000" } else { "53000" };
+        let r = t
+            .exchange(&w.l1(order_action(vec![limit(0, buy, px, "0.1", "Ioc")])))
+            .await;
+        assert!(statuses(&r)[0]["filled"].is_object(), "{r}");
+    }
+    let referral = t.info(json!({"type": "referral", "user": w.address})).await;
+    assert_eq!(
+        referral["referrerState"],
+        json!({"stage": "needToCreateCode"})
+    );
+    assert_ne!(referral["cumVlm"], "0.0");
+    assert_eq!(
+        t.exchange(&w.l1(register("ABCDEFGHIJKLMNOPQRSTU"))).await,
+        e("Referral code too long")
+    );
+    assert_eq!(t.exchange(&w.l1(register("PAPERW"))).await, ok);
+    assert_eq!(
+        t.exchange(&w.l1(register("PAPERW2"))).await,
+        e("Referral code already registered for this user")
+    );
+    assert_eq!(
+        t.exchange(&w.l1(json!({"type": "setReferrer", "code": "PAPERW"})))
+            .await,
+        e("Cannot self-refer")
+    );
+    let r = t
+        .exchange(&friend.l1(json!({"type": "setReferrer", "code": "PAPERW"})))
+        .await;
+    assert_eq!(r, ok);
+    assert_eq!(
+        t.exchange(&friend.l1(json!({"type": "setReferrer", "code": "OTHER"})))
+            .await,
+        e("Referrer already set")
+    );
+    let referral = t
+        .info(json!({"type": "referral", "user": friend.address}))
+        .await;
+    assert_eq!(referral["referredBy"]["referrer"], w.address);
+    let referral = t.info(json!({"type": "referral", "user": w.address})).await;
+    assert_eq!(referral["referrerState"]["stage"], "ready");
+    assert_eq!(referral["referrerState"]["data"]["code"], "PAPERW");
+    assert_eq!(referral["referrerState"]["data"]["nReferrals"], 1);
+
+    assert_eq!(
+        t.exchange(&w.l1(json!({"type": "claimRewards"}))).await,
+        e("No rewards to claim")
+    );
+    assert_eq!(
+        t.exchange(&w.l1(json!({"type": "setDisplayName", "displayName": "a".repeat(21)})))
+            .await,
+        e("User display name too long")
+    );
+}
+
 #[tokio::test]
 async fn builder_fields_are_accepted_unless_strict() {
     let builder = "0x891dc6f05ad47a3c1a05da55e7a7517971faaf0d";

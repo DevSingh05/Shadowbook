@@ -2,6 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
+- Referrals: `registerReferrer` needs $10,000 traded and refuses a second or taken code, `setReferrer` refuses a second referrer and the signer's own code, `claimRewards` answers `No rewards to claim` and an over-long display name `User display name too long` (node texts). The `referral` reply now carries the account's `cumVlm`, the code's owner and the `needToCreateCode` / `ready` stages.
 - Vault and sub-account refusals use the node's texts (`exchange.md` 13.3), including the full `Cannot create sub-accounts until enough volume traded. Required: $100000. Traded: $…` and the lockup refusal; a vault deposit under $5 is refused (`Vault deposits must be at least $5.`).
 - A reduce-only `twapOrder` with no position, or on the position's own side, is refused (`Reduce-only TWAP order would increase position.`) instead of running slices that all fail; the TWAP minimum and trailing-stop retracement refusals use the node's texts.
 - TP/SL groupings are checked leg by leg (trigger type, reduce-only, same asset, closing side, one or two legs, main order not a trigger) and priority groupings refuse HIP-4 outcome assets, each with the node's own text; an empty order list, an order over the max order value and a reduce-only spot order also answer the node's texts (`exchange.md` 13.3).

@@ -685,7 +685,7 @@ of a basis point — `0` when not approved [LIVE].
 | `subAccountSpotTransfer` | L1 | `{"type":"subAccountSpotTransfer","subAccountUser","isDeposit","token","amount":"…"}` | [PY] |
 | `subAccountModify` | L1 | `{"type":"subAccountModify","subAccountUser":"0x…","name":"…"}` | [TS] only |
 | `vaultTransfer` | L1 | `{"type":"vaultTransfer","vaultAddress":"0x…","isDeposit":B,"usd":N}` | [PY][RS] |
-| `claimRewards` | L1 | `{"type":"claimRewards"}` | [DOCS][RS] |
+| `claimRewards` | L1 | `{"type":"claimRewards"}` (answers `No rewards to claim` on paper) | [DOCS][RS] |
 | `evmUserModify` | L1 | `{"type":"evmUserModify","usingBigBlocks":B}` | [PY][RS] |
 | `usdSend` | user | `{"destination","amount","time","type":"usdSend", …chain fields}` | [PY] |
 | `spotSend` | user | `{"destination","amount","token","time","type":"spotSend", …}` | [PY] |
@@ -699,8 +699,29 @@ of a basis point — `0` when not approved [LIVE].
 
 In Shadowbook, `agentSetAbstraction` and `agentSendAsset` act for the signing agent's master, as
 `userSetAbstraction` and `sendAsset` act for their signer ("p" is refused, as portfolio margin is
-for `userSetAbstraction`). `setDisplayName` and `registerReferrer` are accepted, and nothing on
-paper shows them. Mainnet action types that Shadowbook does not model answer
+for `userSetAbstraction`). `setDisplayName` is shown on `GET /shadowbook/leaderboard`.
+
+Referrals (texts from the node's error table, 13.3; the $10,000 is the `required` every fresh
+account's `referral` reply carries and the referrals docs' "$10,000 in volume"):
+
+| Case | String |
+| --- | --- |
+| `registerReferrer` before the account traded $10,000 | `Cannot generate referral code until enough volume traded` |
+| `registerReferrer` with a code over 20 characters (an empty code stays a 422) | `Referral code too long` |
+| `registerReferrer` by an account that already has a code | `Referral code already registered for this user` |
+| `registerReferrer` with another account's code | `Referral code already registered by another user` |
+| `setReferrer` with the signer's own code | `Cannot self-refer` |
+| `setReferrer` once a referrer is set | `Referrer already set` |
+| `claimRewards` (paper accounts accrue no rewards) | `No rewards to claim` |
+| `setDisplayName` over 20 characters | `User display name too long` |
+
+A `setReferrer` code nobody registered on paper is accepted, since it may be a mainnet code (ccxt
+sends `CCXT1` at start-up and ignores the answer). The `referral` reply carries the account's
+`cumVlm`, `referredBy.referrer` = the code's owner when the code was registered on paper (else the
+zero address), and `referrerState` `needToTrade` → `needToCreateCode` (after $10,000) → `ready`
+with `code` and `nReferrals`, the three stages captured in `fixtures/info/referral*`.
+
+Mainnet action types that Shadowbook does not model answer
 `{"status":"err","response":"<what> is not supported by Shadowbook yet."}`, so a bot can log what
 is missing; a type mainnet does not know stays a 422. They are:
 - staking: `tokenDelegate`, `cDeposit`, `cWithdraw`, `linkStakingUser`, `stakingLinkDisableTradingUser`;
