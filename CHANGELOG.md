@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 (2026-12-17)
 
 - The Linux release binaries run on glibc 2.28 and newer (Ubuntu 20.04, Debian 10, RHEL 8 and later). 0.1.0's were linked on Ubuntu 24.04 and needed glibc 2.39, so they did not start on Ubuntu 22.04, Debian 12 or RHEL 9. `release.yml` now builds both Linux targets in the manylinux_2_28 container (`tools/linux-build.sh`), fails if a binary asks for a newer glibc (`tools/glibc-floor.sh`) and runs it on AlmaLinux 8. `tools/install.sh` says so when a downloaded binary cannot run, and refuses musl systems up front.
 - Python package: `pip install shadowbook` installs the binary from a platform wheel (macOS arm64 and x86-64, Linux x86-64 and ARM64 with glibc 2.28+), with `shadowbook.serve()` to start a paper exchange on a free port in one line (offline replay of a bundled BTC or ETH recording by default, or live), the pytest fixtures `shadowbook_url`, `shadowbook_server`, `shadowbook_clients` and `shadowbook_serve`, and `shadowbook.clients()` for the official Python SDK (optional extra `shadowbook[hyperliquid]`). A server stops with its test, and a watchdog stops it when the Python process is killed. `tools/pypi.sh` builds the four wheels from the release binaries; CI builds and tests one on every push. Guide: [docs/quickstart/pytest.md](docs/quickstart/pytest.md).

@@ -14,9 +14,9 @@ name = "sb_tui"
 crossterm = "0.29.0"
 ratatui = "0.30.2"
 rust_decimal = "1.43.0"
-sb-core = { package = "shadowbook-core", version = "0.1.0", path = "../sb-core" }
-sb-engine = { package = "shadowbook-engine", version = "0.1.0", path = "../sb-engine" }
-sb-recorder = { package = "shadowbook-recorder", version = "0.1.0", path = "../sb-recorder" }
+sb-core = { package = "shadowbook-core", version = "0.1.1", path = "../sb-core" }
+sb-engine = { package = "shadowbook-engine", version = "0.1.1", path = "../sb-engine" }
+sb-recorder = { package = "shadowbook-recorder", version = "0.1.1", path = "../sb-recorder" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 unicode-width = "0.2.3"

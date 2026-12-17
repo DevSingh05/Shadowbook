@@ -13,14 +13,14 @@ keywords = ["hyperliquid", "paper-trading", "mcp", "exchange", "simulator"]
 categories = ["command-line-utilities", "finance", "simulation"]
 
 [dependencies]
-sb-feed = { package = "shadowbook-feed", version = "0.1.0", path = "../sb-feed" }
+sb-feed = { package = "shadowbook-feed", version = "0.1.1", path = "../sb-feed" }
 anyhow = "1.0.104"
 clap = { version = "4.6.9", features = ["derive", "env"] }
 rust_decimal = "1.43.0"
-sb-mcp = { package = "shadowbook-mcp", version = "0.1.0", path = "../sb-mcp" }
-sb-recorder = { package = "shadowbook-recorder", version = "0.1.0", path = "../sb-recorder" }
-sb-server = { package = "shadowbook-server", version = "0.1.0", path = "../sb-server" }
-sb-tui = { package = "shadowbook-tui", version = "0.1.0", path = "../sb-tui" }
+sb-mcp = { package = "shadowbook-mcp", version = "0.1.1", path = "../sb-mcp" }
+sb-recorder = { package = "shadowbook-recorder", version = "0.1.1", path = "../sb-recorder" }
+sb-server = { package = "shadowbook-server", version = "0.1.1", path = "../sb-server" }
+sb-tui = { package = "shadowbook-tui", version = "0.1.1", path = "../sb-tui" }
 serde_json = "1.0.154"
 serde = { version = "1.0.229", features = ["derive"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "signal"] }

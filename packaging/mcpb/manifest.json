@@ -3,7 +3,7 @@
   "manifest_version": "0.3",
   "name": "shadowbook",
   "display_name": "Shadowbook paper trading",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Paper-trade Hyperliquid's live mainnet books with fake money: an LLM agent gets 54 trading tools.",
   "long_description": "Shadowbook is a local paper exchange that mirrors Hyperliquid mainnet live: real order books and funding, fills from a queue model, fake money. This bundle runs `shadowbook mcp`, which gives an agent market data, indicators, order flow, orders (batch, brackets, triggers, trailing stops, TWAP), perps, spot, builder dexes and HIP-4 prediction markets, sub-accounts, vaults and a trade journal, under risk limits only you set. Nothing is sent to Hyperliquid. Start the exchange first with `shadowbook serve` (install: https://github.com/DevSingh05/Shadowbook#quickstart).",
   "author": {
