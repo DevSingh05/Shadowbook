@@ -485,6 +485,9 @@ struct MergeStats {
 
 /// Trade ids remembered per coin by the merger.
 const MERGE_SEEN_TRADES: usize = 4096;
+/// How long a trade from a connection that has not yet met the merged trade stream waits for
+/// the other connection to deliver it too (see [`MergeCoin::trades_joined`]).
+const MERGE_TRADE_HOLD: Duration = Duration::from_secs(1);
 
 type CtxKey = (Decimal, Decimal, Option<Decimal>, Decimal, Decimal);
 
@@ -504,6 +507,18 @@ struct MergeCoin {
     tid_order: VecDeque<u64>,
     /// Per connection: its book of the coin is in sync (a `Book` came after its last gap).
     synced: [bool; 2],
+    /// Per connection: its trades of the coin are known to follow on from the merged stream.
+    ///
+    /// A connection that subscribes a coin caches the on-subscribe trades snapshot without
+    /// replaying it, so its stream starts after trades the other connection may not have
+    /// passed on yet. Forwarding its first trades at once could put a trade ahead of an older
+    /// one (trade ids are hashes, so the merger cannot sort them). Until it delivers a trade
+    /// that was already forwarded, its new trades are held while the other connection is
+    /// joined, and go out when the other delivers them too, when the other loses its
+    /// connection, or after [`MERGE_TRADE_HOLD`].
+    trades_joined: [bool; 2],
+    /// Per connection: trades held while it is not joined, with the time each is released.
+    held: [VecDeque<(Instant, MarketEvent)>; 2],
 }
 
 /// Turns two connections' event streams into one, as if from a single connection that never
@@ -518,7 +533,139 @@ struct Merger {
 }
 
 impl Merger {
-    fn on_event(&mut self, lane: usize, mut event: MarketEvent) -> Vec<MarketEvent> {
+    fn on_event(&mut self, lane: usize, now: Instant, event: MarketEvent) -> Vec<MarketEvent> {
+        let mut out = match &event {
+            MarketEvent::Trade { .. } => return self.on_trade(lane, now, event),
+            MarketEvent::Gap { coin, .. } => self.leave_trades(lane, coin.clone()),
+            _ => Vec::new(),
+        };
+        out.extend(self.on_state(lane, event));
+        out
+    }
+
+    /// A connection's trade: forwarded once, by whichever connection delivers it first, unless
+    /// that connection has not joined the merged trade stream yet (see
+    /// [`MergeCoin::trades_joined`]).
+    fn on_trade(&mut self, lane: usize, now: Instant, event: MarketEvent) -> Vec<MarketEvent> {
+        let MarketEvent::Trade { coin, tid, .. } = &event else {
+            return Vec::new();
+        };
+        let (coin, tid, other) = (coin.clone(), *tid, 1 - lane);
+        let m = self.coins.entry(coin.clone()).or_default();
+        if m.tids.contains(&tid) {
+            // Already forwarded: from here on this connection's trades follow the merged ones.
+            m.trades_joined[lane] = true;
+            self.stats.duplicates_dropped += 1;
+            // Trades it held before this one were never delivered by the other connection:
+            // late, but a trade is never dropped.
+            return self.release_held(lane, &coin);
+        }
+        if m.trades_joined[lane] || !m.trades_joined[other] {
+            m.trades_joined[lane] = true;
+            let mut out: Vec<MarketEvent> = self.accept_trade(event).into_iter().collect();
+            // The other connection held this one too: it has caught up with the merged stream,
+            // and what it held after this trade comes next.
+            if self.coins.get(&coin).is_some_and(|m| {
+                m.held[other]
+                    .iter()
+                    .any(|(_, e)| matches!(e, MarketEvent::Trade { tid: t, .. } if *t == tid))
+            }) {
+                out.extend(self.release_held(other, &coin));
+            }
+            return out;
+        }
+        m.held[lane].push_back((now + MERGE_TRADE_HOLD, event));
+        Vec::new()
+    }
+
+    /// Forwards a trade not forwarded before, never earlier in time than the coin's last event.
+    fn accept_trade(&mut self, mut event: MarketEvent) -> Option<MarketEvent> {
+        let MarketEvent::Trade {
+            coin, time_ms, tid, ..
+        } = &mut event
+        else {
+            return None;
+        };
+        let m = self.coins.entry(coin.clone()).or_default();
+        if !m.tids.insert(*tid) {
+            self.stats.duplicates_dropped += 1;
+            return None;
+        }
+        m.tid_order.push_back(*tid);
+        if m.tid_order.len() > MERGE_SEEN_TRADES
+            && let Some(old) = m.tid_order.pop_front()
+        {
+            m.tids.remove(&old);
+        }
+        *time_ms = (*time_ms).max(m.w);
+        m.w = *time_ms;
+        self.last = self.last.max(*time_ms);
+        Some(event)
+    }
+
+    /// Forwards, in order, the trades a connection held, which joins it to the merged stream.
+    fn release_held(&mut self, lane: usize, coin: &str) -> Vec<MarketEvent> {
+        let Some(m) = self.coins.get_mut(coin) else {
+            return Vec::new();
+        };
+        m.trades_joined[lane] = true;
+        let held = std::mem::take(&mut m.held[lane]);
+        held.into_iter()
+            .filter_map(|(_, e)| self.accept_trade(e))
+            .collect()
+    }
+
+    /// A connection reported a gap (for one coin, or all with `None`): its trades no longer
+    /// follow on from the merged stream, and the other connection's held trades go out now.
+    fn leave_trades(&mut self, lane: usize, coin: Option<String>) -> Vec<MarketEvent> {
+        let coins: Vec<String> = match coin {
+            Some(c) => vec![c],
+            None => self.coins.keys().cloned().collect(),
+        };
+        let mut out = Vec::new();
+        for coin in coins {
+            let m = self.coins.entry(coin.clone()).or_default();
+            m.trades_joined[lane] = false;
+            if !m.held[1 - lane].is_empty() {
+                out.extend(self.release_held(1 - lane, &coin));
+            }
+        }
+        out
+    }
+
+    /// The connection is subscribing the coin afresh: its trades start after a snapshot it
+    /// does not replay, so it has to join the merged stream again.
+    fn rejoin_trades(&mut self, lane: usize, coin: &str) {
+        let m = self.coins.entry(coin.to_string()).or_default();
+        m.trades_joined[lane] = false;
+        m.held[lane].clear();
+    }
+
+    /// Releases the held trades whose wait is over.
+    fn poll(&mut self, now: Instant) -> Vec<MarketEvent> {
+        let due: Vec<(usize, String)> = self
+            .coins
+            .iter()
+            .flat_map(|(c, m)| {
+                (0..2)
+                    .filter(|&l| m.held[l].front().is_some_and(|(t, _)| *t <= now))
+                    .map(move |l| (l, c.clone()))
+            })
+            .collect();
+        due.into_iter()
+            .flat_map(|(lane, coin)| self.release_held(lane, &coin))
+            .collect()
+    }
+
+    /// When [`Merger::poll`] next has something to release.
+    fn next_release(&self) -> Option<Instant> {
+        self.coins
+            .values()
+            .flat_map(|m| m.held.iter().filter_map(|h| h.front().map(|(t, _)| *t)))
+            .min()
+    }
+
+    fn on_state(&mut self, lane: usize, mut event: MarketEvent) -> Vec<MarketEvent> {
         let other = 1 - lane;
         let keep = match &mut event {
             MarketEvent::Book { coin, time_ms, .. } => {
@@ -569,23 +716,7 @@ impl Merger {
                 }
                 fresh
             }
-            MarketEvent::Trade {
-                coin, time_ms, tid, ..
-            } => {
-                let m = self.coins.entry(coin.clone()).or_default();
-                let fresh = m.tids.insert(*tid);
-                if fresh {
-                    m.tid_order.push_back(*tid);
-                    if m.tid_order.len() > MERGE_SEEN_TRADES
-                        && let Some(old) = m.tid_order.pop_front()
-                    {
-                        m.tids.remove(&old);
-                    }
-                    *time_ms = (*time_ms).max(m.w);
-                    m.w = *time_ms;
-                }
-                fresh
-            }
+            MarketEvent::Trade { .. } => unreachable!("trades are merged by on_trade"),
             MarketEvent::AssetCtx {
                 coin,
                 time_ms,
@@ -697,6 +828,7 @@ async fn run_merger(
             .contains(coin)
     };
     while a_open || b_open {
+        let release = merger.next_release();
         let (lane, event) = tokio::select! {
             e = a.recv(), if a_open => match e {
                 Some(e) => (0, e),
@@ -706,6 +838,16 @@ async fn run_merger(
                 Some(e) => (1, e),
                 None => { b_open = false; continue; }
             },
+            _ = tokio::time::sleep_until(release.unwrap_or_else(Instant::now)), if release.is_some() => {
+                let forward = merger.poll(Instant::now());
+                *stats.lock().unwrap_or_else(|e| e.into_inner()) = merger.stats.clone();
+                for e in forward {
+                    if out.send(e).await.is_err() {
+                        return;
+                    }
+                }
+                continue;
+            }
         };
         // The standby follows the coins the primary has shown upstream accepts.
         if lane == 0
@@ -713,12 +855,13 @@ async fn run_merger(
             && has(0, coin)
             && !has(1, coin)
         {
+            merger.rejoin_trades(1, coin);
             let _ = standby.send(Cmd::Subscribe {
                 coin: coin.clone(),
                 reply: None,
             });
         }
-        let forward = merger.on_event(lane, event);
+        let forward = merger.on_event(lane, Instant::now(), event);
         *stats.lock().unwrap_or_else(|e| e.into_inner()) = merger.stats.clone();
         for e in forward {
             if out.send(e).await.is_err() {
@@ -1553,6 +1696,82 @@ impl Actor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn trade(tid: u64) -> MarketEvent {
+        MarketEvent::Trade {
+            coin: "AAA".to_string(),
+            time_ms: 1_000 + tid,
+            px: Decimal::ONE,
+            sz: Decimal::ONE,
+            aggressor: sb_core::Side::Bid,
+            tid,
+            hash: String::new(),
+        }
+    }
+
+    fn tids(events: &[MarketEvent]) -> Vec<u64> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                MarketEvent::Trade { tid, .. } => Some(*tid),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// CI failure of `losing_both_connections_still_reports_the_gap`: the standby subscribed
+    /// after trade 5, which it got in its cached (not replayed) trades snapshot, so its stream
+    /// began at 7. Its 7 came out before the primary's 5 and the engine saw 3, 7, 5, 9.
+    #[test]
+    fn a_connection_joining_mid_stream_cannot_put_a_trade_ahead_of_an_older_one() {
+        let mut m = Merger::default();
+        let now = Instant::now();
+        let mut out = m.on_event(0, now, trade(3));
+        m.rejoin_trades(1, "AAA"); // the standby subscribes; 5 is in its snapshot
+        out.extend(m.on_event(1, now, trade(7)));
+        assert_eq!(tids(&out), [3], "the standby's first trade waits");
+        out.extend(m.on_event(0, now, trade(5)));
+        out.extend(m.on_event(0, now, trade(7)));
+        // The standby has met the merged stream: its trades go out as they come.
+        out.extend(m.on_event(1, now, trade(9)));
+        out.extend(m.on_event(0, now, trade(9)));
+        assert_eq!(tids(&out), [3, 5, 7, 9]);
+        assert_eq!(m.next_release(), None);
+    }
+
+    #[test]
+    fn held_trades_go_out_when_the_other_connection_drops_or_after_the_hold() {
+        let mut m = Merger::default();
+        let now = Instant::now();
+        let mut out = m.on_event(0, now, trade(3));
+        m.rejoin_trades(1, "AAA");
+        out.extend(m.on_event(1, now, trade(7)));
+        // The primary loses its connection before delivering 5 or 7: the standby's 7 goes out.
+        out.extend(m.on_event(
+            0,
+            now,
+            MarketEvent::Gap {
+                coin: None,
+                time_ms: 1_005,
+                reason: "lost".to_string(),
+            },
+        ));
+        assert_eq!(tids(&out), [3, 7]);
+
+        // A primary that is up but never delivers what the standby holds: released on time.
+        let mut m = Merger::default();
+        let mut out = m.on_event(0, now, trade(3));
+        m.rejoin_trades(1, "AAA");
+        out.extend(m.on_event(1, now, trade(7)));
+        out.extend(m.on_event(1, now, trade(9)));
+        assert_eq!(m.next_release(), Some(now + MERGE_TRADE_HOLD));
+        assert!(m.poll(now + MERGE_TRADE_HOLD / 2).is_empty());
+        out.extend(m.poll(now + MERGE_TRADE_HOLD));
+        assert_eq!(tids(&out), [3, 7, 9]);
+        // Joined now: no more waiting.
+        out.extend(m.on_event(1, now, trade(11)));
+        assert_eq!(tids(&out), [3, 7, 9, 11]);
+    }
 
     /// An actor whose main connection upstream has already hung up on, as it is the moment
     /// after upstream drops the connection on an unknown coin's first frame. Its event stream
