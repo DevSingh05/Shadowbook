@@ -79,6 +79,23 @@ Run it from the directory you started `serve` in: live runs record to `./data/re
 
 A new address gets a paper account with 10000 USDC the first time it signs or reads its balance. No network? `shadowbook serve --replay fixtures/ws/BTC.all.jsonl --record data/recordings` runs against a bundled recording. Step-by-step guides per client are in [docs/quickstart/](docs/quickstart/).
 
+## Docker
+
+```sh
+docker build -t shadowbook .
+docker run --rm -p 127.0.0.1:3001:3001 -v shadowbook-data:/data shadowbook
+```
+
+The server listens on port 3001 (0.0.0.0 inside the container), so SDKs on the host keep using `http://127.0.0.1:3001`. Accounts, orders and Flight Recorder sessions go to `/data`. Keep it on a volume and they survive restarts. Recordings grow while the feed is live. The admin API (`/shadowbook/*`) answers only loopback callers, and requests from the host are not loopback inside the container. Pass `-e SHADOWBOOK_ADMIN_TOKEN=...` to reach it, and send that token as `Authorization: Bearer`.
+
+[`compose.yaml`](compose.yaml) runs Shadowbook next to a bot container. The example bot is the Python SDK end-to-end script; replace it with your own and point it at `http://shadowbook:3001`:
+
+```sh
+docker compose up --build --abort-on-container-exit --exit-code-from bot
+# offline, on the bundled BTC recording:
+docker compose -f compose.yaml -f docker/compose.replay.yaml up --build --abort-on-container-exit --exit-code-from bot
+```
+
 ## Works with
 
 | Client | Change needed | Server flag | Guide | Tested |
