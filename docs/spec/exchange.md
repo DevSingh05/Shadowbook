@@ -1057,6 +1057,9 @@ Shadowbook's reading of each text. Where a text was also seen in a client report
 | Priority order on a HIP-4 outcome asset | `Invalid asset for priority order` |
 | Priority order that is not IOC or a non-reduce-only ALO | `Priority order must be IOC or ALO` |
 | Priority grouping mixing IOC and ALO | `Priority orders must be all IOC or all ALO` |
+| `twapOrder` under $100 at the mark | `TWAP order value too small. Min is $100.` |
+| Reduce-only `twapOrder` with no position, or on the position's side | `Reduce-only TWAP order would increase position.` |
+| `trailingStop` with an invalid retracement | `Trailing stop retracement is invalid.` |
 
 Leverage and isolated margin: 11.7 and 11.8. `scheduleCancel`: 11.6. All of these are whole-request
 `err` replies except the two marked per order. Empty `cancel` / `batchModify` lists keep

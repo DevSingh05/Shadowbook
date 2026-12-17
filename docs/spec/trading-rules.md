@@ -155,7 +155,9 @@ TWAP as Shadowbook runs it:
   have `hash` 0x00…0 [DOCS] and carry `twapId` in `userFills` and `userTwapSliceFills`.
 - **Responses** [DOCS, exchange-endpoint]: `{"running":{"twapId":N}}`, `"success"` and `{"error":…}`
   inside `data.status`.
-  - Assumed texts: `TWAP order value must be at least $100.` and `Invalid TWAP size.`
+  - From the node's error table (`exchange.md` 13.3): `TWAP order value too small. Min is $100.`,
+    and `Reduce-only TWAP order would increase position.` for a reduce-only TWAP with no position
+    or on the position's own side. Assumed: `Invalid TWAP size.`
   - The twapId comes from the order-id sequence.
 - **`twapHistory`** (shape from the TypeScript SDK's `TwapHistoryResponse`): an `activated` row
   when a TWAP starts and a `finished` / `terminated` row when it ends. `time` is in seconds, and
@@ -181,7 +183,8 @@ mark update. Assumptions, since the docs are silent on them [ASSUMED]:
 - The level is `best × (1 ∓ pct)` or `best ∓ px`, rounded away from the mark to a valid perp price
   (5 significant figures, `6 − szDecimals` decimals), so it never fires early.
 - `pct` must carry a `%` sign and lie strictly between 0% and 100%; `px` must be positive and below
-  the mark for a sell. Anything else is `{"status":"err","response":"Invalid trailing stop retracement."}`.
+  the mark for a sell. Anything else is `{"status":"err","response":"Trailing stop retracement is invalid."}`
+  (the node table's text, `exchange.md` 13.3; which values it refuses is still assumed).
 - In the order views it is a `"Stop Market"` order (no trailing-specific `orderType` is documented),
   and it is canceled with `cancel` / `cancelByCloid` like any trigger order.
 - A spot asset is `"Trailing stops are only available for perp markets."`; a per-order rejection

@@ -1051,6 +1051,16 @@ impl Engine {
         if sz * mark < policy::TWAP_MIN_NTL {
             return CommandOutcome::Twap(Err(policy::ERR_TWAP_MIN_NTL.into()));
         }
+        if reduce_only {
+            let szi = self
+                .accounts
+                .get(account)
+                .and_then(|a| a.positions.get(&coin))
+                .map_or(Decimal::ZERO, |p| p.szi);
+            if szi.is_zero() || (szi > Decimal::ZERO) == side.is_buy() {
+                return CommandOutcome::Twap(Err(policy::ERR_TWAP_REDUCE_ONLY.into()));
+            }
+        }
         let id = self.next_oid;
         self.next_oid += 1;
         let twap = Twap {

@@ -2,6 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
+- A reduce-only `twapOrder` with no position, or on the position's own side, is refused (`Reduce-only TWAP order would increase position.`) instead of running slices that all fail; the TWAP minimum and trailing-stop retracement refusals use the node's texts.
 - TP/SL groupings are checked leg by leg (trigger type, reduce-only, same asset, closing side, one or two legs, main order not a trigger) and priority groupings refuse HIP-4 outcome assets, each with the node's own text; an empty order list, an order over the max order value and a reduce-only spot order also answer the node's texts (`exchange.md` 13.3).
 - `updateLeverage` refuses a leverage above the open position's margin tier (`Max leverage at current position size is {n}x. ...`); `updateIsolatedMargin` refuses `ntli: 0` and a cross position; `topUpIsolatedOnlyMargin` takes only strict-isolated assets and accepts a leverage below 1 (nktkas SDK testnet test: `"0.5"`). Leverage and isolated-margin refusals use the node's own texts (`exchange.md` 11.7, 11.8).
 - Fix: the price band reaches up to 5× the reference price above it (the node's gate measures "80% away" from the order price there), not 1.8×; mainnet rests HYPE asks placed at 2.4× the mark. Below, the edge stays 0.2×.

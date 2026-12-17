@@ -887,8 +887,8 @@ pub const ISOLATED_DP: u32 = 12;
 /// for perp markets".
 pub const ERR_TRAILING_PERP_ONLY: &str = "Trailing stops are only available for perp markets.";
 /// `trailingStop` with a retracement of zero or below, a percent of 100 or more, a distance at
-/// or beyond the mark, or a non-positive activation price. Assumed text; limits are undocumented.
-pub const ERR_TRAILING_RETRACEMENT: &str = "Invalid trailing stop retracement.";
+/// or beyond the mark, or a non-positive activation price. [NODE] text; limits are undocumented.
+pub const ERR_TRAILING_RETRACEMENT: &str = "Trailing stop retracement is invalid.";
 /// `trailingStop` before the coin has a mark price.
 pub const ERR_TRAILING_NO_MARK: &str =
     "Shadowbook: no mark price yet for this coin; the trailing stop was not placed.";
@@ -909,8 +909,10 @@ pub const TWAP_FILL_HASH: &str =
     "0x0000000000000000000000000000000000000000000000000000000000000000";
 /// `twapCancel` of a TWAP that is not running (exchange-endpoint docs).
 pub const ERR_TWAP_CANCEL: &str = "TWAP was never placed, already canceled, or filled.";
-/// `twapOrder` below the minimum value. Assumed text; the docs give only the rule.
-pub const ERR_TWAP_MIN_NTL: &str = "TWAP order value must be at least $100.";
+/// `twapOrder` below the minimum value. [NODE] text (`TWAP order value too small. Min is ${}.`).
+pub const ERR_TWAP_MIN_NTL: &str = "TWAP order value too small. Min is $100.";
+/// A reduce-only `twapOrder` with no position to reduce, or on the position's own side. [NODE]
+pub const ERR_TWAP_REDUCE_ONLY: &str = "Reduce-only TWAP order would increase position.";
 /// `twapOrder` with a size of zero or too many decimals. Assumed text.
 pub const ERR_TWAP_SIZE: &str = "Invalid TWAP size.";
 
