@@ -301,9 +301,12 @@ not on the exemption list:
 | `0x469e…58a5` | SOL bid 10.0 | 53.82–53.98 (1 m) | 0.185–0.186× |
 | `0x601c…4f54` | SOL bid 10.1 | 53.8–54.8 (15 m) | 0.184–0.188× |
 | `0x601c…4f54` | ONDO bid 0.029 | 0.234–0.236 (15 m) | 0.123× |
-| several | asks at 1.9–4.3× (MELANIA, HYPE) | | inside 5× anyway |
+| `0xa5fd…15ff` | MET bid 0.028 | 0.338–0.347 (1 h) | 0.081–0.083× |
+| `0xa5fd…15ff` | ALGO ask 0.95, GTC, not reduce-only | 0.0876–0.0925 (15 m) | **10.3–10.8×** |
+| several | asks at 1.9–4.3× (MELANIA, HYPE) | | |
 
-A resting order can only show the passive side (a buy far above the market fills at once), and a
+The ALGO ask is past the 5× edge as well, so neither edge bounds a passive order. A resting order
+can only show the passive side (a buy far above the market fills at once), and a
 refused order leaves no public trace, so the aggressive edges rest on the gate and on ccxt's error
 string. Shadowbook refuses a buy above 5× the reference and a sell at or below 0.2× of it, and
 admits any passive price.

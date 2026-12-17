@@ -451,8 +451,8 @@ pub fn band_reference_px(mark: Option<Px>, oracle: Option<Px>, fallback: Option<
 /// Passive orders are not bounded. [LIVE] (`frontendOpenOrders`, `historicalOrders` and
 /// `candleSnapshot`, 2026-12-16), from accounts that are neither exempt nor special (`userRole`
 /// `user`): SOL bids resting at 5.0 placed when SOL traded at 54.8–55.6 (0.09×), at 10.0 near
-/// 53.9 (0.186×) and at 10.1 near 54 (0.184–0.188×); an ONDO bid at 0.029 (0.12×); asks at
-/// 1.9–4.3× (MELANIA, HYPE). A resting order far on the passive side can only be seen this way;
+/// 53.9 (0.186×) and at 10.1 near 54 (0.184–0.188×); an ONDO bid at 0.029 (0.12×), a MET bid at
+/// 0.08×; a plain GTC ALGO ask at 0.95 placed at 10.3–10.8× the price. A resting order far on the passive side can only be seen this way;
 /// that the aggressive side is still refused rests on the gate and ccxt's error string, since a
 /// refused order leaves no trace in public data.
 pub fn outside_price_band(side: Side, px: Px, reference: Px) -> bool {
