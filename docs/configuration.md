@@ -231,7 +231,7 @@ Engine settings that `serve` does not expose (from `EngineConfig::default`):
 
 | Variable | Used by | Effect |
 |---|---|---|
-| `SHADOWBOOK_ADMIN_TOKEN` | `serve`, `scope` | Same as `--admin-token` |
+| `SHADOWBOOK_ADMIN_TOKEN` | `serve`, `scope`, `mcp` | Same as `--admin-token` |
 | `SHADOWBOOK_LOG` | all | A full `tracing` filter that replaces `-v`, for example `sb_feed=debug,sb_server=info` |
 
 ## Admin API
