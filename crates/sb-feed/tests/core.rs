@@ -460,3 +460,23 @@ fn l4_block_sends_cancels_before_trades() {
         "{events:?}"
     );
 }
+
+/// A quiet spot or outcome book sends no book, bbo or trade frame for 20 s at a time on mainnet
+/// (`#114920`, 2026-12-17: l2Book frames 18 s apart), while `activeSpotAssetCtx` arrives about
+/// every second. That frame keeps the cached coin fresh, so orders on it are not refused as
+/// stale.
+#[test]
+fn a_spot_ctx_frame_keeps_a_quiet_coin_fresh() {
+    let mut c = core();
+    c.on_value(1000, bbo(900));
+    assert_eq!(c.cache().coin("X").expect("cached").updated_local_ms, 1000);
+    let ctx = json!({"channel": "activeSpotAssetCtx", "data": {"coin": "X", "ctx": {
+        "prevDayPx": "0.09219", "dayNtlVlm": "6579.14179", "markPx": "0.090725",
+        "midPx": "0.09095", "circulatingSupply": "24388.0", "coin": "X",
+        "totalSupply": "184467440737095.53125", "dayBaseVlm": "72206.0"}}});
+    c.on_value(15_000, ctx);
+    assert_eq!(
+        c.cache().coin("X").expect("cached").updated_local_ms,
+        15_000
+    );
+}
