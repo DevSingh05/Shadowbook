@@ -359,3 +359,21 @@ fn what_the_book_cannot_absorb_is_sent_again_every_second() {
     assert_eq!(left(&h), None);
     assert_eq!(h.e.challenge(A).and_then(|c| c.last_close_ms), Some(5000));
 }
+
+/// `POST /shadowbook/accounts/<addr>/fund` on an address the engine has not seen opens it with
+/// just that amount, in the mode new accounts start in (`--unified-accounts`). It used to open
+/// it in the default mode whatever the server was told.
+#[test]
+fn funding_a_new_address_opens_it_in_the_configured_mode() {
+    let mut h = H::with(EngineConfig {
+        new_account_mode: Abstraction::Unified,
+        ..EngineConfig::default()
+    });
+    assert_eq!(
+        h.cmd(A, Command::Fund { amount: dec!(500) }).0,
+        CommandOutcome::Default
+    );
+    let acct = h.e.account(A).expect("opened");
+    assert_eq!(acct.abstraction, Abstraction::Unified);
+    assert_eq!(acct.cash, dec!(500));
+}
