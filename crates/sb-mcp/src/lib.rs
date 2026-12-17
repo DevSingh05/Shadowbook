@@ -1914,44 +1914,6 @@ impl Session {
         let state = self
             .info(json!({"type": "clearinghouseState", "user": self.user()}))
             .await?;
-        let d = |v: &Value| {
-            v.as_str()
-                .and_then(|s| s.parse::<Decimal>().ok())
-                .unwrap_or_default()
-        };
-        let (mut pnl, mut fees, mut volume, mut maker_volume) =
-            (Decimal::ZERO, Decimal::ZERO, Decimal::ZERO, Decimal::ZERO);
-        let (mut wins, mut closes, mut n) = (0u64, 0u64, 0u64);
-        let (mut gross_win, mut gross_loss) = (Decimal::ZERO, Decimal::ZERO);
-        let (mut best, mut worst) = (Decimal::ZERO, Decimal::ZERO);
-        let mut losses = 0u64;
-        for f in fills.as_array().into_iter().flatten() {
-            n += 1;
-            let closed = d(&f["closedPnl"]);
-            if f["dir"].as_str().is_some_and(|s| s.starts_with("Close")) {
-                if closed > Decimal::ZERO {
-                    gross_win += closed;
-                } else if closed < Decimal::ZERO {
-                    gross_loss -= closed;
-                    losses += 1;
-                }
-                best = best.max(closed);
-                worst = worst.min(closed);
-            }
-            pnl += closed;
-            fees += d(&f["fee"]);
-            let notional = d(&f["px"]) * d(&f["sz"]);
-            volume += notional;
-            if f["crossed"] == false {
-                maker_volume += notional;
-            }
-            if f["dir"].as_str().is_some_and(|s| s.starts_with("Close")) {
-                closes += 1;
-                if closed > Decimal::ZERO {
-                    wins += 1;
-                }
-            }
-        }
         let curve = match self.curve("allTime").await {
             Ok((points, _)) => curve_stats(&points),
             Err(e) => json!({"error": e}),
@@ -1960,37 +1922,16 @@ impl Session {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|p| d(&p["position"]["unrealizedPnl"]))
+            .map(|p| dec_of(&p["position"]["unrealizedPnl"]))
             .sum();
-        let share = |a: Decimal, b: Decimal| {
-            if b.is_zero() {
-                None
-            } else {
-                Some(format!(
-                    "{:.1}%",
-                    (a / b * Decimal::ONE_HUNDRED).round_dp(1)
-                ))
-            }
-        };
-        Ok(json!({
-            "fills": n,
-            "realizedPnl": pnl.round_dp(4).normalize().to_string(),
-            "fees": fees.round_dp(4).normalize().to_string(),
-            "netRealized": (pnl - fees).round_dp(4).normalize().to_string(),
-            "unrealizedPnl": unrealized.round_dp(4).normalize().to_string(),
-            "volume": volume.round_dp(2).normalize().to_string(),
-            "makerShare": share(maker_volume, volume),
-            "winRate": share(Decimal::from(wins), Decimal::from(closes)),
-            "closingFills": closes,
-            "avgWin": (wins > 0).then(|| usd_text(gross_win / Decimal::from(wins))),
-            "avgLoss": (losses > 0).then(|| usd_text(-gross_loss / Decimal::from(losses))),
-            "largestWin": usd_text(best),
-            "largestLoss": usd_text(worst),
-            "profitFactor": (!gross_loss.is_zero()).then(|| (gross_win / gross_loss).round_dp(2).normalize().to_string()),
-            "accountValue": state["marginSummary"]["accountValue"],
-            "curve": curve,
-            "note": "fill numbers cover the fills the server keeps (latest 2000) and count closing fills, before fees; curve is the allTime portfolio history (drawdown and Sharpe of trading PnL, deposits excluded); for round trips and the queue-model share run `shadowbook report`",
-        }))
+        let mut out = fill_stats(&fills);
+        out["unrealizedPnl"] = json!(unrealized.round_dp(4).normalize().to_string());
+        out["accountValue"] = state["marginSummary"]["accountValue"].clone();
+        out["curve"] = curve;
+        out["note"] = json!(
+            "fill numbers cover the fills the server keeps (latest 2000); a closing fill is one that realizes PnL (a close, a flip, a liquidation, ADL or a spot sell), counted before fees; curve is the allTime portfolio history (drawdown and Sharpe of trading PnL, deposits excluded); for round trips and the queue-model share run `shadowbook report`"
+        );
+        Ok(out)
     }
 
     /// Waits up to `timeout_secs` for an order to leave the book (filled or canceled) or for
@@ -2779,6 +2720,76 @@ fn sig(x: f64) -> Value {
     json!((x * scale).round() / scale)
 }
 
+/// Whether a fill realizes PnL: a close, a flip (`Long > Short`), a liquidation, ADL or a spot
+/// sell. Opening fills and spot buys do not.
+fn is_closing(dir: &str) -> bool {
+    dir.starts_with("Close")
+        || dir.contains(" > ")
+        || dir.starts_with("Liquidated")
+        || dir == "Auto-Deleveraging"
+        || dir == "Sell"
+}
+
+/// Session numbers from `userFills`: realized PnL, fees, volume, maker share, and over the
+/// closing fills ([`is_closing`]) the win rate, average and largest win and loss and the profit
+/// factor (gross closed profit over gross closed loss, both before fees).
+fn fill_stats(fills: &Value) -> Value {
+    let (mut pnl, mut fees, mut volume, mut maker_volume) =
+        (Decimal::ZERO, Decimal::ZERO, Decimal::ZERO, Decimal::ZERO);
+    let (mut wins, mut closes, mut n) = (0u64, 0u64, 0u64);
+    let (mut gross_win, mut gross_loss) = (Decimal::ZERO, Decimal::ZERO);
+    let (mut best, mut worst) = (Decimal::ZERO, Decimal::ZERO);
+    let mut losses = 0u64;
+    for f in fills.as_array().into_iter().flatten() {
+        n += 1;
+        let closed = dec_of(&f["closedPnl"]);
+        if f["dir"].as_str().is_some_and(is_closing) {
+            closes += 1;
+            if closed > Decimal::ZERO {
+                gross_win += closed;
+                wins += 1;
+            } else if closed < Decimal::ZERO {
+                gross_loss -= closed;
+                losses += 1;
+            }
+            best = best.max(closed);
+            worst = worst.min(closed);
+        }
+        pnl += closed;
+        fees += dec_of(&f["fee"]);
+        let notional = dec_of(&f["px"]) * dec_of(&f["sz"]);
+        volume += notional;
+        if f["crossed"] == false {
+            maker_volume += notional;
+        }
+    }
+    let share = |a: Decimal, b: Decimal| {
+        if b.is_zero() {
+            None
+        } else {
+            Some(format!(
+                "{:.1}%",
+                (a / b * Decimal::ONE_HUNDRED).round_dp(1)
+            ))
+        }
+    };
+    json!({
+        "fills": n,
+        "realizedPnl": pnl.round_dp(4).normalize().to_string(),
+        "fees": fees.round_dp(4).normalize().to_string(),
+        "netRealized": (pnl - fees).round_dp(4).normalize().to_string(),
+        "volume": volume.round_dp(2).normalize().to_string(),
+        "makerShare": share(maker_volume, volume),
+        "winRate": share(Decimal::from(wins), Decimal::from(closes)),
+        "closingFills": closes,
+        "avgWin": (wins > 0).then(|| usd_text(gross_win / Decimal::from(wins))),
+        "avgLoss": (losses > 0).then(|| usd_text(-gross_loss / Decimal::from(losses))),
+        "largestWin": usd_text(best),
+        "largestLoss": usd_text(worst),
+        "profitFactor": (!gross_loss.is_zero()).then(|| (gross_win / gross_loss).round_dp(2).normalize().to_string()),
+    })
+}
+
 /// A fraction as a percentage string with two decimals.
 fn pct(x: f64) -> Value {
     if x.is_finite() {
@@ -2788,37 +2799,53 @@ fn pct(x: f64) -> Value {
     }
 }
 
-/// Return, worst drawdown and an hourly Sharpe ratio of a `(time, value, pnl)` curve. PnL, not
-/// value, drives them so deposits and transfers are not gains or losses.
+/// Return, worst drawdown and an hourly Sharpe ratio of a `(time, value, pnl)` curve, one
+/// `portfolio` window (its PnL already measured from the window's start). PnL, not value,
+/// drives them so deposits and transfers are not gains or losses.
+///
+/// - `pnl`: the last point's PnL, the window's PnL as `portfolio` and the leaderboard give it.
+/// - `returnPct`: the leaderboard's ROI, `pnl / max(value - pnl)` over the points (the most
+///   capital at work in the window); none when that is not positive.
+/// - `maxDrawdown`: the largest fall of the PnL from its running peak; `maxDrawdownPct` that
+///   fall over the account value at the peak.
+/// - `sharpeHourlyAnnualized`: from the last point of each hour, the return of each step
+///   `r = Δpnl / value before` over `dt` hours (older samples are hours apart). The drift is
+///   `μ = Σr / Σdt` and the variance per hour `σ² = Σ (r - μ·dt)² / dt / (n - 1)`, which for
+///   one-hour steps are the usual mean and sample variance; the ratio `μ / σ` is scaled by
+///   `√8760`.
 fn curve_stats(points: &[(u64, Decimal, Decimal)]) -> Value {
     let (Some(first), Some(last)) = (points.first(), points.last()) else {
         return json!({"note": "no samples yet"});
     };
     let f = |d: Decimal| d.to_f64().unwrap_or(0.0);
-    let base = f(first.1);
-    let pnl = f(last.2 - first.2);
+    let capital = points
+        .iter()
+        .map(|(_, v, p)| *v - *p)
+        .max()
+        .unwrap_or_default();
+    let roi = if capital > Decimal::ZERO {
+        pct(f(last.2) / f(capital))
+    } else {
+        Value::Null
+    };
     // Drawdown of the PnL curve from its running peak.
-    let (mut peak, mut peak_t, mut dd, mut dd_pct, mut dd_at) =
-        (f(first.2), first.0, 0.0, 0.0, None);
-    for &(t, _, p) in points {
+    let (mut peak, mut peak_t, mut peak_v) = (f(first.2), first.0, f(first.1));
+    let (mut dd, mut dd_pct, mut dd_at) = (0.0, 0.0, None);
+    for &(t, v, p) in points {
         let p = f(p);
         if p > peak {
             peak = p;
             peak_t = t;
+            peak_v = f(v);
         }
         let d = peak - p;
         if d > dd {
             dd = d;
-            let equity_at_peak = base + peak - f(first.2);
-            dd_pct = if equity_at_peak > 0.0 {
-                d / equity_at_peak
-            } else {
-                0.0
-            };
+            dd_pct = if peak_v > 0.0 { d / peak_v } else { 0.0 };
             dd_at = Some((peak_t, t));
         }
     }
-    // Hourly returns: the last sample of each hour against the previous hour's.
+    // Returns between the last points of successive hours, each over its length in hours.
     let mut hourly: Vec<(u64, f64, f64)> = Vec::new();
     for &(t, v, p) in points {
         let h = t / 3_600_000;
@@ -2827,28 +2854,32 @@ fn curve_stats(points: &[(u64, Decimal, Decimal)]) -> Value {
             _ => hourly.push((h, f(v), f(p))),
         }
     }
-    let returns: Vec<f64> = hourly
+    let steps: Vec<(f64, f64)> = hourly
         .windows(2)
         .filter(|w| w[0].1 > 0.0)
-        .map(|w| (w[1].2 - w[0].2) / w[0].1)
+        .map(|w| ((w[1].2 - w[0].2) / w[0].1, (w[1].0 - w[0].0) as f64))
         .collect();
-    let sharpe = if returns.len() >= 2 {
-        let n = returns.len() as f64;
-        let mean = returns.iter().sum::<f64>() / n;
-        let var = returns.iter().map(|r| (r - mean).powi(2)).sum::<f64>() / (n - 1.0);
-        (var > 0.0).then(|| sig(mean / var.sqrt() * (24.0f64 * 365.0).sqrt()))
+    let sharpe = if steps.len() >= 2 {
+        let n = steps.len() as f64;
+        let mu = steps.iter().map(|s| s.0).sum::<f64>() / steps.iter().map(|s| s.1).sum::<f64>();
+        let var = steps
+            .iter()
+            .map(|(r, dt)| (r - mu * dt).powi(2) / dt)
+            .sum::<f64>()
+            / (n - 1.0);
+        (var > 0.0).then(|| sig(mu / var.sqrt() * (24.0f64 * 365.0).sqrt()))
     } else {
         None
     };
     json!({
         "startValue": usd_text(first.1),
         "endValue": usd_text(last.1),
-        "pnl": usd_text(last.2 - first.2),
-        "returnPct": if base > 0.0 { pct(pnl / base) } else { Value::Null },
+        "pnl": usd_text(last.2),
+        "returnPct": roi,
         "maxDrawdown": sig(dd),
         "maxDrawdownPct": pct(dd_pct),
         "maxDrawdownFromTo": dd_at.map(|(a, b)| json!([a, b])),
-        "hourlyReturns": returns.len(),
+        "hourlyReturns": steps.len(),
         "sharpeHourlyAnnualized": sharpe,
     })
 }
@@ -3638,9 +3669,84 @@ mod tests {
         assert_eq!(s["maxDrawdown"], json!(60.0), "{s}");
         assert_eq!(s["maxDrawdownPct"], "5.45%", "{s}");
         assert_eq!(s["pnl"], "90");
-        assert_eq!(s["returnPct"], "9.00%");
+        // The leaderboard's ROI: 90 over the most capital at work, 6040 - 40 = 6000 after the
+        // deposit, not over the 1000 the window started with.
+        assert_eq!(s["returnPct"], "1.50%");
         assert_eq!(s["hourlyReturns"], 3);
         assert!(s["sharpeHourlyAnnualized"].is_number(), "{s}");
+    }
+
+    #[test]
+    fn curve_stats_match_hand_calculations() {
+        let d = |s: &str| s.parse::<Decimal>().unwrap();
+        const H: u64 = 3_600_000;
+        // Value 1000 throughout (each gain is withdrawn), hourly PnL steps +10, -5, +20: hourly
+        // returns 0.01, -0.005, 0.02. Mean 0.0083333, sample sd 0.0125831, ratio 0.6622662,
+        // times sqrt(8760) = 93.5949: 61.9847.
+        let pts = [
+            (0, d("1000"), d("0")),
+            (H, d("1000"), d("10")),
+            (2 * H, d("1000"), d("5")),
+            (3 * H, d("1000"), d("25")),
+        ];
+        let s = curve_stats(&pts);
+        assert_eq!(s["sharpeHourlyAnnualized"], json!(61.9847), "{s}");
+        assert_eq!(s["hourlyReturns"], 3);
+        // Peak PnL 10 at value 1000, then 5: a drawdown of 5, 0.50%.
+        assert_eq!(s["maxDrawdown"], json!(5.0));
+        assert_eq!(s["maxDrawdownPct"], "0.50%");
+        assert_eq!(s["maxDrawdownFromTo"], json!([H, 2 * H]));
+        // Capital max(1000 - pnl) = 1000 at the start: 25 / 1000.
+        assert_eq!(s["returnPct"], "2.50%");
+
+        // A two-hour step (older samples are thinned) is one return over two hours: returns
+        // 0.01 (1h), 0.02 (2h), -0.01 (1h). mu = 0.02 / 4 = 0.005 an hour; variance
+        // ((0.005)^2 + (0.01)^2 / 2 + (0.015)^2) / 2 = 0.00015, sd 0.0122474; 0.4082483 x
+        // 93.5949 = 38.2099. Counting the step as one hour would give 40.8482.
+        let pts = [
+            (0, d("1000"), d("0")),
+            (H, d("1000"), d("10")),
+            (3 * H, d("1000"), d("30")),
+            (4 * H, d("1000"), d("20")),
+        ];
+        let s = curve_stats(&pts);
+        assert_eq!(s["sharpeHourlyAnnualized"], json!(38.2099), "{s}");
+        // The peak's value sets the drawdown percentage: a 5000 deposit before the peak makes
+        // a 60 fall 60 / 6100.
+        let pts = [
+            (0, d("1000"), d("0")),
+            (H, d("6100"), d("100")),
+            (2 * H, d("6040"), d("40")),
+        ];
+        let s = curve_stats(&pts);
+        assert_eq!(s["maxDrawdownPct"], "0.98%", "{s}");
+        // No capital at work: no return.
+        let s = curve_stats(&[(0, d("0"), d("0")), (H, d("0"), d("0"))]);
+        assert_eq!(s["returnPct"], Value::Null);
+    }
+
+    #[test]
+    fn closing_fills_include_flips_liquidations_and_spot_sells() {
+        let fill = |dir: &str, closed: &str| json!({"dir": dir, "closedPnl": closed, "fee": "1.0", "px": "100", "sz": "1", "crossed": true});
+        let fills = json!([
+            fill("Open Long", "0.0"),
+            fill("Close Long", "30.0"),
+            fill("Long > Short", "-10.0"),
+            fill("Liquidated Cross Short", "-20.0"),
+            fill("Auto-Deleveraging", "5.0"),
+            fill("Buy", "0.0"),
+            fill("Sell", "15.0"),
+        ]);
+        let s = fill_stats(&fills);
+        // Wins 30 + 5 + 15 = 50, losses 10 + 20 = 30: profit factor 1.67, 3 of 5 won.
+        assert_eq!(s["closingFills"], 5);
+        assert_eq!(s["profitFactor"], "1.67");
+        assert_eq!(s["winRate"], "60.0%");
+        assert_eq!(s["largestLoss"], "-20");
+        assert_eq!(s["avgLoss"], "-15");
+        assert_eq!(s["realizedPnl"], "20");
+        assert_eq!(s["netRealized"], "13");
+        assert_eq!(s["fees"], "7");
     }
 
     #[test]
