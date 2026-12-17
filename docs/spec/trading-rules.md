@@ -368,8 +368,27 @@ at its cap [DOCS error table]:
 The cap values for main-dex assets are not exposed by any info request found. HIP-3 dexes expose
 theirs in `perpDexLimits` (`totalOiCap`, `oiSzCapPerPerp`, `coinToOiCap`) [LIVE].
 
-Simulator shortcut: mirror `perpsAtOpenInterestCap` from mainnet and reject position-increasing
-orders in those coins; a paper account cannot move real OI.
+**HIP-3 streaming OI caps.** [LIVE] 2026-12-17, all 10 builder dexes:
+
+- `perpDexs[].assetToStreamingOiCap` equals `perpDexLimits.coinToOiCap` of the same dex, coin for
+  coin and value for value (xyz 150 coins, flx 15, km 22, and the rest). They are notional caps
+  in the dex's collateral: `xyz:AAPL` 200,000,000, `xyz:ANT` 750,000,000, `km:XIAOMI` 140,000.
+  xyz's `totalOiCap` is 10,000,000,000 and `oiSzCapPerPerp` 20,000,000,000; flx 200,000,000
+  and 10,000,000,000.
+- `perpsAtOpenInterestCap` takes `dex` and honours it: `"xyz"` → `[]`, `""` → the first dex's
+  list, an unknown dex → HTTP 500 `null`.
+- The cap is compared with the one-sided open interest. At the same moment `xyz:ANT` had
+  `openInterest` 4,077,022 × mark 134.65 = 549M against its 750M cap (0.73), and `xyz:IREN` 0.55,
+  yet xyz reported no capped coin. Counting both sides (1.46 and 1.10) would have capped both.
+- The node's error table has no HIP-3-specific text. Docs [DOCS HIP-3 "Open interest caps"]:
+  notional caps apply per asset and to the dex total, a size cap of `oiSzCapPerPerp` per asset.
+  Which `streaming` refers to (a cap that moves toward a newly set value over time, by the name)
+  could not be observed: no builder-dex coin was at or near its cap, and every streaming cap
+  equalled its set cap.
+
+Simulator shortcut: mirror `perpsAtOpenInterestCap` from mainnet, for the first dex and every
+builder dex, and reject position-increasing orders in those coins with the texts above; a paper
+account cannot move real OI. Shadowbook polls each dex once a minute (one request per dex).
 
 ---
 

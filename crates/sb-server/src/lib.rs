@@ -602,17 +602,36 @@ fn start_replay(
     Ok((rx, Market::replay(cache, fixtures, timeout), None))
 }
 
-/// Fetch `perpsAtOpenInterestCap` and hand the list to the engine when it changed.
+/// Fetch `perpsAtOpenInterestCap` of the first dex and of every builder dex, and hand the union
+/// to the engine when it changed. A builder dex's list reflects its per-asset streaming caps
+/// (`perpDexs.assetToStreamingOiCap`) and its `perpDexLimits` (trading-rules 4.3). A dex that
+/// does not answer adds nothing; when none answers the engine's list is left as it is.
 async fn refresh_oi_cap(state: &Shared, last: &mut Option<Vec<String>>) {
-    let request = serde_json::json!({"type": "perpsAtOpenInterestCap"});
-    let up = state.market.upstream(&request, Duration::ZERO).await;
-    if up.status != 200 {
+    let mut requests = vec![serde_json::json!({"type": "perpsAtOpenInterestCap"})];
+    requests.extend(
+        state
+            .market
+            .dex_names()
+            .into_iter()
+            .map(|dex| serde_json::json!({"type": "perpsAtOpenInterestCap", "dex": dex})),
+    );
+    let mut coins: Vec<String> = Vec::new();
+    let mut answered = false;
+    for request in requests {
+        let up = state.market.upstream(&request, Duration::ZERO).await;
+        if up.status != 200 {
+            continue;
+        }
+        if let Ok(more) = serde_json::from_slice::<Vec<String>>(&up.body) {
+            coins.extend(more);
+            answered = true;
+        }
+    }
+    if !answered {
         return;
     }
-    let Ok(mut coins) = serde_json::from_slice::<Vec<String>>(&up.body) else {
-        return;
-    };
     coins.sort();
+    coins.dedup();
     if last.as_ref() == Some(&coins) {
         return;
     }

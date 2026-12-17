@@ -623,3 +623,84 @@ async fn agents_set_abstraction_and_send_assets_for_their_master() {
         .await;
     assert_eq!(s, 422);
 }
+
+/// Builder-dex coins at their open-interest cap are mirrored too: `perpsAtOpenInterestCap` is
+/// asked for every dex (trading-rules 4.3), and an order that would grow a position in a capped
+/// `xyz` coin is refused with the first dex's text.
+#[tokio::test]
+async fn a_builder_dex_coin_at_its_oi_cap_refuses_position_increases() {
+    static RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let run = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("sb-oicap-{}-{run}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    for entry in std::fs::read_dir(repo().join("fixtures/info")).expect("fixtures") {
+        let path = entry.expect("entry").path();
+        std::fs::copy(&path, dir.join(path.file_name().expect("name"))).expect("copy");
+    }
+    let pair = |name: &str, request: Value, response: Value| {
+        std::fs::write(
+            dir.join(format!("{name}.request.json")),
+            request.to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(format!("{name}.response.json")),
+            response.to_string(),
+        )
+        .unwrap();
+    };
+    pair(
+        "perpsAtOpenInterestCap",
+        json!({"type": "perpsAtOpenInterestCap"}),
+        json!(["CANTO"]),
+    );
+    pair(
+        "perpsAtOpenInterestCap__dex_xyz",
+        json!({"type": "perpsAtOpenInterestCap", "dex": "xyz"}),
+        json!(["xyz:XYZ100"]),
+    );
+    let cfg = ServerConfig {
+        replay: Some(ReplayConfig {
+            recording: repo().join("fixtures/ws/xyz_XYZ100.all.jsonl"),
+            pace: ReplayPace::Fast,
+            speed: 1.0,
+            info_fixtures: Some(dir),
+        }),
+        ..config()
+    };
+    let server = sb_server::Server::start(cfg).await.expect("server starts");
+    let t = TestServer {
+        base: format!("http://{}", server.local_addr()),
+        server,
+        http: reqwest::Client::new(),
+    };
+    for _ in 0..3000 {
+        let state = t.server.state();
+        if state.rt.feed_ended() && state.market.cache().book("xyz:XYZ100").is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let w = Wallet::new(74, Source::Testnet);
+    let r = t
+        .exchange(&user_signed(
+            &w,
+            json!({"type": "sendAsset", "destination": w.address, "sourceDex": "",
+                "destinationDex": "xyz", "token": "USDC:0x6d1e7cde53ba9467b783cb7c530ce054",
+                "amount": "1000", "fromSubAccount": ""}),
+        ))
+        .await;
+    assert_eq!(r["status"], "ok", "{r}");
+    let order = order_action(vec![limit(110000, true, "26000", "0.01", "Ioc")]);
+    let mut last = Value::Null;
+    for _ in 0..200 {
+        let r = t.exchange(&w.l1(order.clone())).await;
+        last = statuses(&r)[0].clone();
+        if last["error"] == "Order would increase open interest while open interest is capped" {
+            return;
+        }
+        assert!(last.get("filled").is_none(), "the order filled: {last}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("never refused: {last}");
+}

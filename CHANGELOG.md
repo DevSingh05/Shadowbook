@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Builder-dex coins at their open-interest cap are refused like first-dex ones: the server mirrors `perpsAtOpenInterestCap` for every dex, not just the first. On mainnet a builder dex's list follows its per-asset streaming caps (`assetToStreamingOiCap`, equal to `perpDexLimits.coinToOiCap`) against one-sided open interest.
 - Unified accounts are liquidated on one pooled cross check: the first dex, every USDC builder dex and the spot USDC that orders hold, with one maintenance sum, which is what the `liquidationPx` of 95 live cross positions on 16 unified accounts solves to within 1e-6. `liquidationPx` follows it, and the pooled liquidation cancels spot orders too. Asset metadata carries the dex's `collateralToken`.
 - HIP-3 `noCross` assets (all isolated-only `xyz` assets on mainnet) let isolated margin be removed, as `marginMode` says; Shadowbook treated them as `strictIsolated`.
 - `liquidationPx` of a position whose liquidation lands in the next margin tier includes that tier's maintenance deduction, matching mainnet (a live JUP short: 3.6178670921, where the rate-only formula gave 3.4819).
