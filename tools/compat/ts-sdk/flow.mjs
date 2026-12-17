@@ -92,7 +92,10 @@ await tryStep("close", async () => {
 });
 await tryStep("fills + history", async () => {
   const fills = await info.userFills({ user });
-  step("userFills", fills.length === 2, fills.length);
+  // One fill per book level an order takes: the IOC buy can walk two levels, so count orders.
+  const oids = new Set(fills.map(f => f.oid));
+  const bought = fills.filter(f => f.side === "B").reduce((a, f) => a + Number(f.sz), 0);
+  step("userFills", oids.size === 2 && Math.abs(bought - 0.001) < 1e-9, fills.map(f => [f.oid, f.px, f.sz]));
   const hist = await info.historicalOrders({ user });
   step("historicalOrders", hist.length >= 4, hist.length);
   const rl = await info.userRateLimit({ user });
