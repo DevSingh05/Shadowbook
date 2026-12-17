@@ -24,10 +24,11 @@
 use crate::Input;
 use rust_decimal::Decimal;
 use sb_engine::{Command, CommandOutcome, Effect, Engine, Pool, TokenRef};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// One account since session start or its last reset.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capital {
     /// Opening equity, including any carried positions marked at session start.
     pub start: Decimal,
@@ -43,7 +44,7 @@ impl Capital {
 }
 
 /// The three ledgers of one account.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct Ledgers {
     first: Capital,
     perp: Capital,
@@ -108,7 +109,7 @@ impl Delta {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 enum Flow {
     Open(Decimal),
     Fund(Decimal),
@@ -142,8 +143,10 @@ enum Flow {
     },
 }
 
-/// The same observer runs in the live server and while walking a recording.
-#[derive(Debug, Default)]
+/// The same observer runs in the live server and while walking a recording. It serializes so
+/// the server can keep it in its snapshot (`portfolio` and the leaderboard then carry across a
+/// restart); recordings and their checkpoints never hold it.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct SessionCapital {
     accounts: BTreeMap<String, Ledgers>,
     pending: BTreeMap<u64, (String, Flow)>,
@@ -195,8 +198,9 @@ impl SessionCapital {
             .unwrap_or_default()
     }
 
-    /// Volume traded since the session started (or the account's reset): `(every fill, perp
-    /// fills)`, each fill's `px × sz` rounded down to the cent, taker and maker alike.
+    /// Volume traded since the ledger started (the server keeps it across restarts in its
+    /// snapshot) or the account was reset: `(every fill, perp fills)`, each fill's `px × sz`
+    /// rounded down to the cent, taker and maker alike.
     pub fn volume(&self, address: &str) -> (Decimal, Decimal) {
         self.accounts
             .get(address)

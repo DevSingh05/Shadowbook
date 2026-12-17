@@ -84,12 +84,26 @@ fn io(context: impl Into<String>) -> impl FnOnce(std::io::Error) -> ServerError 
     move |source| ServerError::Io { context, source }
 }
 
-/// The on-disk snapshot: the whole engine plus the server's registry.
+/// The on-disk snapshot: the whole engine plus the server's registry and, since the portfolio
+/// history was persisted, the session ledger and `portfolio` samples. A snapshot written before
+/// that has none: the ledger then starts again from the restored accounts.
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
     version: u32,
     engine: Engine,
     registry: Registry,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    portfolio: Option<PortfolioState>,
+}
+
+/// What `portfolio` and the leaderboard are computed from, outside the engine (recordings and
+/// their replay never see it).
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct PortfolioState {
+    /// Each account's opening value, net flows and volume.
+    pub capital: sb_recorder::SessionCapital,
+    /// The sampled history.
+    pub history: portfolio::PortfolioHistory,
 }
 
 const SNAPSHOT_VERSION: u32 = 1;
@@ -189,7 +203,7 @@ impl Server {
             }
             None => None,
         };
-        let (engine, registry) = match snapshot {
+        let (engine, registry, saved_portfolio) = match snapshot {
             Some(s) => {
                 let mut engine = s.engine;
                 let base = engine.config().clone();
@@ -206,11 +220,12 @@ impl Server {
                     accounts = engine.account_addresses().len(),
                     "loaded snapshot"
                 );
-                (engine, s.registry)
+                (engine, s.registry, s.portfolio)
             }
             None => (
                 Engine::new(engine_config(&cfg, EngineConfig::default())),
                 Registry::default(),
+                None,
             ),
         };
 
@@ -266,6 +281,7 @@ impl Server {
             recorder,
             strategy,
             market.tape().cloned(),
+            saved_portfolio,
         );
         if stepped {
             rt.apply(sb_recorder::Input::Event(MarketEvent::Meta {
@@ -416,11 +432,16 @@ impl Server {
 }
 
 async fn save_snapshot(state: &Shared, dir: &Path) -> Result<(), ServerError> {
-    let engine = state.rt.view(Engine::clone).await?;
+    // One view, so the engine and the ledger are of the same instant.
+    let (engine, capital, history) = state
+        .rt
+        .view_capital_portfolio(|e, c, h| (e.clone(), c.clone(), h.clone()))
+        .await?;
     let snapshot = Snapshot {
         version: SNAPSHOT_VERSION,
         engine,
         registry: state.registry().clone(),
+        portfolio: Some(PortfolioState { capital, history }),
     };
     let bytes = serde_json::to_vec(&snapshot).map_err(|source| ServerError::Json {
         context: "serializing the snapshot".to_string(),

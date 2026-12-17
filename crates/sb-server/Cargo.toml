@@ -10,7 +10,7 @@ rust-version.workspace = true
 axum = { version = "0.8.9", features = ["ws", "macros"] }
 bytes = "1.12.2"
 futures-util = "0.3.34"
-rust_decimal = "1.43.0"
+rust_decimal = { version = "1.43.0", features = ["serde-with-str"] }
 sb-core = { version = "0.1.0", path = "../sb-core" }
 sb-engine = { version = "0.1.0", path = "../sb-engine" }
 sb-feed = { version = "0.1.0", path = "../sb-feed" }

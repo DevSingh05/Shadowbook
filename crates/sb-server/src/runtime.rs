@@ -148,7 +148,7 @@ impl Runtime {
         latency: Latency,
         recorder: Option<Recorder>,
     ) -> Self {
-        Self::spawn_with_strategy(engine, events, latency, recorder, None, None)
+        Self::spawn_with_strategy(engine, events, latency, recorder, None, None, None)
     }
 
     pub(crate) fn spawn_with_strategy(
@@ -158,6 +158,7 @@ impl Runtime {
         recorder: Option<Recorder>,
         strategy: Option<SteppedReplay>,
         tape: Option<Arc<Tape>>,
+        saved: Option<crate::PortfolioState>,
     ) -> Self {
         let (tx, rx) = mpsc::channel(1024);
         let (effects, _) = broadcast::channel(4096);
@@ -167,11 +168,17 @@ impl Runtime {
             session: r.session_id().to_string(),
             dir: r.dir().to_path_buf(),
         });
+        // A snapshot's ledger and history continue; otherwise both start from the engine as it
+        // is (accounts restored from an older snapshot count from their value now).
+        let (capital, portfolio) = match saved {
+            Some(s) => (s.capital, s.history),
+            None => (SessionCapital::new(&engine), PortfolioHistory::default()),
+        };
         let task = Task {
             strategy,
             tape,
-            capital: SessionCapital::new(&engine),
-            portfolio: PortfolioHistory::default(),
+            capital,
+            portfolio,
             recorder,
             feed_ended: feed_ended.clone(),
             synthetic_since: None,

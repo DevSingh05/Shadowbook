@@ -8,7 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 flate2 = "1.1.10"
-rust_decimal = "1.43.0"
+rust_decimal = { version = "1.43.0", features = ["serde-with-str"] }
 sb-core = { version = "0.1.0", path = "../sb-core" }
 sb-engine = { version = "0.1.0", path = "../sb-engine" }
 serde = { version = "1.0.229", features = ["derive"] }
