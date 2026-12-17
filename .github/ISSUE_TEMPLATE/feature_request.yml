@@ -1,0 +1,39 @@
+name: Feature request
+description: Something Shadowbook should do that it does not.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If mainnet already does it and Shadowbook does not, that is a **Differs from mainnet** report, not a feature. Shadowbook stays a mirror: features that change what a bot sees on the wire are only added when mainnet behaves that way. Tools around it (the admin API, Flight Recorder, dashboards, MCP, chaos testing) are fair game.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you are trying to do
+      description: The bot, test or workflow, and where Shadowbook gets in the way today.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+      description: The flag, endpoint, MCP tool or behaviour you have in mind.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you tried instead
+      description: Workarounds, or other tools that do this.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Contributing
+      options:
+        - label: I would like to send a pull request for this.

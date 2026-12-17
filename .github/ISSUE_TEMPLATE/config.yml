@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and ideas
+    url: https://github.com/DevSingh05/Shadowbook/discussions
+    about: How do I..., is this expected, show what you built. Ask in Discussions.
+  - name: Documentation
+    url: https://github.com/DevSingh05/Shadowbook/tree/main/docs
+    about: Quickstarts for each client, configuration, the API spec and the compat notes.
+  - name: Security vulnerability
+    url: https://github.com/DevSingh05/Shadowbook/security/policy
+    about: Report it privately, as SECURITY.md describes. Please do not open a public issue.

@@ -1,0 +1,83 @@
+name: Differs from mainnet
+description: Shadowbook answered a request differently from Hyperliquid mainnet. The most useful report you can send.
+labels: ["fidelity"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Shadowbook aims to answer every request the way mainnet does. Any difference you can show is a bug, outside the [documented limits](https://github.com/DevSingh05/Shadowbook#honest-limits): a wrong error string, a missing field, a number formatted differently, a fee or margin figure that does not match.
+
+        **Never paste a private key, an API wallet secret, or a signature.** Remove `signature` from request bodies and replace any address you do not want public with `0x...`. Public `/info` reads are the best evidence, because anyone can repeat them. Please do not place orders on mainnet just to file this report.
+
+  - type: input
+    id: version
+    attributes:
+      label: Shadowbook version
+      description: The output of `shadowbook --version`, plus the commit if built from source.
+      placeholder: shadowbook 0.1.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: endpoint
+    attributes:
+      label: Where
+      options:
+        - /info
+        - /exchange
+        - Websocket (/ws)
+        - Fills, queue or matching
+        - Margin, liquidation or funding
+        - Fees
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: request
+    attributes:
+      label: Request
+      description: The exact body sent to both, or the websocket subscription. For `/exchange`, the `action` with `signature` removed.
+      render: json
+      placeholder: '{"type": "clearinghouseState", "user": "0x..."}'
+    validations:
+      required: true
+
+  - type: textarea
+    id: shadowbook
+    attributes:
+      label: Shadowbook's answer
+      description: The full reply, with the HTTP status if it was not 200, and the `shadowbook` command line (live feed or replay).
+      render: json
+    validations:
+      required: true
+
+  - type: textarea
+    id: mainnet
+    attributes:
+      label: Mainnet's answer
+      description: |
+        The reply from `https://api.hyperliquid.xyz`, with the UTC time it was taken. For something only an order shows (an error string, a fill), link a public source instead: an existing mainnet fill seen through `/info` (`userFills` of a public address), the Hyperliquid docs, an SDK test, or a client's issue tracker.
+
+        Again: no private keys, no signatures.
+      render: json
+    validations:
+      required: true
+
+  - type: textarea
+    id: docs
+    attributes:
+      label: Docs and spec pages
+      description: |
+        Which pages cover this, if you know: Hyperliquid's docs, and Shadowbook's [docs/spec](https://github.com/DevSingh05/Shadowbook/tree/main/docs/spec) (`info.md`, `exchange.md`, `trading-rules.md`, `websocket.md`, `outcome-markets.md`) or [docs/compat](https://github.com/DevSingh05/Shadowbook/tree/main/docs/compat), with the section number.
+      placeholder: exchange.md 13.3; https://hyperliquid.gitbook.io/hyperliquid-docs/...
+    validations:
+      required: false
+
+  - type: textarea
+    id: impact
+    attributes:
+      label: What it breaks
+      description: Optional. Which bot, SDK or strategy behaves differently because of it.
+    validations:
+      required: false

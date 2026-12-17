@@ -15,6 +15,7 @@ A paper exchange that answers like Hyperliquid, so your bot can lose imaginary m
 
 ![status](https://img.shields.io/badge/status-beta-yellow)
 [![ci](https://github.com/DevSingh05/Shadowbook/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/DevSingh05/Shadowbook/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/shadowbook)](https://crates.io/crates/shadowbook)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 ![rust](https://img.shields.io/badge/built%20with-Rust-b7410e)
 
@@ -392,6 +393,10 @@ Work is tracked in the [issues](../../issues). The design is in [docs/ARCHITECTU
 - MCP server: `shadowbook mcp` ([quickstart](docs/quickstart/mcp.md))
 - MCP Registry name: `mcp-name: io.github.DevSingh05/shadowbook`
 - Releases and checksums: [GitHub releases](https://github.com/DevSingh05/Shadowbook/releases); how they are made: [docs/release.md](docs/release.md)
+
+## Contributing
+
+The most useful report is a request Shadowbook answers differently from mainnet: open a [Differs from mainnet](https://github.com/DevSingh05/Shadowbook/issues/new?template=differs_from_mainnet.yml) issue with the public `/info` read that shows it. Code is welcome too. [CONTRIBUTING.md](CONTRIBUTING.md) covers setup, `tools/check.sh`, the test, spec and changelog rule, and how to prove mainnet behaviour without signing anything there. Questions go to [Discussions](https://github.com/DevSingh05/Shadowbook/discussions), vulnerabilities to a private report ([SECURITY.md](SECURITY.md)). Everyone follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Not affiliated
 
