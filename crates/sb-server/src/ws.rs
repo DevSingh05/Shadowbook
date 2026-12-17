@@ -4,6 +4,7 @@
 //! when the engine task reports that the cache changed; user channels are driven by engine
 //! effects; periodic channels by a timer. `post` requests go to the same handlers as HTTP.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -20,9 +21,11 @@ use sb_types::ws::{
 };
 use sb_types::{InfoRequest, Num};
 use serde_json::{Value, json};
+use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::candles;
+use crate::fanout::{ConnEvent, Route};
 use crate::format;
 use crate::info;
 use crate::market::MarketError;
@@ -118,6 +121,8 @@ enum Flow {
 
 struct Conn {
     state: Shared,
+    /// Engine effects of the accounts the subscriptions name.
+    route: Route,
     subs: Vec<Sub>,
     deadline: Instant,
     out: Vec<String>,
@@ -131,14 +136,53 @@ fn trade_key(t: &WsTrade) -> (u64, u64) {
     (t.time, t.tid)
 }
 
+/// The account whose engine effects a subscription is pushed from, for the subscriptions
+/// [`Conn::on_effects`] handles (keep the two in step).
+fn effects_account(sub: &Subscription) -> Option<&str> {
+    match sub {
+        Subscription::OrderUpdates { user }
+        | Subscription::UserFills { user, .. }
+        | Subscription::UserEvents { user }
+        | Subscription::UserFundings { user }
+        | Subscription::UserTwapSliceFills { user }
+        | Subscription::UserTwapHistory { user }
+        | Subscription::TwapStates { user, .. }
+        | Subscription::UserHistoricalOrders { user }
+        | Subscription::ClearinghouseState { user, .. }
+        | Subscription::AllDexsClearinghouseState { user }
+        | Subscription::OpenOrders { user, .. }
+        | Subscription::ActiveAssetData { user, .. } => Some(user.as_str()),
+        _ => None,
+    }
+}
+
+/// A broadcast receiver as a stream that keeps its pending `recv` across `select!` turns.
+///
+/// Every connection waits on the market notes broadcast, which keeps its waiters behind one
+/// lock. A `recv()` future created and dropped each turn of the loop links and unlinks a
+/// waiter under that lock whenever another branch wins; with thousands of connections that
+/// lock, not the work, set the pace (docs/performance.md). Held in a stream, the pending
+/// `recv` stays registered.
+fn receiver_stream<T: Clone + Send + 'static>(
+    rx: broadcast::Receiver<T>,
+) -> impl futures_util::Stream<Item = Result<T, RecvError>> {
+    futures_util::stream::unfold(rx, |mut rx| async move {
+        let item = rx.recv().await;
+        Some((item, rx))
+    })
+}
+
 /// Serves one websocket connection until it closes or goes idle.
 pub async fn serve(socket: WebSocket, state: Shared) {
     let idle = Duration::from_millis(state.cfg.ws_idle_timeout_ms);
     let (mut sink, mut stream) = socket.split();
-    let mut effects = state.rt.effects();
-    let mut notes = state.rt.notes();
+    // Engine effects come only for the accounts this connection's subscriptions name.
+    let route = state.rt.router().connect();
+    let notes = receiver_stream(state.rt.notes());
+    tokio::pin!(notes);
     let mut conn = Conn {
         state,
+        route,
         subs: Vec::new(),
         deadline: Instant::now() + idle,
         out: Vec::new(),
@@ -151,9 +195,12 @@ pub async fn serve(socket: WebSocket, state: Shared) {
         .chaos
         .ws_lifetime()
         .map(|d| tokio::time::Instant::now() + d);
-    let mut drops = conn.state.chaos.drops();
+    let chaos_drop = tokio::time::sleep_until(drop_at.unwrap_or_else(tokio::time::Instant::now));
+    // Armed at the idle deadline seen last; a streamed frame only moves `conn.deadline`, and the
+    // timer is re-armed when it fires early, not on every frame.
+    let idle_timer = tokio::time::sleep_until(tokio::time::Instant::from_std(conn.deadline));
+    tokio::pin!(chaos_drop, idle_timer);
     loop {
-        let before = conn.deadline;
         let flow = tokio::select! {
             msg = stream.next() => match msg {
                 Some(Ok(Message::Text(text))) => conn.on_text(text.as_str(), idle).await,
@@ -165,15 +212,18 @@ pub async fn serve(socket: WebSocket, state: Shared) {
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => Flow::Continue,
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
             },
-            batch = effects.recv() => {
-                match batch {
-                    Ok(batch) => conn.on_effects(&batch, idle),
-                    Err(RecvError::Lagged(n)) => tracing::warn!(missed = n, "websocket client lagged behind engine effects"),
-                    Err(RecvError::Closed) => break,
+            event = conn.route.rx.recv() => match event {
+                Some(ConnEvent::Effects(batch)) => {
+                    conn.on_effects(&batch, idle);
+                    Flow::Continue
                 }
-                Flow::Continue
+                Some(ConnEvent::Drop) => {
+                    conn.state.chaos.note_ws_drop();
+                    return;
+                }
+                None => break,
             },
-            note = notes.recv() => {
+            Some(note) = notes.next() => {
                 match note {
                     Ok(note) => conn.on_note(&note, idle),
                     Err(RecvError::Lagged(_)) => {}
@@ -185,21 +235,26 @@ pub async fn serve(socket: WebSocket, state: Shared) {
                 conn.on_tick(idle).await;
                 Flow::Continue
             },
-            _ = async { tokio::time::sleep_until(drop_at.unwrap_or_else(tokio::time::Instant::now)).await }, if drop_at.is_some() => {
+            _ = &mut chaos_drop, if drop_at.is_some() => {
                 conn.state.chaos.note_ws_drop();
                 return;
             }
-            Ok(()) = drops.recv() => {
-                conn.state.chaos.note_ws_drop();
-                return;
-            }
-            _ = tokio::time::sleep_until(tokio::time::Instant::from_std(before)) => {
-                let _ = sink
-                    .send(Message::Close(Some(CloseFrame { code: 1000, reason: "Inactive".into() })))
-                    .await;
-                break;
+            _ = &mut idle_timer => {
+                if Instant::now() < conn.deadline {
+                    idle_timer
+                        .as_mut()
+                        .reset(tokio::time::Instant::from_std(conn.deadline));
+                    Flow::Continue
+                } else {
+                    let _ = sink
+                        .send(Message::Close(Some(CloseFrame { code: 1000, reason: "Inactive".into() })))
+                        .await;
+                    break;
+                }
             }
         };
+        let accounts = conn.followed_accounts();
+        conn.route.follow(accounts);
         for text in conn.out.drain(..) {
             if sink.send(Message::Text(text.into())).await.is_err() {
                 return;
@@ -212,6 +267,15 @@ pub async fn serve(socket: WebSocket, state: Shared) {
 }
 
 impl Conn {
+    /// The accounts whose engine effects [`Conn::on_effects`] uses: those its subscriptions name.
+    fn followed_accounts(&self) -> BTreeSet<String> {
+        self.subs
+            .iter()
+            .filter_map(|s| effects_account(&s.sub))
+            .map(str::to_string)
+            .collect()
+    }
+
     /// Queues a streamed frame: these (and pongs) are what keeps a connection alive.
     fn stream(&mut self, text: String, idle: Duration) {
         self.out.push(text);
@@ -329,6 +393,13 @@ impl Conn {
             self.out
                 .push(frame(&ServerMessage::already_subscribed(&sub)));
             return Flow::Continue;
+        }
+        // Follow the account before reading the snapshot, so an effect landing in between waits
+        // in the queue instead of being missed. A failed subscribe is unfollowed after the turn.
+        if let Some(account) = effects_account(&sub) {
+            let mut accounts = self.followed_accounts();
+            accounts.insert(account.to_string());
+            self.route.follow(accounts);
         }
         let now = Instant::now();
         let cache = self.state.market.cache().clone();

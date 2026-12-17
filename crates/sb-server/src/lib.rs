@@ -12,6 +12,7 @@
 //! - [`candles`]: candles built from trades, and the replay tape behind `candleSnapshot` and
 //!   `fundingHistory` in a replay.
 //! - [`info`], [`exchange`], [`ws`]: the three Hyperliquid surfaces.
+//! - [`fanout`]: engine effects to the websocket connections that follow their accounts.
 //! - [`admin`]: Shadowbook's own API under `/shadowbook/`.
 //! - [`Server`]: starts all of it, snapshots engine state, shuts down cleanly.
 //!
@@ -22,6 +23,7 @@ pub mod candles;
 pub mod chaos;
 pub mod config;
 pub mod exchange;
+pub mod fanout;
 pub mod format;
 pub mod http;
 pub mod info;

@@ -25,7 +25,6 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::broadcast;
 
 /// What to inject. Rates are probabilities from 0 to 1.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -107,13 +106,11 @@ pub struct Chaos {
     lost_replies: AtomicU64,
     ws_drops: AtomicU64,
     ws_error_frames: AtomicU64,
-    drop_all: broadcast::Sender<()>,
 }
 
 impl Chaos {
     /// Starts with `settings` (already validated).
     pub fn new(settings: ChaosSettings) -> Self {
-        let (drop_all, _) = broadcast::channel(4);
         Self {
             settings: Mutex::new(settings),
             rng: Mutex::new(0x9E37_79B9_7F4A_7C15 ^ sb_feed::live::now_ms()),
@@ -121,7 +118,6 @@ impl Chaos {
             lost_replies: AtomicU64::new(0),
             ws_drops: AtomicU64::new(0),
             ws_error_frames: AtomicU64::new(0),
-            drop_all,
         }
     }
 
@@ -205,16 +201,6 @@ impl Chaos {
         Some(std::time::Duration::from_secs_f64(
             mean * (0.5 + self.uniform()),
         ))
-    }
-
-    /// Notified when every websocket is to be dropped now.
-    pub fn drops(&self) -> broadcast::Receiver<()> {
-        self.drop_all.subscribe()
-    }
-
-    /// Drops every open websocket. Returns how many connections were listening.
-    pub fn drop_websockets(&self) -> usize {
-        self.drop_all.send(()).unwrap_or(0)
     }
 
     /// Counts one dropped connection.
