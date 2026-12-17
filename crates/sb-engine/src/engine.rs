@@ -996,15 +996,21 @@ impl Engine {
         if !want.is_zero()
             && let Some(mark) = self.reference_px(&t.coin)
         {
+            let touch = self
+                .markets
+                .get(&t.coin)
+                .map(|m| (m.best(Side::Bid), m.best(Side::Ask)));
+            // From the book's midpoint as the node's 1.03 / 0.97 builder does, else the mark.
+            let limit_px = match touch {
+                Some((Some(b), Some(a))) => {
+                    policy::mid_market_px(t.side, b, a, policy::TWAP_SLIPPAGE, sz_decimals)
+                }
+                _ => policy::bounded_market_px(t.side, mark, policy::TWAP_SLIPPAGE, sz_decimals),
+            };
             let req = OrderRequest {
                 coin: t.coin.clone(),
                 side: t.side,
-                limit_px: policy::bounded_market_px(
-                    t.side,
-                    mark,
-                    policy::TWAP_SLIPPAGE,
-                    sz_decimals,
-                ),
+                limit_px,
                 sz: want,
                 reduce_only: t.reduce_only,
                 kind: OrderKind::Limit { tif: Tif::Ioc },

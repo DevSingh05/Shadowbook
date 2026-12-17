@@ -240,7 +240,17 @@ impl Engine {
             Side::Bid
         };
         let sz_decimals = self.assets.get(coin).map_or(0, |m| m.sz_decimals);
-        let limit_px = policy::bounded_market_px(side, mark, policy::LIQ_SLIPPAGE, sz_decimals);
+        // The node prices it from the book's midpoint, not the mark (`policy::mid_market_px`).
+        let limit_px = match self
+            .markets
+            .get(coin)
+            .map(|m| (m.best(Side::Bid), m.best(Side::Ask)))
+        {
+            Some((Some(b), Some(a))) => {
+                policy::mid_market_px(side, b, a, policy::LIQ_SLIPPAGE, sz_decimals)
+            }
+            _ => policy::bounded_market_px(side, mark, policy::LIQ_SLIPPAGE, sz_decimals),
+        };
         let liquidation = OrderLiquidation {
             method: LiquidationMethod::Market,
             mark_px: mark,

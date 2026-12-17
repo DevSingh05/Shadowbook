@@ -150,7 +150,9 @@ TWAP as Shadowbook runs it:
 - **Slice size:** slice k aims at `k / n × size` and takes at most 3 normal slices, rounded down to
   the lot. With `t` (randomize), every slice but the last is scaled by up to ±20%. That factor
   comes from a hash of the TWAP id and slice number, so a replay sends the same slices.
-- **Execution:** a slice is an IOC at most 3% through the reference price, exempt from the
+- **Execution:** a slice is an IOC at most 3% through the touch midpoint (the node's 1.03 / 0.97
+  mid-price builder with an IOC tif; reading it as the TWAP slice is an inference; same grid rule
+  as liquidation orders, 11.3), exempt from the
   10 USDC minimum order value. A slice that finds nothing to fill is caught up later. Slice fills
   have `hash` 0x00…0 [DOCS] and carry `twapId` in `userFills` and `userTwapSliceFills`.
 - **Responses** [DOCS, exchange-endpoint]: `{"running":{"twapId":N}}`, `"success"` and `{"error":…}`
@@ -318,6 +320,19 @@ without the band. Their mainnet `userRole`: HLP `0xdfc2…f303` and its children
 `0x07be…c2ad`, `0x93e2…333d`, `0xa150…a0b0` (`missing`). Shadowbook exempts the same eight
 (`policy::PRICE_BAND_EXEMPT`); a paper account can only be one of them by opening it at that
 address. Neither SOL bidder above is on the list, so the exemption does not explain them.
+
+**The other three writers of the band status.** Besides the perp and spot gates, three functions
+of the node write the band refusal (`0x63`): `0x5a21510`, `0x5a21ed0` and `0x2d3a160`, which are
+copies of one order price shaping step (`RE-006-order-price-shape-115` in the same repository).
+They build a limit price for an order the node prices itself: a reference (the request's own or
+the mark row), moved by an amount or by a fraction in units of 1/100000, then × 1.1 for a buy or
+× 0.9 for a sell put on the tick grid (a sell one tick up). The 10% factor is the TP/SL market
+slippage of 2.3. On that price they run, in order: a size × price overflow cap (`0x6d`), an
+available-amount cap (`0x6c`), a minimum value of 10 USDC (`0xc8`, skipped for two
+system-looking users of 20 bytes `0xff` or `0xee`), a time gate (`0x78`), then the same band
+(`0x63`) of the final limit against the moved reference, with the same exemption slot. Since the
+limit is 1.1× or about 0.9× that reference, the band cannot refuse it at p = 0.8, so for the
+orders this step builds the band is inert; Shadowbook does not model it there.
 
 ### 4.2 Maximum order value
 
@@ -867,9 +882,15 @@ accounts they liquidated, `orderStatus` of the liquidation orders]:
   scope, by asset id, in one pass.
 - **20% of a large position:** kPEPE short of 76,962,076 (about 285k USDC): `origSz` 15,392,415,
   exactly a fifth.
-- **The bound:** `limitPx` is about 1.2× the fill's `markPx` for a buy (BTC 53679 over 44733,
-  PUMP 0.002933 over 0.002443, kPEPE 0.004456 over 0.003711); Shadowbook bounds at ±20% of the
-  mark. The order is `orderType` `"Market"`, `tif` `"LiquidationMarket"`, `reduceOnly` true.
+- **The bound:** `limitPx` is 1.2× (buy) or 0.8× (sell) the **midpoint of the best bid and ask**,
+  not of the mark. The node's mid-price builders (release #115, `RE-014-mid-market-order-builder-115`
+  in github.com/lalalune/hyperliquid-source) load exactly 1.2 / 0.8 for the record with tif byte 4
+  (`LiquidationMarket`), round down to the price grid, and add one whole tick to a sell even when
+  it is on the grid. Live: BTC 53679 = 1.2 × 44732.5, the mid of a 44732 / 44733 touch, where
+  1.2 × the mark 44733 would give 53680; PUMP 0.002933 and kPEPE 0.004456 are what one-tick touches
+  at their marks give (1.2 × mark gives 0.002932 and 0.004453). Shadowbook prices liquidation
+  orders this way (`policy::mid_market_px`), from the mark only when a side of the book is empty.
+  The order is `orderType` `"Market"`, `tif` `"LiquidationMarket"`, `reduceOnly` true.
 - **Book liquidation fills** read like any close: `dir` `"Close Short"`, `crossed` true, and the
   liquidated user pays the taker fee (0.045% on all five orders above).
 - **Backstop fills** carry `method` `"backstop"`, `fee` `"0.0"`, and `dir`

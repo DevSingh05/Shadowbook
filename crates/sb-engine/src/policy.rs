@@ -775,6 +775,43 @@ pub fn trigger_market_px(side: Side, mark: Px, sz_decimals: u32) -> Px {
     bounded_market_px(side, mark, TRIGGER_MARKET_SLIPPAGE, sz_decimals)
 }
 
+/// Limit price of the node's mid-price market order builders (release #115, `RE-014-mid-market-
+/// order-builder-115` in github.com/lalalune/hyperliquid-source): the best bid/ask midpoint times
+/// `1 + slippage` for a buy or `1 − slippage` for a sell, put on the price grid (5 significant
+/// figures, at most `6 − szDecimals` decimals) by rounding down, and a sell then adds one whole
+/// tick even when the price was already on the grid. Two builder pairs use 1.2 / 0.8 (the
+/// `LiquidationMarket` orders, [`LIQ_SLIPPAGE`]) and one 1.03 / 0.97 (an IOC, read as the TWAP
+/// slice, [`TWAP_SLIPPAGE`]).
+///
+/// [LIVE] the three liquidation orders of 2026-12-16 fit this and not the mark: BTC 53679 is
+/// 1.2 × 44732.5, the mid of a 44732 / 44733 touch (1.2 × mark 44733 gives 53680); PUMP 0.002933
+/// and kPEPE 0.004456 are what a one-tick touch at their marks gives (1.2 × mark gives 0.002932
+/// and 0.004453). The touches themselves were not recorded.
+pub fn mid_market_px(side: Side, bid: Px, ask: Px, slippage: Decimal, sz_decimals: u32) -> Px {
+    let mid = (bid + ask) / Decimal::TWO;
+    let raw = mid * (Decimal::ONE + side.sign() * slippage);
+    if raw <= Decimal::ZERO {
+        return raw.max(Decimal::ZERO);
+    }
+    let max_dp = 6u32.saturating_sub(sz_decimals);
+    let dp_tick = Decimal::new(1, max_dp);
+    // 5 significant figures: tick = 10^(digits before the point − 5).
+    let mut sf_tick = Decimal::ONE;
+    let mut v = raw;
+    while v >= dec!(100000) {
+        v /= Decimal::TEN;
+        sf_tick *= Decimal::TEN;
+    }
+    while v < dec!(10000) {
+        v *= Decimal::TEN;
+        sf_tick /= Decimal::TEN;
+    }
+    let tick = sf_tick.max(dp_tick);
+    let q = (raw / tick).floor();
+    let px = q * tick + if side.is_buy() { Decimal::ZERO } else { tick };
+    px.normalize()
+}
+
 /// `mark × (1 ± slippage)` rounded to a valid perp price.
 pub fn bounded_market_px(side: Side, mark: Px, slippage: Decimal, sz_decimals: u32) -> Px {
     let raw = mark * (Decimal::ONE + side.sign() * slippage);

@@ -914,11 +914,11 @@ fn a_book_that_cannot_absorb_the_liquidation_hands_it_to_the_backstop() {
     btc_book(
         &mut h,
         2000,
-        &[(dec!(39000), dec!(5))],
+        &[(dec!(30000), dec!(5))],
         &[(dec!(49800), dec!(1))],
     );
     // Equity 55.439645, maintenance 62.125, two thirds 41.4167: a book liquidation first. The
-    // only bid is below the 20% bound (39760).
+    // sell is bounded at 0.8 × the touch mid 39900 plus a tick, 31921; the only bid is below.
     let fx = mark(&mut h, BTC, 3000, dec!(49700));
     let ev = liqs(&fx).remove(0);
     assert_eq!(ev.method, LiquidationMethod::Backstop);
@@ -1388,4 +1388,29 @@ fn determinism_and_snapshot_round_trip_with_the_new_state() {
         assert_eq!(x.ev(ev.clone()), y.ev(ev));
     }
     assert_eq!(x.e, y.e);
+}
+
+/// The node's mid-price builder (`policy::mid_market_px`): 1.2 / 0.8 of the touch midpoint on
+/// the price grid, a sell one tick up. Mainnet's BTC liquidation buy of 2026-12-16 had `limitPx`
+/// 53679 at mark 44733: the mid of 44732 / 44733 gives it, the mark alone would give 53680.
+#[test]
+fn liquidation_orders_are_priced_from_the_touch_midpoint() {
+    assert_eq!(
+        policy::mid_market_px(Side::Bid, dec!(44732), dec!(44733), dec!(0.2), 5),
+        dec!(53679)
+    );
+    assert_eq!(
+        policy::bounded_market_px(Side::Bid, dec!(44733), dec!(0.2), 5),
+        dec!(53680)
+    );
+    // A sell adds a whole tick even on the grid: mid 25000 × 0.97 = 24250 → 24251.
+    assert_eq!(
+        policy::mid_market_px(Side::Ask, dec!(24999), dec!(25001), dec!(0.03), 4),
+        dec!(24251)
+    );
+    // At most 6 − szDecimals decimals: PUMP (0), mid 0.0024445 × 1.2 = 0.0029334 → 0.002933.
+    assert_eq!(
+        policy::mid_market_px(Side::Bid, dec!(0.002444), dec!(0.002445), dec!(0.2), 0),
+        dec!(0.002933)
+    );
 }

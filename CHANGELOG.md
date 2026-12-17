@@ -2,6 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
+- Liquidation orders and TWAP slices take their limit from the touch midpoint (×1.2 / ×0.8 and ×1.03 / ×0.97, rounded down to the grid, a sell one tick up), as the node's builders do and mainnet's liquidation orders show; they were bounded around the mark.
 - A backstop of an account with negative equity no longer auto-deleverages paper accounts by default: the liquidator vault takes every position at the price that zeroes the equity, in the trader's favour, as mainnet's backstop fills show. Paper ADL is opt-in with `auto_deleverage` / `--auto-deleverage`.
 - README: the 30-second path is at the top (`cargo install --git`, `shadowbook serve`, three lines of Python) with a demo GIF of a fill landing in the dashboard (`docs/img/demo.gif`, made offline by `tools/demo/gif.sh` with vhs), an MCP transcript of "buy $100 of ETH with a 2% stop" (`tools/demo/mcp_transcript.py`), and a 1280x640 social preview (`docs/img/social-preview.png`, `tools/demo/social-preview.sh`).
 - Ready for the MCP Registry, Glama and mcp.so: `server.json` (cargo package `shadowbook`, `io.github.DevSingh05/shadowbook`), `glama.json`, an MCP bundle manifest with a launcher that picks the binary per machine (`packaging/mcpb`, packed by `tools/mcpb.sh` from the release binaries), and the publishing steps in `docs/release.md`. The crates are named `shadowbook-*` for crates.io (`sb-core` is taken there); library names are unchanged. `cargo publish --dry-run --workspace` packages and builds all ten.
