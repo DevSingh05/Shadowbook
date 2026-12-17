@@ -2,7 +2,7 @@
 
 [@nktkas/hyperliquid](https://github.com/nktkas/hyperliquid) needs no patch: give both transports Shadowbook's URLs and `isTestnet: true`.
 
-Verified 2026-11-21 with `@nktkas/hyperliquid` 0.33.3 and Node 24 against live mainnet data: `tools/compat/ts-sdk/flow.mjs` passes 31/31 steps (HTTP and websocket transports, orders, modify, cancel by oid and cloid, `scheduleCancel`, leverage, an IOC fill sent as a websocket `post`, a user-signed transfer, an agent wallet, fills and history, and seven subscriptions), and `subs.mjs` gets data on 25 of the SDK's 28 subscriptions.
+Verified 2026-11-21 with `@nktkas/hyperliquid` 0.33.3 and Node 24 against live mainnet data: `tools/compat/ts-sdk/flow.mjs` passes 31/31 steps (HTTP and websocket transports, orders, modify, cancel by oid and cloid, `scheduleCancel`, leverage, an IOC fill sent as a websocket `post`, a user-signed transfer, an agent wallet, fills and history, and seven subscriptions), and `subs.mjs` gets data on 25 of the SDK's 28 subscriptions. Re-run 2026-12-16 with the same versions: `flow.mjs` 31/31; `subs.mjs` 24 of 28 within its 6 s (`orderUpdates`, `userEvents`, `notification` and `outcomeMetaUpdates` send only on an event, and subs.mjs places no order). A 25-minute maker strategy on BTC, ETH and SOL with `InfoClient`, `ExchangeClient` and `SubscriptionClient` all on one `WebSocketTransport` (287 fills) got every fill on `userFills` and an `orderUpdates` frame for every filled order, and fills and fees summed to `accountValue` exactly.
 
 ## 1. Start Shadowbook
 
