@@ -2,7 +2,7 @@
 //! collateral token (USDC sent over, or a stablecoin bought on spot first), open a position on
 //! its most traded market, close it. nofx issue 1554 found clients that stop at `xyz`; this
 //! checks that the paper venue does not. Needs the network, so it is opt-in:
-//! `cargo test -p sb-server --test hip3_dexes_live -- --ignored --nocapture`.
+//! `cargo test -p shadowbook-server --test hip3_dexes_live -- --ignored --nocapture`.
 
 mod common;
 

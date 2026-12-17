@@ -44,22 +44,66 @@ pub const ERR_INVALID_SIZE: &str = "Order has invalid size.";
 pub const ERR_INVALID_PRICE: &str = "Order has invalid price.";
 /// The coin is not in the mirrored `meta` or is delisted. Wording is Shadowbook's own.
 pub const ERR_UNKNOWN_ASSET: &str = "Invalid asset.";
+
+/// Whole-request error for an action naming an asset id that does not exist: mainnet's text for
+/// `updateLeverage` (ccxt issue 28004: `Asset 91000000 is out of range.`), also used for the other
+/// single-asset actions (`updateIsolatedMargin`, `topUpIsolatedOnlyMargin`, `twapOrder`,
+/// `twapCancel`, `trailingStop`). An order in an unknown asset is still the per-order
+/// [`ERR_UNKNOWN_ASSET`].
+pub fn err_asset_out_of_range(asset: u32) -> String {
+    format!("Asset {asset} is out of range.")
+}
 /// The cloid belongs to an order that is still open. Wording is Shadowbook's own.
 pub const ERR_DUPLICATE_CLOID: &str = "Client order id is already in use by an open order.";
 /// Open-order cap reached (section 5: string unverified). Wording is Shadowbook's own.
 pub const ERR_TOO_MANY_OPEN_ORDERS: &str = "Too many open orders.";
 /// Builder fee above the cap. Recalled string (`exchange.md` 13.2).
 pub const ERR_BUILDER_FEE: &str = "Builder fee has not been approved.";
-/// A `normalTpsl` / `positionTpsl` batch whose TP/SL legs are not reduce-only trigger orders.
-/// `exchange.md` 12.5 names the case as a whole-request pre-validation error; the wording is
-/// unknown (`exchange.md` 13.2), this one is Shadowbook's own.
-pub const ERR_TPSL_GROUPING: &str =
-    "TP/SL orders in a grouping must be reduce-only trigger orders.";
+/// A builder fee above the venue's cap (0.1% perps, 1% spot), on an order or in
+/// `approveBuilderFee`. [NODE]
+pub const ERR_BUILDER_FEE_TOO_HIGH: &str = "Builder fee is too high.";
+/// A non-ALO order while only post-only orders are accepted. The node's text is
+/// `Only post-only orders allowed {}`; this filling is what mainnet sent per order on 2023-12-19
+/// (hummingbot issues 6730 and 6800, `statuses[i].error`).
+pub const ERR_POST_ONLY_WINDOW: &str =
+    "Only post-only orders allowed immediately after a network upgrade";
+/// `approveAgent` naming the signer itself. [NODE]
+pub const ERR_AGENT_IS_USER: &str = "Cannot use existing user address as agent";
+/// Longest agent name (the `nktkas/hyperliquid` SDK validates the same 16).
+pub const AGENT_NAME_MAX_CHARS: usize = 16;
+/// An agent name over [`AGENT_NAME_MAX_CHARS`]. [NODE]
+pub const ERR_AGENT_NAME: &str = "Extra agent name must be between 1 and 16 characters long.";
+/// "Each user can have a maximum of 10 active builder code approvals at a time" (docs: builder
+/// codes).
+pub const MAX_BUILDER_APPROVALS: usize = 10;
+/// An eleventh active builder approval. [NODE]
+pub const ERR_TOO_MANY_BUILDERS: &str =
+    "Too many builders approved. Remove a builder by calling approve with max fee of 0.";
+// TP/SL groupings (`exchange.md` 12.5): whole-request refusals, texts from the node's error
+// table ([NODE], see the leverage block below).
+/// A TP/SL leg that is not reduce-only. [NODE]
+pub const ERR_TPSL_GROUPING: &str = "Trigger order is not reduce only.";
+/// A TP/SL leg that is not a trigger order. [NODE]
+pub const ERR_TPSL_LEG_TYPE: &str = "Trigger order has unexpected type.";
+/// A TP/SL leg on the same side as the `normalTpsl` main order. [NODE]
+pub const ERR_TPSL_LEG_SIDE: &str = "Trigger order has unexpected side.";
+/// A TP/SL leg in another asset than the main order (or than the other leg). [NODE]
+pub const ERR_TPSL_LEG_ASSET: &str = "Trigger order asset does not match main order.";
+/// A `normalTpsl` whose first order is a trigger. [NODE]
+pub const ERR_TPSL_MAIN_TRIGGER: &str = "Main order cannot be trigger order.";
+/// No TP/SL leg, or more than two (one take profit, one stop loss). [NODE]
+pub const ERR_TPSL_COUNT: &str = "Unexpected number of trigger orders.";
 /// A `normalTpsl` child whose parent was rejected or ended unfilled. Wording is Shadowbook's own.
 pub const ERR_PARENT_NOT_PLACED: &str = "Parent order was not placed.";
-/// A priority grouping whose orders are not all IOC or all non-reduce-only ALO limits, or whose
-/// rate is above 100% (docs: for-developers/api/priority-fees). The wording is Shadowbook's own.
-pub const ERR_PRIORITY_GROUPING: &str = "Priority grouping needs every order IOC, or every order a non-reduce-only ALO, at a rate up to 100%.";
+// Priority groupings (docs: for-developers/api/priority-fees). Texts are [NODE].
+/// A priority order that is neither IOC nor a non-reduce-only ALO limit.
+pub const ERR_PRIORITY_TIF: &str = "Priority order must be IOC or ALO";
+/// IOC and ALO orders mixed in one priority grouping.
+pub const ERR_PRIORITY_GROUPING: &str = "Priority orders must be all IOC or all ALO";
+/// A rate above 100% (`p` over 100000000).
+pub const ERR_PRIORITY_RATE: &str = "Invalid priority";
+/// A priority order on a HIP-4 outcome asset ("every order is on a non-outcome asset").
+pub const ERR_PRIORITY_ASSET: &str = "Invalid asset for priority order";
 /// A reduce-only IOC with size "0" closes the whole position instead of being rejected for zero
 /// size. One production report (ccxt#30036): a dust amount rounded to "0" was accepted and the
 /// remaining position closed in full. Not seen on testnet.
@@ -72,34 +116,83 @@ pub const MAX_ACTION_WEIGHT: usize = 200;
 /// The refusal for an action over [`MAX_ACTION_WEIGHT`] (testnet capture, verbatim).
 pub const ERR_OVER_WEIGHT: &str = "Signed action over weight limit of 200.";
 
-/// Empty order, cancel or modify batch (`exchange.md` 12.5 names the case, not the string).
+/// Empty cancel or modify batch (`exchange.md` 12.5 names the case, not the string; Shadowbook's
+/// own wording).
 pub const ERR_EMPTY_BATCH: &str = "Empty batch.";
+/// Empty order batch. [NODE]
+pub const ERR_ORDERS_EMPTY: &str = "Orders are empty.";
 /// Modify target is not an open order. Recalled string.
 pub const ERR_MODIFY_MISSING: &str = "Cannot modify canceled or filled order";
-/// Leverage outside `1..=maxLeverage` (section 9.2: string unverified).
-pub const ERR_INVALID_LEVERAGE: &str = "Invalid leverage value.";
-/// Lower leverage would need more margin than the account has (section 9.2: string unverified).
-pub const ERR_LEVERAGE_MARGIN: &str = "Insufficient margin to update leverage.";
-/// Switching cross <-> isolated with an open position (section 9.2: rules and string
-/// unverified). Recalled wording.
+// Leverage and isolated margin. Every text below is the node's error table (release #115,
+// reconstructed from the binary in github.com/lalalune/hyperliquid-source,
+// `src/action-wire/src/error_display/messages.rs`, read 2026-12-16): "[NODE]".
+
+/// Leverage outside `1..=maxLeverage` (section 9.2). [NODE], no trailing period.
+pub const ERR_INVALID_LEVERAGE: &str = "Invalid leverage value";
+/// Lower cross leverage would need more margin than the account has (section 9.2). [NODE]
+pub const ERR_LEVERAGE_MARGIN: &str = "Cross position does not have sufficient margin available to decrease leverage. To decrease leverage, deposit more collateral.";
+/// Lower isolated leverage would need more margin than the position has. [NODE]
+pub const ERR_LEVERAGE_MARGIN_ISOLATED: &str = "Isolated position does not have sufficient margin available to decrease leverage. To decrease leverage, add margin to the position.";
+/// Switching cross <-> isolated with an open position (section 9.2). [NODE]
 pub const ERR_MARGIN_MODE_SWITCH: &str = "Cannot switch leverage type with open position.";
-/// `isCross: true` on an isolated-only asset (section 9.1). Wording is Shadowbook's own.
+/// `isCross: true` on an isolated-only asset (section 9.1). [NODE]
 pub const ERR_CROSS_NOT_ALLOWED: &str = "Cross margin is not allowed for this asset.";
-/// `updateIsolatedMargin` without an open isolated position (`docs/compat` case 13: string
-/// masked on testnet). Wording is Shadowbook's own.
-pub const ERR_NO_ISOLATED_POSITION: &str =
-    "Cannot update isolated margin without an open isolated position.";
-/// Adding more isolated margin than the cross account can transfer, or removing more than the
-/// transfer requirement leaves (section 10.1). Wording is Shadowbook's own.
-pub const ERR_ISOLATED_MARGIN: &str = "Insufficient margin to update isolated margin.";
-/// Removing margin from a strict-isolated position (section 9.1). Wording is Shadowbook's own.
-pub const ERR_STRICT_ISOLATED: &str = "Margin cannot be removed from a strict isolated position.";
+/// `updateIsolatedMargin` / `topUpIsolatedOnlyMargin` without a position. [NODE]
+pub const ERR_NO_ISOLATED_POSITION: &str = "Cannot update margin for empty position.";
+/// `updateIsolatedMargin` on a cross position. [NODE]
+pub const ERR_NOT_ISOLATED: &str = "Position does not use isolated margin.";
+/// `updateIsolatedMargin` with `ntli: 0`. [NODE]
+pub const ERR_ISOLATED_ZERO: &str = "Update to isolated margin cannot be zero.";
+/// Adding more isolated margin than the cross account can transfer (section 10.1). [NODE]
+pub const ERR_ISOLATED_MARGIN: &str =
+    "Account does not have sufficient margin available for increase.";
+/// Removing more isolated margin than the transfer requirement leaves (section 10.1). [NODE]
+pub const ERR_ISOLATED_MARGIN_REMOVE: &str =
+    "Position does not have sufficient margin for reduction.";
+/// Removing margin from a strict-isolated position (section 9.1). [NODE]
+pub const ERR_STRICT_ISOLATED: &str =
+    "Cannot remove isolated margin for this asset. To remove margin, reduce the position.";
+/// `topUpIsolatedOnlyMargin` on an asset that is not strict isolated. [NODE]; the nktkas SDK's
+/// testnet test tops up a strict-isolated asset (ANIME) with `leverage: "0.5"`.
+pub const ERR_NOT_STRICT_ISOLATED: &str = "Asset not strict isolated";
+
+/// Leverage above what the margin tier at the current position size allows. [NODE]
+pub fn err_tier_leverage(max: u32) -> String {
+    format!(
+        "Max leverage at current position size is {max}x. To increase leverage, reduce position size."
+    )
+}
 /// A cancel with `f: true` that names a trigger order (`exchange.md` 11.2 states the rule, not the
 /// string). Wording is Shadowbook's own.
 pub const ERR_FAST_CANCEL_TRIGGER: &str = "Orders with f: true cannot cancel trigger orders.";
-/// `scheduleCancel` time too close (section 5 gives the rule, not the string).
+/// `scheduleCancel` time too close (section 5). The text is the node's error table (release #115,
+/// reconstructed in github.com/lalalune/hyperliquid-source,
+/// `src/action-wire/src/error_display/messages.rs`).
 pub const ERR_SCHEDULE_TOO_SOON: &str =
-    "Scheduled cancel time must be at least 5 seconds in the future.";
+    "Scheduled cancel time too early, must be at least 5 seconds from now.";
+/// Traded volume mainnet requires before `scheduleCancel` (set or clear): $1,000,000, from a
+/// mainnet reply quoted in ccxt's `hyperliquid.ts` (`Required: $1000000. Traded: $373.47205.`) and
+/// the node's error table. Applied when `EngineConfig::schedule_cancel_min_volume` is set to it.
+pub const SCHEDULE_CANCEL_VOLUME: Decimal = dec!(1000000);
+
+/// `scheduleCancel` before the account traded `required` (see [`SCHEDULE_CANCEL_VOLUME`]). The
+/// nktkas SDK's testnet test asserts the prefix for both a set and a cleared time.
+pub fn err_schedule_cancel_volume(required: Decimal, traded: Decimal) -> String {
+    format!(
+        "Cannot set scheduled cancel time until enough volume traded. Required: ${}. Traded: ${}.",
+        required.normalize(),
+        traded.normalize()
+    )
+}
+
+/// Setting a `scheduleCancel` time after the day's [`SCHEDULE_CANCEL_MAX_PER_DAY`] triggers
+/// (node error table; when mainnet checks it is Shadowbook's reading: at set time, since a trigger
+/// itself has no reply).
+pub fn err_schedule_cancel_daily_limit() -> String {
+    format!(
+        "Too many scheduled cancels triggered for the day. Limit is {SCHEDULE_CANCEL_MAX_PER_DAY}."
+    )
+}
 /// Amount in an admin command is negative or out of range. Wording is Shadowbook's own.
 pub const ERR_INVALID_AMOUNT: &str = "Invalid amount.";
 
@@ -120,17 +213,25 @@ pub const MAX_SUB_ACCOUNTS: usize = 80;
 /// Longest sub-account name. Not in the official docs; the `nktkas/hyperliquid` SDK validates
 /// `minLength(1), maxLength(16)`.
 pub const SUB_ACCOUNT_NAME_MAX_CHARS: usize = 16;
-/// `createSubAccount` before the master traded enough. The text is the prefix the
-/// `nktkas/hyperliquid` SDK test asserts against testnet; anything after it is unknown.
+/// `createSubAccount` before the master traded enough: the prefix the `nktkas/hyperliquid` SDK
+/// test asserts against testnet. The full text is [`err_sub_account_volume`].
 pub const ERR_SUB_ACCOUNT_VOLUME: &str = "Cannot create sub-accounts until enough volume traded";
-/// An empty or over-long name. Wording is Shadowbook's own.
-pub const ERR_SUB_ACCOUNT_NAME: &str = "Sub-account name must be 1 to 16 characters.";
-/// A name the master already uses. Wording is Shadowbook's own (mainnet's is unknown).
-pub const ERR_SUB_ACCOUNT_NAME_TAKEN: &str = "Sub-account name already in use.";
-/// A master at its sub-account allowance. Wording is Shadowbook's own.
-pub const ERR_TOO_MANY_SUB_ACCOUNTS: &str = "Sub-account limit reached for this volume.";
-/// A sub-account asking for a sub-account. Wording is Shadowbook's own.
-pub const ERR_SUB_ACCOUNT_OF_SUB_ACCOUNT: &str = "Sub-accounts cannot create sub-accounts.";
+/// The whole refusal. [NODE]
+pub fn err_sub_account_volume(required: Decimal, traded: Decimal) -> String {
+    format!(
+        "{ERR_SUB_ACCOUNT_VOLUME}. Required: ${}. Traded: ${}.",
+        required.normalize(),
+        traded.normalize()
+    )
+}
+/// An empty or over-long name. [NODE]
+pub const ERR_SUB_ACCOUNT_NAME: &str = "Sub-account name must be between 1 and 16 characters long.";
+/// A name the master already uses. [NODE]
+pub const ERR_SUB_ACCOUNT_NAME_TAKEN: &str = "Sub-account name already taken.";
+/// A master at its sub-account allowance. [NODE]
+pub const ERR_TOO_MANY_SUB_ACCOUNTS: &str = "Too many sub-accounts.";
+/// A sub-account asking for a sub-account. [NODE]
+pub const ERR_SUB_ACCOUNT_OF_SUB_ACCOUNT: &str = "Sub-account may not perform this action.";
 /// The derived address is already an account (cannot happen with the server's derivation).
 pub const ERR_SUB_ACCOUNT_ADDRESS_TAKEN: &str = "Sub-account address already in use.";
 
@@ -153,9 +254,10 @@ pub fn err_sub_account_transfer(from: &str, to: &str) -> String {
 }
 
 /// `subAccountModify` naming a sub-account the master does not own. The `nktkas/hyperliquid`
-/// SDK test asserts the prefix `Sub-account 0x… is not registered to`; the rest is Shadowbook's.
+/// SDK test asserts the prefix `Sub-account 0x… is not registered to`; [NODE] ends it with a
+/// period.
 pub fn err_sub_account_not_registered(sub: &str, master: &str) -> String {
-    format!("Sub-account {sub} is not registered to {master}")
+    format!("Sub-account {sub} is not registered to {master}.")
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -184,29 +286,40 @@ pub const VAULT_LEADER_MIN_FRACTION: Decimal = dec!(0.05);
 /// `createVault` beyond the leader's balance: asserted on testnet by the `nktkas/hyperliquid`
 /// SDK test.
 pub const ERR_VAULT_CREATE_BALANCE: &str = "Insufficient balance to create vault";
-/// `vaultModify` / `vaultDistribute` by someone else: asserted by the same SDK's test.
-pub const ERR_VAULT_ONLY_LEADER: &str = "Only leader can perform this vault action";
-/// Shadowbook's text (no capture).
-pub const ERR_VAULT_NAME: &str = "Vault name must be 3 to 50 characters.";
-/// Shadowbook's text (no capture).
-pub const ERR_VAULT_DESCRIPTION: &str = "Vault description must be 10 to 250 characters.";
-/// Shadowbook's text (no capture).
-pub const ERR_VAULT_INITIAL: &str = "Initial vault deposit must be at least 100 USDC.";
+/// `vaultModify` / `vaultDistribute` by someone else: the prefix the same SDK's test asserts;
+/// [NODE] ends it with a period.
+pub const ERR_VAULT_ONLY_LEADER: &str = "Only leader can perform this vault action.";
+/// A vault name under [`VAULT_NAME_MIN_CHARS`]. [NODE]
+pub const ERR_VAULT_NAME: &str = "Vault name is shorter than 3 characters.";
+/// A vault name over [`VAULT_NAME_MAX_CHARS`]. [NODE]
+pub const ERR_VAULT_NAME_LONG: &str = "Vault name is longer than 50 characters.";
+/// A description under [`VAULT_DESCRIPTION_MIN_CHARS`]. [NODE]
+pub const ERR_VAULT_DESCRIPTION: &str = "Vault description is shorter than 10 characters.";
+/// A description over [`VAULT_DESCRIPTION_MAX_CHARS`]. [NODE]
+pub const ERR_VAULT_DESCRIPTION_LONG: &str = "Vault description is longer than 250 characters.";
+/// `initialUsd` under [`VAULT_MIN_CREATE_USD`]. [NODE]
+pub const ERR_VAULT_INITIAL: &str = "Initial deposit in vault is less than $100.";
+/// Smallest `vaultTransfer` deposit. The node's text states the rule: `Vault deposits must be at
+/// least $5.`
+pub const VAULT_MIN_DEPOSIT: Decimal = dec!(5);
+/// A deposit under [`VAULT_MIN_DEPOSIT`]. [NODE]
+pub const ERR_VAULT_MIN_DEPOSIT: &str = "Vault deposits must be at least $5.";
 /// Shadowbook's text (no capture).
 pub const ERR_VAULT_ADDRESS_TAKEN: &str = "Vault address already in use.";
-/// Shadowbook's text (no capture).
-pub const ERR_VAULT_ACTION_BY_VAULT: &str = "A vault cannot create or deposit into vaults.";
-/// Shadowbook's text (no capture).
-pub const ERR_VAULT_DEPOSITS_CLOSED: &str = "Vault is not accepting deposits.";
+/// A vault creating or depositing into vaults. [NODE]
+pub const ERR_VAULT_ACTION_BY_VAULT: &str = "Vault may not perform this action.";
+/// A deposit into a vault with `allowDeposits` off. [NODE]
+pub const ERR_VAULT_DEPOSITS_CLOSED: &str = "This vault does not accept deposits.";
 /// Shadowbook's text (no capture).
 pub const ERR_VAULT_NO_EQUITY: &str = "Vault has no equity.";
-/// Shadowbook's text (no capture).
-pub const ERR_VAULT_NO_SHARES: &str = "No vault equity to withdraw.";
+/// A withdrawal by someone holding no shares. [NODE]
+pub const ERR_VAULT_NO_SHARES: &str = "Cannot withdraw with zero balance in vault.";
 /// A withdrawal above the holder's equity (after the leader's profit share). Mainnet's text, as
 /// a client quotes it from the L1 (nktkas/hyperliquid issue 209).
 pub const ERR_VAULT_WITHDRAW_TOO_MUCH: &str = "Insufficient vault equity for withdrawal";
-/// Shadowbook's text (no capture).
-pub const ERR_VAULT_LEADER_FLOOR: &str = "Vault leader must keep at least 5% of the vault.";
+/// A leader withdrawal that leaves the leader under [`VAULT_LEADER_MIN_FRACTION`]. [NODE]
+pub const ERR_VAULT_LEADER_FLOOR: &str =
+    "Leader must provide at least 5% of liquidity in the vault.";
 /// Shadowbook's text: mainnet would close positions to free margin; Shadowbook refuses.
 pub const ERR_VAULT_NOT_RELEASABLE: &str =
     "Vault does not have enough free margin for this withdrawal; the leader must reduce positions.";
@@ -219,10 +332,8 @@ pub fn err_vault_not_registered(vault: &str) -> String {
     format!("Vault not registered: {vault}")
 }
 
-/// A withdrawal inside the lockup (Shadowbook's text).
-pub fn err_vault_locked(until: u64) -> String {
-    format!("Vault deposit is locked until {until}.")
-}
+/// A withdrawal inside the lockup. [NODE]
+pub const ERR_VAULT_LOCKED: &str = "Cannot withdraw during lockup period after depositing.";
 
 // ---------------------------------------------------------------------------------------------
 // Spot and builder-dex (HIP-3) markets (sections 3, 7.3, 7.4; `exchange.md` 11.9, 13.1)
@@ -239,9 +350,10 @@ pub const ERR_INSUFFICIENT_SPOT_BALANCE: &str = "Order has insufficient spot bal
 /// A transfer (`usdClassTransfer`, `sendAsset`) larger than what the source can release. The
 /// string is not documented; wording is Shadowbook's own.
 pub const ERR_INSUFFICIENT_TRANSFER: &str = "Insufficient balance for transfer.";
-/// A reduce-only spot order. Spot has no position to reduce; what mainnet answers is
-/// undocumented, so it is refused as an order that would increase the position.
+/// A reduce-only spot order is refused: spot has no position to reduce.
 pub const SPOT_REDUCE_ONLY_REJECTED: bool = true;
+/// The refusal of a reduce-only spot order. [NODE]
+pub const ERR_SPOT_REDUCE_ONLY: &str = "Reduce-only is invalid for spot trading.";
 /// Spot fees are truncated at 8 decimals (section 7.2), and never below the fee token's own
 /// precision (`weiDecimals`; PURR has 5, matching the `0.01259` PURR fee of the `userFills`
 /// fixture).
@@ -325,9 +437,22 @@ pub fn band_reference_px(mark: Option<Px>, oracle: Option<Px>, fallback: Option<
     mark.or(oracle).or(fallback)
 }
 
-/// True when `px` is more than [`PRICE_BAND`] away from `reference`. Exactly 80% passes.
+/// True when `px` is outside the band around `reference`. Below the reference the band is 80% of
+/// it (exactly 80% passes). Above, "80% away" is measured from the order price: the node admits
+/// `px / reference - 1 <= 1 / (1 - 0.8) - 1`, i.e. up to 5x the reference (release #115 band gate,
+/// github.com/lalalune/hyperliquid-source `RE-004-order-band-gates-115`). Mainnet agrees: an
+/// open HYPE ask at 150.0 was placed when HYPE traded near 62.3 (2.4x) and a MELANIA ask at 0.37
+/// near 0.195 (1.9x), both refused by a symmetric 80% band (`frontendOpenOrders` and
+/// `candleSnapshot`, read 2026-12-16).
 pub fn outside_price_band(px: Px, reference: Px) -> bool {
-    reference > Decimal::ZERO && (px - reference).abs() > reference * PRICE_BAND
+    if reference <= Decimal::ZERO {
+        return false;
+    }
+    if px >= reference {
+        px * (Decimal::ONE - PRICE_BAND) > reference
+    } else {
+        reference - px > reference * PRICE_BAND
+    }
 }
 
 /// The per-order oracle check (`Order price too far from oracle`, `oracleRejected`, section 4.1)
@@ -372,9 +497,9 @@ pub fn order_value_px(limit_px: Px) -> Px {
     limit_px
 }
 
-/// Per-order error above the cap (section 4.2: string UNVERIFIED). Wording is Shadowbook's own.
+/// Per-order error above the cap (section 4.2). [NODE] text.
 pub fn err_max_order_value(cap: Usd) -> String {
-    format!("Order value cannot exceed ${}.", cap.normalize())
+    format!("Order value too large. Max is ${}.", cap.normalize())
 }
 
 /// Order that would grow or flip a position in a coin at its open-interest cap (section 4.3,
@@ -737,10 +862,10 @@ pub const ADL_DIR: &str = "Auto-Deleveraging";
 
 /// USDC `topUpIsolatedOnlyMargin` adds to an isolated position: what brings its equity at the mark
 /// up to `notional / leverage`, rounded up to 6 decimals; zero when it is already there (a top-up
-/// never removes margin). Shadowbook's reading: it applies to any isolated position (not only
-/// `onlyIsolated` assets), the leverage must be in `1..=maxLeverage` and may be fractional (the
-/// value type is UNVERIFIED; a number or a numeric string is accepted on the wire), and an amount
-/// above what the cross account can transfer is refused whole with [`ERR_ISOLATED_MARGIN`].
+/// never removes margin). It applies to strict-isolated assets only ([`ERR_NOT_STRICT_ISOLATED`]);
+/// the leverage may be fractional and below 1 (above 0, at most `maxLeverage`; the nktkas SDK's
+/// testnet test sends the string "0.5", and a number is accepted too), and an amount above what
+/// the cross account can transfer is refused whole with [`ERR_ISOLATED_MARGIN`].
 pub fn top_up_amount(notional: Usd, equity: Usd, leverage: Decimal) -> Usd {
     let need =
         (notional / leverage - equity).round_dp_with_strategy(6, RoundingStrategy::AwayFromZero);
@@ -754,7 +879,7 @@ pub fn top_up_amount(notional: Usd, equity: Usd, leverage: Decimal) -> Usd {
 /// Whether an order update goes out as a `userEvents` `nonUserCancel` `{coin, oid}`: every
 /// status that names a system cancel (`marginCanceled`, `selfTradeCanceled`, `scheduledCancel`,
 /// `liquidatedCanceled`, `openInterestCapCanceled`, `delistedCanceled`,
-/// `siblingFilledCanceled`), except `reduceOnlyCanceled`: a testnet capture saw the fill that
+/// `siblingFilledCanceled`, `vaultWithdrawalCanceled`), except `reduceOnlyCanceled`: a testnet capture saw the fill that
 /// closed the position on `userEvents` and the cancel only on `orderUpdates` (tickwright probe
 /// P2b, 2026-10-06). Plain `canceled` is excluded, so the
 /// [`POSITION_TPSL_FLAT_STATUS`] cancel and a partial IOC's remainder are not reported. Which
@@ -770,6 +895,7 @@ pub fn non_user_cancel(status: OrderStatus) -> bool {
             | OrderStatus::OpenInterestCapCanceled
             | OrderStatus::DelistedCanceled
             | OrderStatus::SiblingFilledCanceled
+            | OrderStatus::VaultWithdrawalCanceled
     )
 }
 
@@ -800,8 +926,8 @@ pub const ISOLATED_DP: u32 = 12;
 /// for perp markets".
 pub const ERR_TRAILING_PERP_ONLY: &str = "Trailing stops are only available for perp markets.";
 /// `trailingStop` with a retracement of zero or below, a percent of 100 or more, a distance at
-/// or beyond the mark, or a non-positive activation price. Assumed text; limits are undocumented.
-pub const ERR_TRAILING_RETRACEMENT: &str = "Invalid trailing stop retracement.";
+/// or beyond the mark, or a non-positive activation price. [NODE] text; limits are undocumented.
+pub const ERR_TRAILING_RETRACEMENT: &str = "Trailing stop retracement is invalid.";
 /// `trailingStop` before the coin has a mark price.
 pub const ERR_TRAILING_NO_MARK: &str =
     "Shadowbook: no mark price yet for this coin; the trailing stop was not placed.";
@@ -822,8 +948,10 @@ pub const TWAP_FILL_HASH: &str =
     "0x0000000000000000000000000000000000000000000000000000000000000000";
 /// `twapCancel` of a TWAP that is not running (exchange-endpoint docs).
 pub const ERR_TWAP_CANCEL: &str = "TWAP was never placed, already canceled, or filled.";
-/// `twapOrder` below the minimum value. Assumed text; the docs give only the rule.
-pub const ERR_TWAP_MIN_NTL: &str = "TWAP order value must be at least $100.";
+/// `twapOrder` below the minimum value. [NODE] text (`TWAP order value too small. Min is ${}.`).
+pub const ERR_TWAP_MIN_NTL: &str = "TWAP order value too small. Min is $100.";
+/// A reduce-only `twapOrder` with no position to reduce, or on the position's own side. [NODE]
+pub const ERR_TWAP_REDUCE_ONLY: &str = "Reduce-only TWAP order would increase position.";
 /// `twapOrder` with a size of zero or too many decimals. Assumed text.
 pub const ERR_TWAP_SIZE: &str = "Invalid TWAP size.";
 
@@ -844,4 +972,48 @@ pub fn twap_jitter(id: u64, k: u64) -> Decimal {
     h ^= h >> 33;
     let step = i64::try_from(h % 401).unwrap_or(0) - 200;
     Decimal::new(step, 3)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Referrals and rewards (docs: referrals; texts are [NODE])
+// ---------------------------------------------------------------------------------------------
+
+/// Volume an account must trade before `registerReferrer` ("referrerState" `needToTrade`
+/// `required: "10000.0"` on every fresh account).
+pub const REFERRAL_CODE_VOLUME: Decimal = dec!(10000);
+/// Longest referral code Shadowbook accepts.
+pub const REFERRAL_CODE_MAX_CHARS: usize = 20;
+/// Longest display name Shadowbook accepts.
+pub const DISPLAY_NAME_MAX_CHARS: usize = 20;
+/// `registerReferrer` under [`REFERRAL_CODE_VOLUME`].
+pub const ERR_REFERRAL_VOLUME: &str = "Cannot generate referral code until enough volume traded";
+/// `registerReferrer` with a code over [`REFERRAL_CODE_MAX_CHARS`].
+pub const ERR_REFERRAL_CODE_LONG: &str = "Referral code too long";
+/// `registerReferrer` with a code another account owns.
+pub const ERR_REFERRAL_CODE_TAKEN: &str = "Referral code already registered by another user";
+/// `registerReferrer` by an account that already has a code.
+pub const ERR_REFERRAL_CODE_OWNED: &str = "Referral code already registered for this user";
+/// `setReferrer` with the account's own code.
+pub const ERR_SELF_REFER: &str = "Cannot self-refer";
+/// `setReferrer` once a referrer is set.
+pub const ERR_REFERRER_SET: &str = "Referrer already set";
+/// `claimRewards` with nothing to claim (paper accounts accrue no referral rewards).
+pub const ERR_NO_REWARDS: &str = "No rewards to claim";
+/// `setDisplayName` over [`DISPLAY_NAME_MAX_CHARS`].
+pub const ERR_DISPLAY_NAME_LONG: &str = "User display name too long";
+
+// ---------------------------------------------------------------------------------------------
+// reserveRequestWeight (exchange-endpoint docs, "Reserve Additional Actions")
+// ---------------------------------------------------------------------------------------------
+
+/// "reserving additional actions for 0.0005 USDC per request. The cost is paid from the Perps
+/// balance."
+pub const RESERVE_REQUEST_COST: Decimal = dec!(0.0005);
+/// The perp balance cannot pay (or `weight` is 0). [NODE]
+pub const ERR_RESERVE_BALANCE: &str = "Insufficient balance to reserve request weight.";
+
+/// A `destination` that is not an account ("The destination user must already exist"). The
+/// node's text for it is not known; this is Shadowbook's.
+pub fn err_reserve_destination(destination: &str) -> String {
+    format!("Destination user {destination} does not exist.")
 }

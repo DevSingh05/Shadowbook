@@ -131,6 +131,11 @@ fn engine_config(cfg: &ServerConfig, base: EngineConfig) -> EngineConfig {
         } else {
             rust_decimal::Decimal::ZERO
         },
+        schedule_cancel_min_volume: if cfg.schedule_cancel_volume_requirement {
+            sb_engine::policy::SCHEDULE_CANCEL_VOLUME
+        } else {
+            rust_decimal::Decimal::ZERO
+        },
         vault_create_fee: if cfg.vault_create_fee {
             sb_engine::policy::VAULT_CREATE_FEE
         } else {

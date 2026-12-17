@@ -1,22 +1,26 @@
 [package]
-name = "sb-server"
+name = "shadowbook-server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+description = "Shadowbook's Hyperliquid-compatible HTTP and websocket paper exchange server"
+
+[lib]
+name = "sb_server"
 
 [dependencies]
 axum = { version = "0.8.9", features = ["ws", "macros"] }
 bytes = "1.12.2"
 futures-util = "0.3.34"
 rust_decimal = { version = "1.43.0", features = ["serde-with-str"] }
-sb-core = { version = "0.1.0", path = "../sb-core" }
-sb-engine = { version = "0.1.0", path = "../sb-engine" }
-sb-feed = { version = "0.1.0", path = "../sb-feed" }
-sb-recorder = { version = "0.1.0", path = "../sb-recorder" }
-sb-signing = { version = "0.1.0", path = "../sb-signing" }
-sb-types = { version = "0.1.0", path = "../sb-types" }
+sb-core = { package = "shadowbook-core", version = "0.1.0", path = "../sb-core" }
+sb-engine = { package = "shadowbook-engine", version = "0.1.0", path = "../sb-engine" }
+sb-feed = { package = "shadowbook-feed", version = "0.1.0", path = "../sb-feed" }
+sb-recorder = { package = "shadowbook-recorder", version = "0.1.0", path = "../sb-recorder" }
+sb-signing = { package = "shadowbook-signing", version = "0.1.0", path = "../sb-signing" }
+sb-types = { package = "shadowbook-types", version = "0.1.0", path = "../sb-types" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 thiserror = "2.0.21"

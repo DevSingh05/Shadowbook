@@ -25,7 +25,7 @@ confirm.
   `100000000 + enc`, size decimals 0. Outcomes quoted in another token (USDH) are skipped.
 - **Trading.** Orders go through the spot path: buys need spot USDC (or a unified account), sells
   need the shares. A live round trip of 59 shares is in `crates/sb-server/tests/outcomes_live.rs`
-  (`cargo test -p sb-server --test outcomes_live -- --ignored`).
+  (`cargo test -p shadowbook-server --test outcomes_live -- --ignored`).
 - **Settlement.** An outcome that disappears from `outcomeMeta` is looked up with
   `settledOutcome`; its `settleFraction` becomes a `MarketEvent::OutcomeSettled`, recorded and
   replayed like any event. Side 0 pays the fraction per share, side 1 pays the rest, open orders

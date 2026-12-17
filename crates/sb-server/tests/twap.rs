@@ -182,7 +182,7 @@ async fn bad_twap_requests_are_errors_inside_an_ok_response() {
         ),
         (
             twap("0.001", 5, false),
-            "TWAP order value must be at least $100.",
+            "TWAP order value too small. Min is $100.",
         ),
     ] {
         let r = send(&t, &w, action).await;

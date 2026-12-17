@@ -1,0 +1,302 @@
+{
+  "$schema": "https://raw.githubusercontent.com/modelcontextprotocol/mcpb/main/schemas/mcpb-manifest-v0.3.schema.json",
+  "manifest_version": "0.3",
+  "name": "shadowbook",
+  "display_name": "Shadowbook paper trading",
+  "version": "0.1.0",
+  "description": "Paper-trade Hyperliquid's live mainnet books with fake money: an LLM agent gets 54 trading tools.",
+  "long_description": "Shadowbook is a local paper exchange that mirrors Hyperliquid mainnet live: real order books and funding, fills from a queue model, fake money. This bundle runs `shadowbook mcp`, which gives an agent market data, indicators, order flow, orders (batch, brackets, triggers, trailing stops, TWAP), perps, spot, builder dexes and HIP-4 prediction markets, sub-accounts, vaults and a trade journal, under risk limits only you set. Nothing is sent to Hyperliquid. Start the exchange first with `shadowbook serve` (install: https://github.com/DevSingh05/Shadowbook#quickstart).",
+  "author": {
+    "name": "Dev Pratap Singh",
+    "url": "https://github.com/DevSingh05"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/DevSingh05/Shadowbook"
+  },
+  "homepage": "https://github.com/DevSingh05/Shadowbook",
+  "documentation": "https://github.com/DevSingh05/Shadowbook/blob/main/docs/quickstart/mcp.md",
+  "support": "https://github.com/DevSingh05/Shadowbook/issues",
+  "server": {
+    "type": "binary",
+    "entry_point": "server/shadowbook-mcp",
+    "mcp_config": {
+      "command": "${__dirname}/server/shadowbook-mcp",
+      "args": [],
+      "env": {
+        "SHADOWBOOK_URL": "${user_config.server_url}",
+        "SHADOWBOOK_ADMIN_TOKEN": "${user_config.admin_token}",
+        "SHADOWBOOK_MAX_ORDER_NOTIONAL": "${user_config.max_order_notional}",
+        "SHADOWBOOK_MAX_POSITION_NOTIONAL": "${user_config.max_position_notional}",
+        "SHADOWBOOK_COINS": "${user_config.coins}"
+      }
+    }
+  },
+  "tools": [
+    {
+      "name": "get_market",
+      "description": "Mark, mid and oracle price, funding rate, open interest, size decimals, max leverage and the top of the live order book for one perpetual."
+    },
+    {
+      "name": "get_account",
+      "description": "The paper account: address, account value, margin used, withdrawable USDC and open positions with entry price, PnL and liquidation price; spot balances; and each builder dex in use with its own margin and positions."
+    },
+    {
+      "name": "get_open_orders",
+      "description": "Resting orders of the paper account."
+    },
+    {
+      "name": "get_user_fills",
+      "description": "Fills of the paper account, newest first, with fees and closed PnL, plus totals (closed PnL, fees, net) over every matched fill."
+    },
+    {
+      "name": "place_order",
+      "description": "Place a paper order."
+    },
+    {
+      "name": "cancel_order",
+      "description": "Cancel one resting paper order by its oid or by your cloid."
+    },
+    {
+      "name": "cancel_all",
+      "description": "Cancel every resting paper order, or only those in one coin."
+    },
+    {
+      "name": "set_leverage",
+      "description": "Set leverage and margin mode (cross by default) for one perpetual."
+    },
+    {
+      "name": "paper_fund_account",
+      "description": "Add paper USDC to the account."
+    },
+    {
+      "name": "paper_reset_account",
+      "description": "Start the paper account over: positions, orders and fills cleared, balance set to the given amount or the server's starting balance."
+    },
+    {
+      "name": "paper_queue_position",
+      "description": "Where each resting order sits in the queue at its price: size ahead of it (a range when estimated, exact with an order-level feed)."
+    },
+    {
+      "name": "modify_order",
+      "description": "Change the price and/or size of a resting limit order."
+    },
+    {
+      "name": "close_position",
+      "description": "Close a position, or a fraction of it, with a reduce-only market order."
+    },
+    {
+      "name": "set_position_tpsl",
+      "description": "Attach a take-profit and/or stop-loss to the whole open position (market triggers on the mark price, sized to the position)."
+    },
+    {
+      "name": "get_candles",
+      "description": "Recent OHLCV candles from mainnet, oldest first, as compact rows [t, o, h, l, c, v, n]; the last is still forming."
+    },
+    {
+      "name": "get_funding_history",
+      "description": "Hourly funding rates and premiums of one perpetual over the last hours."
+    },
+    {
+      "name": "get_my_funding",
+      "description": "Funding the paper account paid or received over the last hours: every payment, the total, and the total per coin."
+    },
+    {
+      "name": "get_order_status",
+      "description": "Status of one order by oid: open, filled, canceled, triggered or rejected, with its details."
+    },
+    {
+      "name": "place_trailing_stop",
+      "description": "Trailing stop on a perp: a stop that follows the best mark price and fires as a market order when the price retraces by percent or distance."
+    },
+    {
+      "name": "place_twap",
+      "description": "Work a large buy or sell over 5 minutes to 7 days in small slices (TWAP), to get an average price without moving the market."
+    },
+    {
+      "name": "cancel_twap",
+      "description": "Stop a running TWAP; slices already filled stay filled."
+    },
+    {
+      "name": "schedule_cancel",
+      "description": "Dead man's switch: cancel all open orders in this many seconds unless called again."
+    },
+    {
+      "name": "update_isolated_margin",
+      "description": "Add (positive) or remove (negative) USDC margin on an isolated position."
+    },
+    {
+      "name": "get_risk_limits",
+      "description": "The limits the operator set on your orders (max notional per order, allowed coins)."
+    },
+    {
+      "name": "preview_order",
+      "description": "Dry run of place_order with the same arguments: the exact wire order, notional, estimated fee, whether it takes or rests, the expected fill from walking the book, size already resting at its price, and whether a risk limit would block it."
+    },
+    {
+      "name": "estimate_fill",
+      "description": "What a market order of this size would get from the live book now: average and worst price, slippage from mid in bps, levels used, and any size the visible book cannot fill."
+    },
+    {
+      "name": "get_recent_trades",
+      "description": "The latest public trades in one coin, newest first."
+    },
+    {
+      "name": "list_markets",
+      "description": "Listed markets with prices, 24h volume and change: main-dex perps (default; with funding, open interest and max leverage), spot pairs (market spot: the coin name to trade and the readable pair), a builder dex's perps (market set to the dex, e.g."
+    },
+    {
+      "name": "get_performance",
+      "description": "Session report: realized and unrealized PnL, fees, volume, maker share, win rate, average and largest win and loss, profit factor, account value, and from the equity curve the return, max drawdown and hourly Sharpe ratio (deposits excluded)."
+    },
+    {
+      "name": "wait_for",
+      "description": "Block until an order leaves the book (filled, canceled, triggered) or the mid reaches a price, or the timeout passes."
+    },
+    {
+      "name": "close_all",
+      "description": "Cancel every order and close every position at market."
+    },
+    {
+      "name": "halt_trading",
+      "description": "Kill switch: cancel all orders and refuse every new order that is not reduce-only until the operator restarts the MCP server."
+    },
+    {
+      "name": "list_outcomes",
+      "description": "HIP-4 prediction markets: each outcome as a plain-English question with its Yes and No coins (#<n>, traded with place_order in whole shares), the mid of each side, and the implied probability of Yes."
+    },
+    {
+      "name": "challenge_status",
+      "description": "The challenge rules the operator set on this account (max daily loss, max drawdown, profit target) and where it stands: equity, PnL, today's loss, drawdown from the peak, whether a breach locked it, whether the target was reached."
+    },
+    {
+      "name": "leaderboard",
+      "description": "Every paper account on this Shadowbook server ranked by PnL (or ROI, volume, account value) over a day, week, month or all time, and where this account stands."
+    },
+    {
+      "name": "transfer_usdc",
+      "description": "Move paper USDC between the perp account, spot and builder (HIP-3) dexes."
+    },
+    {
+      "name": "session_annotate",
+      "description": "Write down why: the note is linked to the next order you place (or to oid, or to none with link false), shown next to its fills by get_journal, and stored in the recorded session for `shadowbook scope` and `report`."
+    },
+    {
+      "name": "place_orders",
+      "description": "Several orders in one signed action (at most 20), e.g."
+    },
+    {
+      "name": "create_vault",
+      "description": "Create a paper vault you lead, with your first deposit (at least 100 USDC)."
+    },
+    {
+      "name": "vault_transfer",
+      "description": "Deposit USDC into a vault or withdraw from it (deposits lock for a day)."
+    },
+    {
+      "name": "get_vault",
+      "description": "A vault: leader, description, account value, positions, your stake and what you can withdraw, followers, and its performance (return, max drawdown, Sharpe of its equity curve)."
+    },
+    {
+      "name": "list_vaults",
+      "description": "The vaults you lead and your deposits in vaults."
+    },
+    {
+      "name": "get_rate_limit",
+      "description": "The account's request budget as Hyperliquid counts it: requests used, the cap (10000 plus 1 per USDC traded), what is left, and cumulative volume."
+    },
+    {
+      "name": "get_server_time",
+      "description": "The server's wall clock and the exchange clock orders and fills use (the recording's time in a replay), and whether it runs live or a replay."
+    },
+    {
+      "name": "get_order_flow",
+      "description": "Trade-tape order flow over a window: aggressive buy and sell volume (size, USDC, trades), delta and cumulative volume delta by bucket, buy share, VWAP and the largest trades."
+    },
+    {
+      "name": "get_journal",
+      "description": "Trade journal: each order's fills rolled into one trade (size, average price, closed PnL, fees, maker or taker) next to the session_annotate notes that explain it, plus notes about no trade."
+    },
+    {
+      "name": "get_portfolio_history",
+      "description": "Equity curve: account value and trading PnL over a day, week, month or all time (sampled every 15 minutes), with the return, max drawdown and hourly Sharpe ratio."
+    },
+    {
+      "name": "get_indicators",
+      "description": "Indicators computed from closed candles so you need not do the math: SMA 20/50/200, EMA 12/26, MACD 12/26/9, RSI 14, ATR 14 (and as % of price), Bollinger 20/2 with %B, range position, changes, volume vs its 20-bar average, and a plain reading."
+    },
+    {
+      "name": "get_book_summary",
+      "description": "Order book in numbers: best bid and ask, spread in bps, microprice, and the resting size and USDC within bands around the mid (default 10/25/50/100 bps) with the bid/ask imbalance of each (+1 all bids, -1 all asks)."
+    },
+    {
+      "name": "get_order_history",
+      "description": "Orders in any state (filled, canceled, triggered, rejected, open), one row per order in its latest state, newest change first, with type, prices, original and remaining size."
+    },
+    {
+      "name": "create_sub_account",
+      "description": "Create a paper sub-account: a separate account with its own positions and margin, e.g."
+    },
+    {
+      "name": "list_sub_accounts",
+      "description": "The sub-accounts of this account with value, withdrawable USDC, positions and which one the tools act on now."
+    },
+    {
+      "name": "sub_account_transfer",
+      "description": "Move perp USDC between the master account and a sub-account."
+    },
+    {
+      "name": "use_account",
+      "description": "Choose the account every other tool reads and trades: a sub-account or a vault you lead, by name or address, or \"master\"."
+    }
+  ],
+  "prompts_generated": true,
+  "keywords": [
+    "hyperliquid",
+    "paper-trading",
+    "trading",
+    "simulator",
+    "crypto"
+  ],
+  "license": "MIT",
+  "compatibility": {
+    "platforms": [
+      "darwin",
+      "linux"
+    ]
+  },
+  "user_config": {
+    "server_url": {
+      "type": "string",
+      "title": "Shadowbook server URL",
+      "description": "Where `shadowbook serve` listens",
+      "default": "http://127.0.0.1:3001",
+      "required": false
+    },
+    "admin_token": {
+      "type": "string",
+      "title": "Admin token",
+      "description": "Only if the server was started with an admin token",
+      "sensitive": true,
+      "required": false
+    },
+    "max_order_notional": {
+      "type": "string",
+      "title": "Max order notional (USDC)",
+      "description": "Refuse any order larger than this; empty for no limit",
+      "required": false
+    },
+    "max_position_notional": {
+      "type": "string",
+      "title": "Max position notional (USDC)",
+      "description": "Refuse orders that grow a position past this; empty for no limit",
+      "required": false
+    },
+    "coins": {
+      "type": "string",
+      "title": "Allowed coins",
+      "description": "Comma-separated, e.g. BTC,ETH; empty for all",
+      "required": false
+    }
+  }
+}

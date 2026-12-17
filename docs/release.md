@@ -1,0 +1,116 @@
+# Releasing
+
+How a version reaches GitHub Releases, crates.io, the official MCP Registry, Glama and mcp.so.
+Run the steps in order. `X.Y.Z` stands for the new version.
+
+What each channel gets:
+
+| Channel | What | Users install with |
+|---|---|---|
+| GitHub Releases | four binaries, `SHA256SUMS`, the MCP bundle `shadowbook-X.Y.Z.mcpb` | `tools/install.sh`, or open the `.mcpb` in Claude Desktop |
+| crates.io | `shadowbook` and the nine library crates it needs (`shadowbook-core`, `-types`, `-signing`, `-engine`, `-feed`, `-recorder`, `-server`, `-tui`, `-mcp`) | `cargo install shadowbook` |
+| MCP Registry | `server.json` (metadata only, pointing at crates.io and the bundle) | MCP clients that read the registry |
+| Glama, mcp.so | a listing of the GitHub repository | their directories |
+
+The packages are named `shadowbook-*` on crates.io because `sb-core` is taken there. The
+directories stay `crates/sb-*` and the libraries keep their names (`sb_core`, `sb_mcp`, ...), so
+code and `use` lines do not change; `cargo test -p shadowbook-mcp` selects a package.
+`sb-calibrate` is a research tool and is not published (`publish = false`).
+
+## 1. Prepare
+
+```sh
+git switch main && git pull
+# Lift the lockfile off yanked versions (seen 2026-12-16: serde, serde_core, serde_derive
+# 1.0.229, pin-project-lite 0.2.18, ecdsa 0.17.0); all patch updates.
+cargo update -p serde -p serde_core -p serde_derive -p pin-project-lite -p ecdsa
+```
+
+Set the version in four places (a test fails if they disagree):
+
+```sh
+# Cargo.toml                         [workspace.package] version = "X.Y.Z"
+# server.json                        "version" and packages[cargo].version
+# packaging/mcpb/manifest.json       "version"
+# CHANGELOG.md                       "## X.Y.Z (YYYY-MM-DD)" instead of "(unreleased)"
+tools/check.sh
+cargo publish --dry-run --workspace      # packages and builds all ten crates; uploads nothing
+git commit -am "Release X.Y.Z" && git push
+```
+
+## 2. Tag: binaries and checksums
+
+```sh
+git tag -a vX.Y.Z -m "Shadowbook X.Y.Z" && git push origin vX.Y.Z
+gh run watch "$(gh run list --workflow release.yml --limit 1 --json databaseId -q '.[0].databaseId')"
+```
+
+`release.yml` builds the four targets, checks `shadowbook --version` against the tag, replays the
+demo session, and publishes the binaries with `SHA256SUMS` as the GitHub release `vX.Y.Z`.
+
+## 3. MCP bundle
+
+```sh
+rm -rf dist && mkdir dist
+gh release download vX.Y.Z --pattern 'shadowbook-*' --pattern SHA256SUMS --dir dist
+(cd dist && shasum -a 256 -c SHA256SUMS)
+tools/mcpb.sh X.Y.Z dist dist            # prints the bundle path and its fileSha256
+gh release upload vX.Y.Z dist/shadowbook-X.Y.Z.mcpb
+```
+
+The bundle holds the four binaries and a launcher (`packaging/mcpb/server/shadowbook-mcp`) that
+picks the one for the machine and turns the bundle's settings (server URL, admin token, order and
+position caps, allowed coins) into `shadowbook mcp` flags. Optional check with the official
+tool: `npx @anthropic-ai/mcpb validate packaging/mcpb/manifest.json`.
+
+Add the bundle to `server.json` as a second package:
+
+```sh
+sha=$(shasum -a 256 dist/shadowbook-X.Y.Z.mcpb | cut -d' ' -f1)
+jq --arg v X.Y.Z --arg sha "$sha" '.packages |= (map(select(.registryType != "mcpb")) + [{
+  "registryType": "mcpb",
+  "identifier": ("https://github.com/DevSingh05/Shadowbook/releases/download/v" + $v + "/shadowbook-" + $v + ".mcpb"),
+  "fileSha256": $sha,
+  "transport": {"type": "stdio"}
+}])' server.json > server.json.new && mv server.json.new server.json
+```
+
+## 4. crates.io
+
+Needs a crates.io account and an API token (crates.io, Account Settings, API Tokens, scope
+`publish-new` and `publish-update`).
+
+```sh
+cargo login                              # paste the token once
+cargo publish --workspace                # all ten, dependencies first
+cargo install shadowbook --locked        # from a clean machine or another shell: it installs
+shadowbook --version
+```
+
+With a Cargo older than 1.90, publish one at a time in this order: `shadowbook-core`,
+`shadowbook-types`, `shadowbook-signing`, `shadowbook-engine`, `shadowbook-feed`,
+`shadowbook-recorder`, `shadowbook-server`, `shadowbook-tui`, `shadowbook-mcp`, `shadowbook`
+(`cargo publish -p <name>` each).
+
+## 5. MCP Registry
+
+The registry checks that the crate's README on crates.io shows
+`mcp-name: io.github.DevSingh05/shadowbook` as visible text (crates.io drops HTML comments).
+The README's Links section has it, so publish crates.io first. The name is case-sensitive and
+must match the GitHub login `DevSingh05`.
+
+```sh
+brew install mcp-publisher               # or the release binary, see the registry's quickstart
+mcp-publisher validate                   # checks server.json in this directory
+mcp-publisher login github               # device flow in the browser
+mcp-publisher publish
+curl -s "https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.DevSingh05/shadowbook"
+git commit -am "server.json: X.Y.Z bundle" && git push
+```
+
+## 6. Glama and mcp.so
+
+- Glama: `glama.json` at the repository root names `DevSingh05` as maintainer. Add the server
+  at <https://glama.ai/mcp/servers> ("Add Server", the GitHub URL), then "Claim" it; after
+  changing `glama.json`, claim again so Glama reads it.
+- mcp.so: submit the GitHub URL with the form at <https://mcp.so/submit> (type "MCP Server").

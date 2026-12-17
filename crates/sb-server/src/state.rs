@@ -48,6 +48,9 @@ pub struct Registry {
     pub referrers: BTreeMap<String, String>,
     /// `setDisplayName` per user, shown on the leaderboard.
     pub display_names: BTreeMap<String, String>,
+    /// Referral codes made with `registerReferrer`: code to its owner.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub referral_codes: BTreeMap<String, String>,
     /// Agents that were deregistered (replaced or removed). A signature from one is refused
     /// instead of opening a fresh account for it.
     pub retired_agents: BTreeSet<String>,
