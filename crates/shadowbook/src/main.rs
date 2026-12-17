@@ -73,7 +73,8 @@ enum Cmd {
     /// Let an LLM agent paper-trade: a Model Context Protocol server on stdin and stdout.
     ///
     /// Talks to a running `shadowbook serve` and signs with a throwaway key kept in --key-file
-    /// (created on first use). Add it to an MCP client as the command `shadowbook mcp`.
+    /// (created on first use). Add it to an MCP client as the command `shadowbook mcp`, or
+    /// serve it over Streamable HTTP with --http for clients that connect by URL.
     #[command(after_long_help = MCP_EXAMPLES)]
     Mcp {
         /// Base URL of the running server.
@@ -103,6 +104,18 @@ enum Cmd {
         /// Refuse prices more than this many basis points through the mid.
         #[arg(long, value_name = "BPS")]
         price_band_bps: Option<u64>,
+        /// Serve MCP over Streamable HTTP at http://ADDR/mcp instead of stdio. Binding anything
+        /// but loopback needs --http-token.
+        #[arg(long, value_name = "ADDR")]
+        http: Option<SocketAddr>,
+        /// Bearer token every HTTP request must carry (Authorization: Bearer TOKEN).
+        #[arg(
+            long,
+            value_name = "TOKEN",
+            env = "SHADOWBOOK_MCP_TOKEN",
+            hide_env_values = true
+        )]
+        http_token: Option<String>,
     },
 
     /// List the recorded sessions in a directory.
@@ -766,6 +779,8 @@ async fn main() -> anyhow::Result<()> {
             max_leverage,
             max_open_orders,
             price_band_bps,
+            http,
+            http_token,
         } => {
             let limits = sb_mcp::RiskLimits {
                 max_order_notional,
@@ -775,7 +790,11 @@ async fn main() -> anyhow::Result<()> {
                 max_open_orders,
                 price_band_bps,
             };
-            mcp(url, &key_file, admin_token, limits).await
+            let http = http.map(|listen| sb_mcp::http::HttpConfig {
+                listen,
+                token: http_token,
+            });
+            mcp(url, &key_file, admin_token, limits, http).await
         }
     }
 }
@@ -784,13 +803,15 @@ const MCP_EXAMPLES: &str = "\
 Examples:
   shadowbook serve &                       # the exchange the agent trades on
   claude mcp add shadowbook -- shadowbook mcp
-  shadowbook mcp --key-file ./agent-a.key  # a second agent, a second paper account";
+  shadowbook mcp --key-file ./agent-a.key  # a second agent, a second paper account
+  shadowbook mcp --http 127.0.0.1:3010     # Streamable HTTP at http://127.0.0.1:3010/mcp";
 
 async fn mcp(
     url: String,
     key_file: &str,
     admin_token: Option<String>,
     limits: sb_mcp::RiskLimits,
+    http: Option<sb_mcp::http::HttpConfig>,
 ) -> anyhow::Result<()> {
     let path = match key_file.strip_prefix("~/") {
         Some(rest) => PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(rest),
@@ -803,7 +824,17 @@ async fn mcp(
         admin_token,
         limits,
     };
-    sb_mcp::serve_stdio(cfg).await.map_err(anyhow::Error::msg)
+    match http {
+        Some(http) => sb_mcp::http::serve_http(cfg, http, |addr| {
+            eprintln!(
+                "shadowbook mcp: Streamable HTTP on http://{addr}{}",
+                sb_mcp::http::ENDPOINT
+            )
+        })
+        .await
+        .map_err(anyhow::Error::msg),
+        None => sb_mcp::serve_stdio(cfg).await.map_err(anyhow::Error::msg),
+    }
 }
 
 fn report(session: Option<&str>, dir: &std::path::Path, json: bool) -> anyhow::Result<()> {

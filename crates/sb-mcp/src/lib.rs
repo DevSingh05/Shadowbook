@@ -20,13 +20,15 @@ use sb_signing::Source;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
+pub mod http;
 pub mod outcomes;
 mod slim;
 mod tape;
 mod watch;
 
 /// Protocol revisions this server can speak, newest first.
-const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+pub(crate) const PROTOCOL_VERSIONS: &[&str] =
+    &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS: &str = "Paper trading on Shadowbook: a local exchange that mirrors \
 Hyperliquid's live mainnet order book and fills orders with a queue model. No real money is \
@@ -110,7 +112,7 @@ pub fn parse_key(text: &str) -> Result<[u8; 32], String> {
     Ok(key)
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
