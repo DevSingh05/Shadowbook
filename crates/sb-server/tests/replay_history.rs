@@ -206,13 +206,16 @@ async fn candle_times_are_on_the_replay_clock() {
 /// An hourly archive with three funding settlements an hour apart, as `shadowbook record`
 /// writes them, plus books so the replay has a market.
 fn funding_archive() -> (PathBuf, u64) {
+    // Two tests build one each, in parallel: the clock alone can give both the same name.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "sb-replay-funding-{}-{}",
+        "sb-replay-funding-{}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
-            .as_nanos()
+            .as_nanos(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     let h0 = 1_795_212_000_000;
     let mut a = ArchiveWriter::open(ArchiveConfig::new(&root)).unwrap();
