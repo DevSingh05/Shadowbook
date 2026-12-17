@@ -84,6 +84,8 @@ agent opens.
    (403).
 2. **By the name it sends**: the `Shadowbook-Client: <name>` header, or for clients that cannot
    set headers, `_meta["io.github.devsingh05.shadowbook/client"]` in each request's params.
+   Accepted only where a name cannot be used to take over someone else's account (see the
+   table below).
    - A name is 1 to 64 letters, digits, `.`, `_` or `-`, starting with a letter or digit.
    - A header and a `_meta` name that differ are refused (400), and so is the header sent twice.
 3. **Neither**: the default client, which signs with `--key-file` exactly as before.
@@ -95,39 +97,62 @@ A handshake session belongs to the client that opened it. Using its `MCP-Session
 another client, or with no name, is refused (403). A client that reconnects with the same name
 or token gets the same account and journal back, whichever protocol it now speaks.
 
-**A name without a token is not a security boundary.** Anyone who can reach the endpoint can
-send any name, and so trade as that agent. Names keep cooperating agents apart, for example
-several of your own agents on one machine. When the agents belong to different people, give
-each its own token.
+**When a name needs a token of its own.** A bare name proves nothing, so the server accepts it
+only where that cannot hand one person's account to another:
 
-**Operator setup for N agents with their own tokens.** Write a clients file with one table per
-agent, each with a long random token (`openssl rand -hex 32`):
+| Endpoint | No name | A name with no token of its own |
+|---|---|---|
+| Loopback, no token | Default client | Accepted: one person's agents on one machine |
+| Loopback, `--http-token` | Default client (token required) | Accepted (token required) |
+| Not loopback, no token | Refused at start | Refused at start |
+| Not loopback, `--http-token` only | Default client | **403**, with the commands to set up per-client tokens |
+| Any bind, `--http-clients` | Default client, if `--http-token` is also set; else 401 | 403 for a name in the clients file (only its token is that client); other names as in the rows above |
+| Not loopback, `--allow-unauthenticated-client-names` | Default client | Accepted, and the server warns at start that anyone holding the shared token can act as any client |
+
+The start-up line says which mode the endpoint is in: `single client`, `named clients (loopback,
+unauthenticated)` or `per-client tokens`.
+
+**Operator setup for N agents with their own tokens.** Add each agent; the token is printed
+once, and the file keeps only its SHA-256:
+
+```sh
+shadowbook mcp-clients add alice
+shadowbook mcp-clients add bob
+shadowbook mcp-clients add carol
+shadowbook mcp --http 0.0.0.0:3010 --http-clients ~/.shadowbook/mcp-clients.toml
+```
+
+```text
+client:  alice
+token:   3f9c0b7d21e84a55...(64 hex digits)
+header:  Authorization: Bearer 3f9c0b7d21e84a55...
+```
+
+- Each agent sends `Authorization: Bearer <its token>`, and nothing else is needed: the token
+  names it.
+- `add` writes `~/.shadowbook/mcp-clients.toml` (`--clients-file` to choose another) with mode
+  0600, in a 0700 directory when it creates one.
+- `shadowbook mcp-clients rotate alice` prints a new token; the old one stops working.
+- A running endpoint re-reads the file when it changes, so `add`, `rotate` and `remove` take
+  effect at the next request, with no restart. A session opened with a rotated token is
+  refused from then on. If the file stops parsing, the endpoint keeps the clients it had and
+  says so; if it disappears, no per-client token works until it is back.
+- Limits per agent go in its table, with the names of the `mcp` flags (`max_order_notional`,
+  `coins`, `max_position_notional`, `max_leverage`, `max_open_orders`, `price_band_bps`). A key
+  left out keeps the endpoint's flag. A client already in memory picks up new limits when it
+  next comes into memory.
 
 ```toml
-# ~/.shadowbook/mcp-clients.toml  (chmod 600: it holds the tokens)
-[clients.alice]
-token = "3f9c...64 hex digits..."
-
 [clients.bob]
-token = "a71e...64 hex digits..."
-max_order_notional = "500"     # any limit here replaces the endpoint's for this agent
+token_sha256 = "c108d720..."   # written by `mcp-clients add`; a hand-written `token = "..."` also works
+max_order_notional = "500"
 coins = ["BTC", "ETH"]
 ```
 
-Then serve it:
-
-```sh
-shadowbook mcp --http 0.0.0.0:3010 --http-clients ~/.shadowbook/mcp-clients.toml --max-clients 256
-```
-
-- Each agent sends `Authorization: Bearer <its token>`.
-- The limit keys are those of the `mcp` flags (`max_order_notional`, `coins`,
-  `max_position_notional`, `max_leverage`, `max_open_orders`, `price_band_bps`). A key left out
-  keeps the endpoint's flag.
-- Without `--http-token`, a clients file means every request needs one of its tokens. With
-  `--http-token` as well, that shared token still works, and its holders name themselves with
-  `Shadowbook-Client`.
-- The server warns at start if the file is readable by others.
+- With `--http-token` as well, that shared token still works for the default client. It can
+  carry a name only on loopback, and never a name that is in the clients file.
+- The server warns if the file is readable by others. Tokens are compared in constant time,
+  and no error or log line shows one.
 
 **Where each client's state lives:** `<key file>.clients/`, by default
 `~/.shadowbook/mcp-key.clients/`.
@@ -151,12 +176,14 @@ The active sub-account and a halt live in memory only, so a restart resets them,
 **Operator view:**
 
 ```sh
-shadowbook mcp-clients              # name, address, last seen, account value on --url
+shadowbook mcp-clients              # name, whether it has a token, address, last seen, account value
 shadowbook mcp-clients --json
-shadowbook mcp-clients remove bob   # moves bob's files to <key file>.clients/removed/bob-<time>/
+shadowbook mcp-clients remove bob   # drops bob's token; moves bob's files to <key file>.clients/removed/bob-<time>/
 ```
 
-- Both read `--key-file` (default `~/.shadowbook/mcp-key`) to find the directory.
+- They read `--key-file` (default `~/.shadowbook/mcp-key`) to find the directory and
+  `--clients-file` (default `~/.shadowbook/mcp-clients.toml`) for the tokens. The list never
+  shows a token.
 - Remove keeps the key, so the paper account is not lost. The name gets a new account the next
   time it connects, and a running endpoint notices at that client's next request.
 - "Last seen" is written at most once a minute.

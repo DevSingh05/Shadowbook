@@ -11,7 +11,13 @@
   - Requests that name no client are served as before, on the `--key-file` account.
   - Sessions in one process that sign with the same key now share one nonce counter, so two of them can no longer sign the same millisecond twice.
 
-  Tested by `crates/sb-mcp/tests/clients.rs` (two clients on each era pairing, fifty at once, restart, cap and expiry, tokens), a `many_agents` scenario in `tools/demo/agent_eval.py`, the official MCP Python SDK 2.3.0 with per-client tokens in all three modes, and `openai-agents` 0.24.0 with the header.
+- Client names are safe by default. On an endpoint that is not loopback, a `Shadowbook-Client` name (header or `_meta`) is accepted only with that client's own token; with the shared `--http-token` or no token it is refused with a 403 that gives the commands to set up per-client tokens. A name in the clients file needs its own token on any bind. `--allow-unauthenticated-client-names` restores the old behaviour and warns at start.
+  - `shadowbook mcp-clients add NAME` creates a client with a random token, printed once with the header to send; the clients file (default `~/.shadowbook/mcp-clients.toml`, mode 0600) keeps only its SHA-256. `mcp-clients rotate NAME` replaces it. `mcp-clients remove` also drops the token, and the list shows whether a client has a token, never the token.
+  - A running endpoint re-reads the clients file when it changes, so add, rotate and remove take effect at the next request without a restart. A file that stops parsing keeps the previous clients; a missing file accepts no per-client token.
+  - Hand-written `token = "..."` entries still work. Errors about the file give the line, never a value.
+  - The start-up line names the mode: single client, named clients (loopback, unauthenticated), or per-client tokens.
+
+  Tested by `crates/sb-mcp/tests/clients.rs` (two clients on each era pairing, fifty at once, restart, cap and expiry, tokens, every row of the name policy on both protocol versions, add/rotate/drop on a running endpoint), a `many_agents` scenario in `tools/demo/agent_eval.py`, the official MCP Python SDK 2.3.0 with per-client tokens in all three modes, and `openai-agents` 0.24.0 with the header.
 - MCP 2026-07-28 next to the handshake revisions (2025-11-25 back to 2024-11-05), on stdio and Streamable HTTP. A request carrying the version in `params._meta` is served without `initialize`:
   - `server/discover` reports what the server speaks.
   - An unknown version gets `UnsupportedProtocolVersionError` (-32022) with every supported version.

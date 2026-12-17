@@ -106,7 +106,7 @@ enum Cmd {
         #[arg(long, value_name = "BPS")]
         price_band_bps: Option<u64>,
         /// Serve MCP over Streamable HTTP at http://ADDR/mcp instead of stdio. Binding anything
-        /// but loopback needs --http-token.
+        /// but loopback needs --http-clients or --http-token.
         #[arg(long, value_name = "ADDR")]
         http: Option<SocketAddr>,
         /// Bearer token every HTTP request must carry (Authorization: Bearer TOKEN).
@@ -117,18 +117,23 @@ enum Cmd {
             hide_env_values = true
         )]
         http_token: Option<String>,
-        /// Clients with their own tokens over HTTP (TOML, `[clients.<name>]` with `token` and
-        /// optional limits). Each gets its own paper account.
+        /// Clients with their own tokens over HTTP, written by `shadowbook mcp-clients add`
+        /// (TOML, `[clients.<name>]`). Each gets its own paper account. Re-read when it changes.
         #[arg(long, value_name = "FILE")]
-        http_clients: Option<PathBuf>,
+        http_clients: Option<String>,
+        /// On a bind other than loopback, accept a client name (Shadowbook-Client header or
+        /// _meta) that no per-client token backs. Anyone holding --http-token can then act as
+        /// any client and trade its account.
+        #[arg(long)]
+        allow_unauthenticated_client_names: bool,
         /// Named clients kept in memory at once over HTTP; a new one past this is refused until
         /// one has been idle for 30 minutes.
         #[arg(long, value_name = "N", default_value_t = 256)]
         max_clients: usize,
     },
 
-    /// The named clients of `shadowbook mcp --http`: list them (account, last seen, account
-    /// value) or remove one.
+    /// The named clients of `shadowbook mcp --http`: add one with its own token, rotate a token,
+    /// list them (account, last seen, account value) or remove one.
     McpClients {
         #[command(subcommand)]
         action: Option<McpClientsAction>,
@@ -140,6 +145,14 @@ enum Cmd {
             global = true
         )]
         key_file: String,
+        /// The clients file `shadowbook mcp --http-clients` reads.
+        #[arg(
+            long,
+            value_name = "FILE",
+            default_value = "~/.shadowbook/mcp-clients.toml",
+            global = true
+        )]
+        clients_file: String,
         /// Base URL of the running server (for account values).
         #[arg(
             long,
@@ -825,6 +838,7 @@ async fn main() -> anyhow::Result<()> {
             http,
             http_token,
             http_clients,
+            allow_unauthenticated_client_names,
             max_clients,
         } => {
             let limits = sb_mcp::RiskLimits {
@@ -836,13 +850,12 @@ async fn main() -> anyhow::Result<()> {
                 price_band_bps,
             };
             let key_path = expand_home(&key_file);
-            let clients = match &http_clients {
-                Some(path) => mcp_clients::load(path, &limits)?,
-                None => Vec::new(),
-            };
+            let clients_file =
+                http_clients.map(|p| sb_mcp::clients::ClientsFile::new(expand_home(&p)));
             let http = http.map(|listen| sb_mcp::http::HttpConfig {
                 token: http_token,
-                clients,
+                clients_file,
+                allow_unauthenticated_names: allow_unauthenticated_client_names,
                 clients_dir: Some(
                     sb_mcp::clients::Store::beside(&key_path)
                         .dir()
@@ -856,13 +869,21 @@ async fn main() -> anyhow::Result<()> {
         Cmd::McpClients {
             action,
             key_file,
+            clients_file,
             url,
             json,
         } => {
             let store = sb_mcp::clients::Store::beside(&expand_home(&key_file));
+            let file = sb_mcp::clients::ClientsFile::new(expand_home(&clients_file));
             match action {
-                None | Some(McpClientsAction::List) => mcp_clients::list(&store, &url, json).await,
-                Some(McpClientsAction::Remove { name }) => mcp_clients::remove(&store, &name),
+                None | Some(McpClientsAction::List) => {
+                    mcp_clients::list(&store, &file, &url, json).await
+                }
+                Some(McpClientsAction::Add { name }) => mcp_clients::add(&file, &name),
+                Some(McpClientsAction::Rotate { name }) => mcp_clients::rotate(&file, &name),
+                Some(McpClientsAction::Remove { name }) => {
+                    mcp_clients::remove(&store, &file, &name)
+                }
             }
         }
     }
@@ -874,15 +895,20 @@ Examples:
   claude mcp add shadowbook -- shadowbook mcp
   shadowbook mcp --key-file ./agent-a.key  # a second agent, a second paper account
   shadowbook mcp --http 127.0.0.1:3010     # Streamable HTTP at http://127.0.0.1:3010/mcp
-  shadowbook mcp --http 0.0.0.0:3010 --http-clients clients.toml   # one account per token
+  shadowbook mcp-clients add alice         # a token of its own for agent alice (shown once)
+  shadowbook mcp --http 0.0.0.0:3010 --http-clients ~/.shadowbook/mcp-clients.toml
   shadowbook mcp-clients                   # who has an account, last seen, account value";
 
 #[derive(Subcommand)]
 enum McpClientsAction {
-    /// Every named client (the default).
+    /// Every named client (the default). Tokens are never shown.
     List,
-    /// Moves a client's key and journal to `removed/` in the clients directory; the name gets a
-    /// new account next time.
+    /// Adds a client to the clients file with a new random token, printed once.
+    Add { name: String },
+    /// Gives a client a new token, printed once; the old one stops working.
+    Rotate { name: String },
+    /// Takes a client's token out of the clients file and moves its key and journal to
+    /// `removed/` in the clients directory; the name gets a new account next time.
     Remove { name: String },
 }
 
@@ -908,14 +934,31 @@ async fn mcp(
         limits,
     };
     match http {
-        Some(http) => sb_mcp::http::serve_http(cfg, http, |addr| {
-            eprintln!(
-                "shadowbook mcp: Streamable HTTP on http://{addr}{}",
-                sb_mcp::http::ENDPOINT
-            )
-        })
-        .await
-        .map_err(anyhow::Error::msg),
+        Some(http) => {
+            let mode = http.mode();
+            if let Some(f) = http.clients_file.as_ref().filter(|f| f.too_open()) {
+                eprintln!(
+                    "shadowbook mcp: warning: {} can be read by other users (chmod 600 it)",
+                    f.path().display()
+                );
+            }
+            if http.allow_unauthenticated_names && !http.listen.ip().is_loopback() {
+                eprintln!(
+                    "shadowbook mcp: WARNING: --allow-unauthenticated-client-names on {}: anyone \
+                     who can reach this endpoint (with --http-token, if set) can name any client \
+                     and trade its account. Use `shadowbook mcp-clients add NAME` instead",
+                    http.listen
+                );
+            }
+            sb_mcp::http::serve_http(cfg, http, |addr| {
+                eprintln!(
+                    "shadowbook mcp: Streamable HTTP on http://{addr}{}, mode: {mode}",
+                    sb_mcp::http::ENDPOINT
+                )
+            })
+            .await
+            .map_err(anyhow::Error::msg)
+        }
         None => sb_mcp::serve_stdio(cfg).await.map_err(anyhow::Error::msg),
     }
 }

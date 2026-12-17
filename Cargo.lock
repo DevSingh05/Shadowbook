@@ -2813,10 +2813,12 @@ dependencies = [
  "reqwest",
  "rust_decimal",
  "serde_json",
+ "sha2 0.11.1",
  "shadowbook-server",
  "shadowbook-signing",
  "tokio",
  "tokio-tungstenite 0.30.0",
+ "toml",
 ]
 
 [[package]]

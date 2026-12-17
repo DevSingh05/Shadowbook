@@ -39,7 +39,7 @@ use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -53,7 +53,10 @@ use futures_util::stream::{self, Stream};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
-use crate::clients::{CLIENT_HEADER, ClientSpec, META_CLIENT, NAME_RULE, Refused, Registry, Store};
+use crate::clients::{
+    CLIENT_HEADER, ClientSpec, ClientsFile, Digest, META_CLIENT, NAME_RULE, Refused, Registry,
+    Stamp, Store, digest, same_digest,
+};
 use crate::{HEADER_MISMATCH, MODERN_VERSIONS, McpConfig, PROTOCOL_VERSIONS, RpcError, Session};
 
 /// The MCP endpoint's path.
@@ -71,12 +74,21 @@ const MAX_SESSIONS: usize = 256;
 #[derive(Debug, Clone)]
 pub struct HttpConfig {
     pub listen: SocketAddr,
-    /// A token every client may present (`Authorization: Bearer <token>`); clients then name
-    /// themselves. A token (this or `clients`) is mandatory when `listen` is not loopback.
+    /// A token every client may present (`Authorization: Bearer <token>`). A token (this, or
+    /// `clients`/`clients_file`) is mandatory when `listen` is not loopback.
     pub token: Option<String>,
     /// Clients with their own tokens: a request presenting one is that client, and may not
-    /// claim another name.
+    /// claim another name; nobody else may claim theirs.
     pub clients: Vec<ClientSpec>,
+    /// The operator's clients file, read at start and again whenever it changes, so `mcp-clients
+    /// add`, `rotate` and `remove` take effect without a restart. Used instead of `clients`.
+    pub clients_file: Option<ClientsFile>,
+    /// Accept a client name that no per-client token backs on a bind that is not loopback (the
+    /// old behaviour: anyone with the shared token can act as any client).
+    pub allow_unauthenticated_names: bool,
+    /// For tests: apply the rules of a bind that is not loopback while listening on loopback.
+    #[doc(hidden)]
+    pub assume_remote: bool,
     /// Where named clients' keys and journals live. `None` refuses named clients.
     pub clients_dir: Option<PathBuf>,
     /// Named clients kept in memory at most; past it, a new name is refused until one idles.
@@ -85,13 +97,76 @@ pub struct HttpConfig {
     pub client_idle: Duration,
 }
 
+/// How an endpoint tells its clients apart; printed at start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// One account for every caller: names are refused (no per-client tokens, a bind other
+    /// than loopback).
+    Single,
+    /// Callers name themselves, unchecked: loopback, or the operator's explicit opt-out.
+    Named { loopback: bool },
+    /// Callers are told apart by their own tokens; with `open_names`, a name not in the clients
+    /// file is also accepted unchecked (loopback, or the operator's opt-out).
+    PerClient { open_names: bool, loopback: bool },
+}
+
+impl std::fmt::Display for Mode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Mode::Single => "single client (one account; client names refused without their own token)",
+            Mode::Named { loopback: true } => "named clients (loopback, unauthenticated)",
+            Mode::Named { loopback: false } => {
+                "named clients, UNAUTHENTICATED (--allow-unauthenticated-client-names)"
+            }
+            Mode::PerClient { open_names: false, .. } => "per-client tokens",
+            Mode::PerClient { open_names: true, loopback: true } => {
+                "per-client tokens (other names accepted unauthenticated: loopback)"
+            }
+            Mode::PerClient { open_names: true, loopback: false } => {
+                "per-client tokens, other names UNAUTHENTICATED (--allow-unauthenticated-client-names)"
+            }
+        })
+    }
+}
+
 impl HttpConfig {
+    fn loopback(&self) -> bool {
+        self.listen.ip().is_loopback() && !self.assume_remote
+    }
+
+    /// Whether a name no per-client token backs is accepted.
+    fn open_names(&self) -> bool {
+        self.loopback() || self.allow_unauthenticated_names
+    }
+
+    /// How this endpoint tells clients apart.
+    pub fn mode(&self) -> Mode {
+        let per_client = self.clients_file.is_some() || !self.clients.is_empty();
+        // Names without a per-client token reach the server only past the bearer check: with
+        // no token at all, or with the shared one.
+        let unauthenticated = self.open_names()
+            && (!per_client || self.token.as_deref().is_some_and(|t| !t.is_empty()));
+        match (per_client, unauthenticated) {
+            (true, open) => Mode::PerClient {
+                open_names: open,
+                loopback: self.loopback(),
+            },
+            (false, true) => Mode::Named {
+                loopback: self.loopback(),
+            },
+            (false, false) => Mode::Single,
+        }
+    }
+
     /// Defaults: no token, no named clients' directory, 256 clients, 30 minutes idle.
     pub fn new(listen: SocketAddr) -> Self {
         Self {
             listen,
             token: None,
             clients: Vec::new(),
+            clients_file: None,
+            allow_unauthenticated_names: false,
+            assume_remote: false,
             clients_dir: None,
             max_clients: 256,
             client_idle: IDLE,
@@ -122,9 +197,17 @@ struct Shared {
     /// The default client's state, used by every stateless (2026-07-28) request that names no
     /// client.
     modern: Arc<Session>,
-    token: Option<String>,
-    /// Per-client tokens and the client each names.
-    client_tokens: Vec<(String, String)>,
+    /// Every request must present a token: fixed at start, so emptying the clients file locks
+    /// clients out rather than opening the endpoint.
+    auth: bool,
+    /// The shared token's hash.
+    token: Option<Digest>,
+    /// Per-client tokens' hashes and the client each names.
+    client_tokens: RwLock<Vec<(Digest, String)>>,
+    /// The clients file to re-read when it changes, and the last version read.
+    file: Option<(ClientsFile, Mutex<Option<Stamp>>)>,
+    /// Accept names that no per-client token backs.
+    open_names: bool,
     clients: Option<Registry>,
     sessions: Mutex<HashMap<String, Arc<HttpSession>>>,
 }
@@ -136,14 +219,6 @@ pub async fn serve_http(
     http: HttpConfig,
     ready: impl FnOnce(SocketAddr),
 ) -> Result<(), String> {
-    let tokened = http.token.as_deref().is_some_and(|t| !t.is_empty()) || !http.clients.is_empty();
-    if !http.listen.ip().is_loopback() && !tokened {
-        return Err(format!(
-            "refusing to serve MCP on {} without a token: anyone who can reach it could trade \
-             this account. Set --http-token (or SHADOWBOOK_MCP_TOKEN), or bind 127.0.0.1",
-            http.listen
-        ));
-    }
     let shared = Arc::new(shared(cfg, &http)?);
     let app = router(shared);
     let listener = tokio::net::TcpListener::bind(http.listen)
@@ -154,19 +229,25 @@ pub async fn serve_http(
 }
 
 fn shared(cfg: McpConfig, http: &HttpConfig) -> Result<Shared, String> {
-    let mut seen = std::collections::HashSet::new();
-    for c in &http.clients {
-        if !crate::clients::valid_name(&c.name) {
-            return Err(format!("client name {:?}: {NAME_RULE}", c.name));
-        }
-        if c.token.is_empty() || Some(&c.token) == http.token.as_ref() || !seen.insert(&c.token) {
-            return Err(format!(
-                "client {}: every client needs its own non-empty token",
-                c.name
-            ));
-        }
+    let token = http.token.as_deref().filter(|t| !t.is_empty()).map(digest);
+    let auth = token.is_some() || !http.clients.is_empty() || http.clients_file.is_some();
+    if !http.loopback() && !auth {
+        return Err(format!(
+            "refusing to serve MCP on {} without a token: anyone who can reach it could trade \
+             this account. Give each agent its own token (`shadowbook mcp-clients add NAME`, then \
+             --http-clients), set --http-token (or SHADOWBOOK_MCP_TOKEN), or bind 127.0.0.1",
+            http.listen
+        ));
     }
-    if !http.clients.is_empty() && http.clients_dir.is_none() {
+    if http.clients_file.is_some() && !http.clients.is_empty() {
+        return Err("give clients in a clients file or in the config, not both".into());
+    }
+    let specs = match &http.clients_file {
+        Some(f) => f.load(&cfg.limits)?,
+        None => http.clients.clone(),
+    };
+    check_specs(&specs, token.as_ref())?;
+    if (http.clients_file.is_some() || !specs.is_empty()) && http.clients_dir.is_none() {
         return Err("clients with tokens need a clients directory".into());
     }
     // Built here, so a bad key fails at start rather than at the first request.
@@ -175,7 +256,7 @@ fn shared(cfg: McpConfig, http: &HttpConfig) -> Result<Shared, String> {
         Registry::new(
             Store::new(dir),
             cfg.clone(),
-            &http.clients,
+            &specs,
             http.max_clients,
             http.client_idle,
         )
@@ -183,15 +264,83 @@ fn shared(cfg: McpConfig, http: &HttpConfig) -> Result<Shared, String> {
     Ok(Shared {
         cfg,
         modern,
-        token: http.token.clone().filter(|t| !t.is_empty()),
-        client_tokens: http
-            .clients
-            .iter()
-            .map(|c| (c.token.clone(), c.name.clone()))
-            .collect(),
+        auth,
+        token,
+        client_tokens: RwLock::new(specs.iter().map(|c| (c.token, c.name.clone())).collect()),
+        file: http.clients_file.clone().map(|f| {
+            let stamp = f.stamp();
+            (f, Mutex::new(stamp))
+        }),
+        open_names: http.open_names(),
         clients,
         sessions: Mutex::new(HashMap::new()),
     })
+}
+
+fn check_specs(specs: &[ClientSpec], shared_token: Option<&Digest>) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for c in specs {
+        if !crate::clients::valid_name(&c.name) {
+            return Err(format!("client name {:?}: {NAME_RULE}", c.name));
+        }
+        if Some(&c.token) == shared_token || !seen.insert(c.token) {
+            return Err(format!(
+                "client {}: every client needs its own token, different from --http-token",
+                c.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Re-reads the clients file if it changed since the last read. A file that no longer parses
+/// leaves the clients as they were; a missing one removes them all.
+fn reload(shared: &Shared) {
+    let Some((file, last)) = &shared.file else {
+        return;
+    };
+    let mut last = last.lock().expect("stamp");
+    let now = file.stamp();
+    if now == *last {
+        return;
+    }
+    let specs = if now.is_none() {
+        eprintln!(
+            "shadowbook mcp: {} is gone; no per-client token is accepted until it is back",
+            file.path().display()
+        );
+        Vec::new()
+    } else {
+        match file
+            .load(&shared.cfg.limits)
+            .and_then(|s| check_specs(&s, shared.token.as_ref()).map(|()| s))
+        {
+            Ok(s) => s,
+            Err(e) => {
+                // Not stamped: re-read until it is fixed.
+                eprintln!("shadowbook mcp: keeping the previous clients: {e}");
+                return;
+            }
+        }
+    };
+    if file.too_open() {
+        eprintln!(
+            "shadowbook mcp: warning: {} can be read by other users (chmod 600 it)",
+            file.path().display()
+        );
+    }
+    *last = now;
+    if let Some(registry) = &shared.clients {
+        registry.set_limits(&specs);
+    }
+    eprintln!(
+        "shadowbook mcp: re-read {} ({} client{})",
+        file.path().display(),
+        specs.len(),
+        if specs.len() == 1 { "" } else { "s" }
+    );
+    *shared.client_tokens.write().expect("tokens") =
+        specs.into_iter().map(|c| (c.token, c.name)).collect();
 }
 
 fn router(shared: Arc<Shared>) -> Router {
@@ -214,23 +363,26 @@ fn rpc_status(status: StatusCode, code: i64, message: &str) -> Response {
 /// Bearer token and Origin checks shared by every method. Returns the client a per-client
 /// token names.
 fn guard(shared: &Shared, headers: &HeaderMap) -> Result<Option<String>, Box<Response>> {
-    if shared.token.is_some() || !shared.client_tokens.is_empty() {
+    reload(shared);
+    if shared.auth {
         let given = headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
             .unwrap_or("");
-        // Compared with every token, so the time taken does not say which one nearly matched.
+        // Hashes of equal length, compared with every token, so the time taken says nothing
+        // about which one nearly matched.
+        let given_hash = digest(given);
         let mut named = None;
         let mut ok = false;
-        for (token, name) in &shared.client_tokens {
-            if constant_time_eq(given.as_bytes(), token.as_bytes()) {
+        for (token, name) in shared.client_tokens.read().expect("tokens").iter() {
+            if same_digest(&given_hash, token) {
                 named = Some(name.clone());
                 ok = true;
             }
         }
         if let Some(token) = &shared.token {
-            ok |= constant_time_eq(given.as_bytes(), token.as_bytes());
+            ok |= same_digest(&given_hash, token);
         }
         if !ok || given.is_empty() {
             let mut r = rpc_status(
@@ -262,7 +414,10 @@ fn guard(shared: &Shared, headers: &HeaderMap) -> Result<Option<String>, Box<Res
 /// The client a request is from: the one its token names, else the one it names itself
 /// (`Shadowbook-Client` header or the `_meta` key), else `None`, the default client. A name
 /// that disagrees with the token is refused: a token's holder cannot act as another client.
+/// A name without its own token is refused when it is in the clients file, and on an endpoint
+/// that is not loopback unless the operator opted out.
 fn identify(
+    shared: &Shared,
     by_token: Option<String>,
     headers: &HeaderMap,
     msg: Option<&Value>,
@@ -308,13 +463,44 @@ fn identify(
         }
         return Ok(Some(name));
     }
-    match claimed {
-        Some(c) if !crate::clients::valid_name(&c) => refuse(
+    let Some(c) = claimed else {
+        return Ok(None);
+    };
+    if !crate::clients::valid_name(&c) {
+        return refuse(
             StatusCode::BAD_REQUEST,
             format!("client name {c:?}: {NAME_RULE}"),
-        ),
-        other => Ok(other),
+        );
     }
+    let forbid = |message: String| {
+        Err(Box::new(rpc_status(
+            StatusCode::FORBIDDEN,
+            -32001,
+            &message,
+        )))
+    };
+    if shared
+        .client_tokens
+        .read()
+        .expect("tokens")
+        .iter()
+        .any(|(_, n)| *n == c)
+    {
+        return forbid(format!(
+            "client {c} has its own token in the clients file: send it as \
+             Authorization: Bearer <token> (`shadowbook mcp-clients rotate {c}` issues a new one)"
+        ));
+    }
+    if !shared.open_names {
+        return forbid(format!(
+            "client {c} has no token of its own, and this endpoint is reachable from other \
+             machines, where a bare name would let anyone act as {c}. On the server run \
+             `shadowbook mcp-clients add {c}`, start `shadowbook mcp --http-clients <file>` (a \
+             running endpoint re-reads the file), and send the printed token as \
+             Authorization: Bearer <token>. Without a name, requests use the endpoint's own account"
+        ));
+    }
+    Ok(Some(c))
 }
 
 /// The state a client's requests act on.
@@ -364,10 +550,6 @@ fn loopback_origin(origin: &str) -> bool {
     matches!(host, "localhost" | "127.0.0.1" | "::1")
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
 fn new_session_id() -> Result<String, String> {
     let mut b = [0u8; 16];
     getrandom::fill(&mut b).map_err(|e| format!("no randomness: {e}"))?;
@@ -403,7 +585,7 @@ fn owned(
     headers: &HeaderMap,
     by_token: Option<String>,
 ) -> Result<Arc<HttpSession>, Box<Response>> {
-    let client = identify(by_token, headers, None)?;
+    let client = identify(shared, by_token, headers, None)?;
     let s = find(shared, headers)?;
     same_client(&s, client.as_deref())?;
     Ok(s)
@@ -452,7 +634,7 @@ async fn on_post(State(shared): State<Arc<Shared>>, headers: HeaderMap, body: By
         .get(VERSION_HEADER)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| MODERN_VERSIONS.contains(&v));
-    let client = match identify(by_token, &headers, Some(&msg)) {
+    let client = match identify(&shared, by_token, &headers, Some(&msg)) {
         Ok(c) => c,
         Err(r) => return *r,
     };

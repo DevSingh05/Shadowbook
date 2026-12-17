@@ -588,16 +588,8 @@ async fn a_token_names_its_client_and_a_claimed_name_cannot_override_it() {
     };
     let http = HttpConfig {
         clients: vec![
-            ClientSpec {
-                name: "alice".into(),
-                token: "token-alice-0123456789".into(),
-                limits: None,
-            },
-            ClientSpec {
-                name: "bob".into(),
-                token: "token-bob-0123456789".into(),
-                limits: Some(limited),
-            },
+            ClientSpec::new("alice", "token-alice-0123456789", None),
+            ClientSpec::new("bob", "token-bob-0123456789", Some(limited)),
         ],
         ..http_config(&dir)
     };
@@ -664,5 +656,426 @@ async fn a_token_names_its_client_and_a_claimed_name_cannot_override_it() {
         stranger.token = None;
         assert_eq!(stranger.send("tools/list", json!({})).await.0, 401);
     }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// One request as `name` (header, or `_meta` when `in_meta`) with `token`: `initialize` on the
+/// handshake era, `tools/call get_account` on the stateless one. Status, error message (if
+/// any) and the account address (if served).
+async fn try_as(
+    url: &str,
+    era: Era,
+    name: Option<&str>,
+    in_meta: bool,
+    token: Option<&str>,
+) -> (u16, String, Option<String>) {
+    let mut a = Agent {
+        http: reqwest::Client::new(),
+        url: url.to_string(),
+        era,
+        name: name.map(str::to_string),
+        in_meta,
+        token: token.map(str::to_string),
+        session: None,
+        next: 0,
+    };
+    if era == Era::Handshake {
+        let (status, r, session) = a
+            .send(
+                "initialize",
+                json!({"protocolVersion": "2025-11-25", "capabilities": {},
+                       "clientInfo": {"name": "test", "version": "0"}}),
+            )
+            .await;
+        if status != 200 {
+            return (
+                status,
+                r["error"]["message"].as_str().unwrap_or("").into(),
+                None,
+            );
+        }
+        a.session = session;
+    }
+    let (status, r, _) = a
+        .send(
+            "tools/call",
+            json!({"name": "get_account", "arguments": {}}),
+        )
+        .await;
+    if status != 200 {
+        return (
+            status,
+            r["error"]["message"].as_str().unwrap_or("").into(),
+            None,
+        );
+    }
+    let account: Value =
+        serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    (
+        200,
+        String::new(),
+        account["address"].as_str().map(str::to_string),
+    )
+}
+
+const SHARED: &str = "shared-token-0123456789";
+const ALICE: &str = "token-alice-0123456789";
+
+/// Every row of the policy: loopback or not, no token, the shared token, a clients file (and
+/// both), the opt-out; names in the header and in `_meta`; both protocol eras. The rules of a
+/// bind other than loopback are applied while listening on loopback (`assume_remote`): nothing
+/// here listens beyond this machine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn client_names_need_their_own_token_off_loopback() {
+    use sb_mcp::http::Mode;
+    let server = exchange().await;
+    let dir = temp_dir("policy");
+    let alice = || vec![ClientSpec::new("alice", ALICE, None)];
+    struct Case {
+        label: &'static str,
+        remote: bool,
+        shared: bool,
+        file: bool,
+        opt_out: bool,
+        mode: Mode,
+    }
+    let case = |label, remote, shared, file, opt_out, mode| Case {
+        label,
+        remote,
+        shared,
+        file,
+        opt_out,
+        mode,
+    };
+    let cases = [
+        case(
+            "loopback, no token",
+            false,
+            false,
+            false,
+            false,
+            Mode::Named { loopback: true },
+        ),
+        case(
+            "loopback, shared token",
+            false,
+            true,
+            false,
+            false,
+            Mode::Named { loopback: true },
+        ),
+        case(
+            "loopback, clients file",
+            false,
+            false,
+            true,
+            false,
+            Mode::PerClient {
+                open_names: false,
+                loopback: true,
+            },
+        ),
+        case(
+            "loopback, clients file + shared",
+            false,
+            true,
+            true,
+            false,
+            Mode::PerClient {
+                open_names: true,
+                loopback: true,
+            },
+        ),
+        case(
+            "remote, shared token",
+            true,
+            true,
+            false,
+            false,
+            Mode::Single,
+        ),
+        case(
+            "remote, clients file",
+            true,
+            false,
+            true,
+            false,
+            Mode::PerClient {
+                open_names: false,
+                loopback: false,
+            },
+        ),
+        case(
+            "remote, clients file + shared",
+            true,
+            true,
+            true,
+            false,
+            Mode::PerClient {
+                open_names: false,
+                loopback: false,
+            },
+        ),
+        case(
+            "remote, shared + opt-out",
+            true,
+            true,
+            false,
+            true,
+            Mode::Named { loopback: false },
+        ),
+        case(
+            "remote, clients file + shared + opt-out",
+            true,
+            true,
+            true,
+            true,
+            Mode::PerClient {
+                open_names: true,
+                loopback: false,
+            },
+        ),
+    ];
+    for c in cases {
+        let http = HttpConfig {
+            token: c.shared.then(|| SHARED.to_string()),
+            clients: if c.file { alice() } else { Vec::new() },
+            allow_unauthenticated_names: c.opt_out,
+            assume_remote: c.remote,
+            ..http_config(&dir.join(c.label.replace([' ', ',', '+'], "")))
+        };
+        assert_eq!(http.mode(), c.mode, "{}", c.label);
+        let url = start(mcp_config(&server), http).await;
+        // The token a caller without its own token holds.
+        let held = c.shared.then_some(SHARED);
+        // Names without a per-client token: accepted on loopback (if the bearer check lets
+        // them through at all) or with the opt-out; refused with directions otherwise.
+        let open = !c.remote || c.opt_out;
+        for era in [Era::Stateless, Era::Handshake] {
+            for in_meta in [false, true] {
+                let (status, msg, carol) = try_as(&url, era, Some("carol"), in_meta, held).await;
+                let at = format!("{} {era:?} in_meta={in_meta}: {msg}", c.label);
+                match (held.is_some() || !c.file, open) {
+                    (false, _) => assert_eq!(status, 401, "{at}"),
+                    (true, true) => {
+                        assert_eq!(status, 200, "{at}");
+                        // carol is her own account, not the endpoint's.
+                        let (_, _, default) = try_as(&url, era, None, false, held).await;
+                        assert_ne!(carol, default, "{at}");
+                    }
+                    (true, false) => {
+                        assert_eq!(status, 403, "{at}");
+                        assert!(msg.contains("shadowbook mcp-clients add carol"), "{at}");
+                        assert!(msg.contains("--http-clients"), "{at}");
+                        assert!(!msg.contains(SHARED), "{at}");
+                    }
+                }
+                if c.file {
+                    // alice's own token is alice, on every row.
+                    let (status, msg, _) =
+                        try_as(&url, era, Some("alice"), in_meta, Some(ALICE)).await;
+                    assert_eq!(status, 200, "{at} / alice: {msg}");
+                    // Her name without her token is refused on every row, loopback included.
+                    let (status, msg, _) = try_as(&url, era, Some("alice"), in_meta, held).await;
+                    let expect = if held.is_some() { 403 } else { 401 };
+                    assert_eq!(status, expect, "{at} / alice without her token: {msg}");
+                    if status == 403 {
+                        assert!(msg.contains("has its own token"), "{msg}");
+                        assert!(!msg.contains(ALICE) && !msg.contains(SHARED), "{msg}");
+                    }
+                }
+            }
+            // No name: the endpoint's own account, whenever the bearer check passes.
+            let (status, msg, _) = try_as(&url, era, None, false, held).await;
+            let expect = if held.is_some() || !c.file { 200 } else { 401 };
+            assert_eq!(status, expect, "{} {era:?} no name: {msg}", c.label);
+            if c.shared || c.file {
+                assert_eq!(
+                    try_as(&url, era, None, false, None).await.0,
+                    401,
+                    "{}",
+                    c.label
+                );
+            }
+        }
+    }
+
+    // Not loopback and no token at all: refused before anything is bound.
+    let err = serve_http(
+        mcp_config(&server),
+        HttpConfig {
+            assume_remote: true,
+            ..http_config(&dir)
+        },
+        |_| panic!("must not bind"),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.contains("without a token") && err.contains("mcp-clients add"),
+        "{err}"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// `add` writes a 0600 file holding only hashes; a running endpoint re-reads it, so a client
+/// added, rotated or dropped takes effect at the next request, with no restart. A rotated
+/// client keeps its account; its old token stops working.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn add_rotate_and_drop_take_effect_without_a_restart() {
+    use sb_mcp::clients::ClientsFile;
+    let server = exchange().await;
+    let dir = temp_dir("file");
+    let file = ClientsFile::new(dir.join("conf/mcp-clients.toml"));
+    let mut tokens: Vec<String> = ["alice", "bob", "carol"]
+        .iter()
+        .map(|n| file.add(n).unwrap())
+        .collect();
+    assert!(tokens.iter().all(|t| t.len() == 64), "{tokens:?}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(file.path()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+        assert!(!file.too_open());
+    }
+    let text = std::fs::read_to_string(file.path()).unwrap();
+    for t in &tokens {
+        assert!(!text.contains(t.as_str()), "the file holds a token: {text}");
+    }
+    assert_eq!(text.matches("token_sha256 = ").count(), 3, "{text}");
+    assert!(file.add("alice").unwrap_err().contains("rotate alice"));
+    assert!(file.add("no spaces").is_err());
+    assert!(
+        file.rotate("nobody")
+            .unwrap_err()
+            .contains("mcp-clients add nobody")
+    );
+
+    // An operator's hand-written limit on bob survives rotations of others.
+    let mut text = std::fs::read_to_string(file.path()).unwrap();
+    text = text.replace(
+        "[clients.bob]\n",
+        "[clients.bob]\n# bob trades small\nmax_order_notional = 50\n",
+    );
+    std::fs::write(file.path(), &text).unwrap();
+
+    let http = HttpConfig {
+        clients_file: Some(file.clone()),
+        assume_remote: true,
+        ..http_config(&dir.join("keys"))
+    };
+    let url = start(mcp_config(&server), http).await;
+    let mut addresses = Vec::new();
+    for t in &tokens {
+        let (status, msg, a) = try_as(&url, Era::Stateless, None, false, Some(t)).await;
+        assert_eq!(status, 200, "{msg}");
+        addresses.push(a.unwrap());
+    }
+    assert_eq!(addresses.iter().collect::<BTreeSet<_>>().len(), 3);
+
+    for era in [Era::Stateless, Era::Handshake] {
+        // A handshake session opened with the old token, kept across the rotation.
+        let old = file.names().unwrap();
+        assert_eq!(old, ["alice", "bob", "carol"]);
+        let before = file.stamp();
+        let mut open = Agent::with(&url, Era::Handshake, None, false, Some(&tokens[0])).await;
+        let new = file.rotate("alice").unwrap();
+        assert_ne!(file.stamp(), before);
+        assert_ne!(new, tokens[0]);
+        let (status, _, _) = try_as(&url, era, None, false, Some(&tokens[0])).await;
+        assert_eq!(status, 401, "{era:?}: the old token still works");
+        assert_eq!(open.send("tools/list", json!({})).await.0, 401, "{era:?}");
+        let (status, msg, a) = try_as(&url, era, Some("alice"), false, Some(&new)).await;
+        assert_eq!(status, 200, "{msg}");
+        assert_eq!(
+            a.as_deref(),
+            Some(addresses[0].as_str()),
+            "rotation kept her account"
+        );
+        // The other clients' tokens are untouched.
+        assert_eq!(
+            try_as(&url, era, None, false, Some(&tokens[2])).await.0,
+            200
+        );
+        let text = std::fs::read_to_string(file.path()).unwrap();
+        assert!(
+            text.contains("# bob trades small\nmax_order_notional = 50"),
+            "{text}"
+        );
+        assert_eq!(text.matches("token_sha256 = ").count(), 3, "{text}");
+        // The next era rotates again, from this token.
+        tokens[0] = new;
+    }
+
+    // bob's limit came from the file.
+    let mut bob = Agent::with(&url, Era::Stateless, None, false, Some(&tokens[1])).await;
+    let (_, r, _) = bob
+        .send(
+            "tools/call",
+            json!({"name": "place_order",
+                   "arguments": {"coin": "BTC", "side": "buy", "size": "0.01"}}),
+        )
+        .await;
+    assert!(
+        r["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("max_order_notional"),
+        "{r}"
+    );
+
+    // Added while running: served at once, its own account.
+    let dave = file.add("dave").unwrap();
+    let (status, msg, a) = try_as(&url, Era::Handshake, None, false, Some(&dave)).await;
+    assert_eq!(status, 200, "{msg}");
+    assert!(!addresses.contains(&a.unwrap()));
+
+    // A file that no longer parses keeps the clients as they were; fixed, it is read again.
+    let good = std::fs::read_to_string(file.path()).unwrap();
+    std::fs::write(
+        file.path(),
+        format!("{good}\n[clients.eve\ntoken = \"{SHARED}\"\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        try_as(&url, Era::Stateless, None, false, Some(&dave))
+            .await
+            .0,
+        200
+    );
+    std::fs::write(file.path(), &good).unwrap();
+
+    // Dropped: refused at the next request.
+    assert!(file.drop_client("bob").unwrap());
+    assert!(!file.drop_client("bob").unwrap());
+    assert_eq!(
+        try_as(&url, Era::Stateless, None, false, Some(&tokens[1]))
+            .await
+            .0,
+        401
+    );
+    assert_eq!(
+        try_as(&url, Era::Stateless, None, false, Some(&tokens[2]))
+            .await
+            .0,
+        200
+    );
+
+    // The file gone: every per-client token is refused, and the endpoint does not fall open.
+    std::fs::rename(file.path(), dir.join("moved.toml")).unwrap();
+    assert_eq!(
+        try_as(&url, Era::Stateless, None, false, Some(&tokens[2]))
+            .await
+            .0,
+        401
+    );
+    assert_eq!(try_as(&url, Era::Stateless, None, false, None).await.0, 401);
+    assert_eq!(
+        try_as(&url, Era::Stateless, Some("carol"), false, None)
+            .await
+            .0,
+        401
+    );
     std::fs::remove_dir_all(&dir).ok();
 }

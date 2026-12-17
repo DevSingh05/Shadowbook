@@ -13,7 +13,7 @@ Over HTTP, give each agent a name and it gets its own paper account and state on
 "headers": { "Shadowbook-Client": "alice" }
 ```
 
-You can instead give each agent its own token in a clients file (`--http-clients`) and send `Authorization: Bearer <its token>`; then the token names the agent. An agent that sends neither is the endpoint's default client and trades the `--key-file` account, as before. A name alone is not a security boundary. The details, and the operator's setup for N agents, are in [the MCP quickstart](mcp.md#many-agents-on-one-endpoint).
+A bare name like this works on a loopback endpoint. On any other address, give each agent its own token instead (`shadowbook mcp-clients add alice`, then `--http-clients`) and send `Authorization: Bearer <its token>`; the token names the agent, and a bare name there is refused with 403. An agent that sends neither is the endpoint's default client and trades the `--key-file` account, as before. The details, and the operator's setup for N agents, are in [the MCP quickstart](mcp.md#many-agents-on-one-endpoint).
 
 The HTTP server binds loopback unless told otherwise. It refuses any other address unless you set a bearer token:
 
