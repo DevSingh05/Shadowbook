@@ -31,19 +31,43 @@ has one.
 | Group | Tools |
 |---|---|
 | Market | `get_market` (mark, mid, oracle, funding, OI, size decimals, max leverage, top of book), `list_markets` (sorted by volume, funding or OI), `get_recent_trades`, `get_candles`, `get_funding_history` |
+| Analysis | `get_indicators` (SMA 20/50/200, EMA 12/26, MACD 12/26/9, RSI 14, ATR 14, Bollinger 20/2 with %B, range position and a plain reading, from closed candles), `get_book_summary` (spread in bps, microprice, resting size and USDC within bands around the mid with the bid/ask imbalance of each) |
 | Leaderboard | `leaderboard` (every paper account on the server ranked by PnL, ROI, volume or account value over a day, week, month or all time, and this account's place; deposits are not PnL) |
 | Prediction markets | `list_outcomes` (HIP-4 outcomes as plain questions, e.g. "Will BTC be at or above 44736 at 2026-12-17 06:00 UTC?", with the Yes and No coins, each side's mid and the implied probability; filter by `query` or `underlying`) |
 | Before trading | `estimate_fill` (average and worst price, slippage in bps from walking the live book), `preview_order` (the exact wire order, fee, taker or maker, size resting ahead, which limit would block it; sends nothing) |
 | Orders | `place_order` (limit, market, `size_usd`, `cloid`, `take_profit`/`stop_loss` bracket, or a stop/take-profit trigger with `trigger_px`), `modify_order` (cancel-and-replace: new oid, back of the queue, legs move with it), `cancel_order` (by oid or cloid), `cancel_all`, `schedule_cancel` (dead man's switch) |
 | Positions | `close_position` (all or a fraction), `set_position_tpsl`, `place_trailing_stop` (follows the best mark; protects the whole position by default), `place_twap` / `cancel_twap` (work a large order over 5 min to 7 days), `set_leverage`, `update_isolated_margin`, `close_all` (needs `confirm: true`) |
-| Account | `get_account` (with spot USDC and outcome shares), `transfer_usdc` (perp to spot and back), `get_open_orders`, `get_order_status`, `get_user_fills`, `get_my_funding`, `get_performance` (PnL, fees, volume, maker share, win rate) |
+| Account | `get_account` (with spot USDC and outcome shares), `transfer_usdc` (perp to spot and back), `get_open_orders`, `get_order_status`, `get_order_history` (every order in its latest state), `get_user_fills` (by coin and hours, with closed PnL, fee and net totals), `get_my_funding` (with totals per coin) |
+| Results | `get_performance` (PnL, fees, volume, maker share, win rate, average and largest win and loss, profit factor, and from the equity curve the return, max drawdown and hourly Sharpe), `get_portfolio_history` (account value and trading PnL over a day, week, month or all time, sampled every 15 minutes; deposits and transfers are not PnL) |
+| Sub-accounts | `create_sub_account`, `list_sub_accounts`, `sub_account_transfer` (USDC between master and a sub-account), `use_account` (every tool then reads and trades that sub-account; `master` switches back) |
 | Waiting | `wait_for` (an order leaving the book, or the mid reaching a price, up to 120 s) |
 | Paper only | `paper_fund_account`, `paper_reset_account` (needs `confirm: true`), `paper_queue_position` (size ahead of each resting order; exact with `--order-level-url`) |
 | Safety | `get_risk_limits`, `challenge_status` (the operator's challenge rules on this account: equity, daily loss, drawdown, locked, breach; read-only), `halt_trading` (kill switch: cancels everything and refuses new risk until the MCP server restarts) |
-| Notes | `session_annotate`, shown by `shadowbook scope` and `report` |
+| Journal | `session_annotate` (why: linked to the next order placed, to `oid`, or to none with `link: false`; `tags`), `get_journal` (each order's fills rolled into one trade next to its notes) |
 
 Every answer carries `"paper": true`. A rejected order is a tool error with Hyperliquid's own
 message, e.g. `rejected: "Order price cannot be more than 80% away from the reference price"`.
+An order the operator's limits refuse is a tool error starting `blocked by risk limits:` that
+names the limit and what would pass, e.g. `order notional 865.3 USDC is over max_order_notional
+100; at 86530 the largest allowed size is 0.00115 BTC (or size_usd up to 100)`.
+
+## Resources and prompts
+
+Besides tools, the server offers three resources a client can attach to the conversation:
+`shadowbook://rules` (how the venue behaves, the operator's limits, the error formats and the
+coin, price and size conventions), `shadowbook://account` (as `get_account`) and
+`shadowbook://journal` (as `get_journal`). Two prompts: `trade_plan` (argument `coin`, optional
+`budget_usd`: research, decide, write down why, trade with a stop and target) and
+`session_review` (performance, equity curve and journal, and what to change).
+
+## Journal
+
+Call `session_annotate` before the order it explains: the note is linked to the next order the
+session places (or give `oid`, or `link: false` for a decision not to trade). `get_journal` then
+shows each order's fills as one trade (size, average price, closed PnL, fees, maker or taker)
+with its notes, and the notes about no trade. Notes are kept in the MCP session and, when the
+server records, in the session file for `shadowbook scope`; with `--no-record` they stay in the
+journal only (the answer says `inRecording: false`).
 
 ## Limits the agent cannot change
 

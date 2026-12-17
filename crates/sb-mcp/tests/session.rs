@@ -193,7 +193,7 @@ async fn mistakes_come_back_as_readable_tool_errors() {
         .unwrap();
     assert_eq!(reply["error"]["code"], -32602);
     let reply = s
-        .handle(&json!({"jsonrpc": "2.0", "id": 3, "method": "resources/list"}))
+        .handle(&json!({"jsonrpc": "2.0", "id": 3, "method": "sampling/createMessage"}))
         .await
         .unwrap();
     assert_eq!(reply["error"]["code"], -32601);
@@ -254,7 +254,7 @@ async fn speaks_mcp_over_a_byte_stream() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 37, "{names:?}");
+    assert_eq!(names.len(), 46, "{names:?}");
     assert!(names.contains(&"place_order") && names.contains(&"paper_queue_position"));
 
     // End of input ends the server.
@@ -1032,5 +1032,393 @@ async fn leaderboard_ranks_accounts_and_marks_this_one() {
     let mine = ok(&b, "leaderboard", json!({"window": "day"})).await;
     assert_eq!(mine["you"]["pnl"], "0.0", "{mine}");
     assert_eq!(mine["window"], "day");
+    server.shutdown().await.expect("server stops");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_journal_puts_each_note_next_to_the_trade_it_explains() {
+    let server = server().await;
+    let s = session(&server, 0x4d);
+    // A note before the order links to the next order placed.
+    let note = ok(
+        &s,
+        "session_annotate",
+        json!({"text": "breakout above the range", "tags": ["breakout"]}),
+    )
+    .await;
+    assert_eq!(note["linksTo"], "the next order you place", "{note}");
+    let filled = ok(
+        &s,
+        "place_order",
+        json!({"coin": "BTC", "side": "buy", "size": "0.002"}),
+    )
+    .await;
+    assert!(
+        filled["journal"].as_str().unwrap().contains("linked 1"),
+        "{filled}"
+    );
+    let oid = statuses(&filled)[0]["filled"]["oid"].as_u64().unwrap();
+    ok(
+        &s,
+        "session_annotate",
+        json!({"text": "no second entry: spread too wide", "link": false}),
+    )
+    .await;
+    // A resting order explained after the fact, by oid, then canceled.
+    let mid: f64 = ok(&s, "get_market", json!({"coin": "BTC"})).await["midPx"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let rest = ok(
+        &s,
+        "place_order",
+        json!({"coin": "BTC", "side": "buy", "size": "0.001", "price": format!("{}", (mid * 0.9).round())}),
+    )
+    .await;
+    let rest_oid = statuses(&rest)[0]["resting"]["oid"].as_u64().unwrap();
+    ok(
+        &s,
+        "session_annotate",
+        json!({"text": "bid for a flush", "oid": rest_oid}),
+    )
+    .await;
+    ok(&s, "cancel_order", json!({"coin": "BTC", "oid": rest_oid})).await;
+    ok(&s, "close_position", json!({"coin": "BTC"})).await;
+
+    let j = ok(&s, "get_journal", json!({})).await;
+    assert_eq!(j["summary"]["trades"], 2, "{j}");
+    assert_eq!(j["summary"]["withNotes"], 1, "{j}");
+    let entry = j["trades"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["oid"] == oid)
+        .unwrap_or_else(|| panic!("{j}"));
+    assert_eq!(entry["notes"][0]["text"], "breakout above the range", "{j}");
+    assert_eq!(entry["notes"][0]["tags"][0], "breakout");
+    assert_eq!(entry["size"], "0.002");
+    assert_eq!(entry["liquidity"], "taker");
+    // The close came first in the list (newest first) and has no note.
+    assert_eq!(j["trades"][0]["dir"], "Close Long", "{j}");
+    assert!(j["trades"][0]["notes"].as_array().unwrap().is_empty());
+    let other: Vec<&str> = j["otherNotes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        other,
+        ["no second entry: spread too wide", "bid for a flush"],
+        "{j}"
+    );
+
+    // Fills come with totals; order history has the fills and the cancel.
+    let fills = ok(
+        &s,
+        "get_user_fills",
+        json!({"coin": "BTC", "hours": 1, "limit": 1}),
+    )
+    .await;
+    assert_eq!(fills["matched"], 2, "{fills}");
+    assert_eq!(fills["fills"].as_array().unwrap().len(), 1);
+    let fees: f64 = fills["totals"]["fees"].as_str().unwrap().parse().unwrap();
+    let pnl: f64 = fills["totals"]["closedPnl"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let net: f64 = fills["totals"]["net"].as_str().unwrap().parse().unwrap();
+    assert!(fees > 0.0 && (pnl - fees - net).abs() < 1e-9, "{fills}");
+    let none = ok(&s, "get_user_fills", json!({"coin": "ETH"})).await;
+    assert_eq!(none["matched"], 0);
+    let hist = ok(&s, "get_order_history", json!({})).await;
+    assert_eq!(hist["matched"], 3, "{hist}");
+    let canceled = ok(&s, "get_order_history", json!({"status": "canceled"})).await;
+    assert_eq!(canceled["orders"][0]["oid"], rest_oid, "{canceled}");
+    assert_eq!(canceled["orders"][0]["side"], "buy");
+    let funding = ok(&s, "get_my_funding", json!({})).await;
+    assert!(
+        funding["byCoin"].is_array() && funding["totalUsdc"].is_string(),
+        "{funding}"
+    );
+
+    // The performance report carries the win/loss numbers and the curve.
+    let perf = ok(&s, "get_performance", json!({})).await;
+    assert!(perf["largestLoss"].is_string(), "{perf}");
+    assert!(perf["curve"]["maxDrawdown"].is_number(), "{perf}");
+    server.shutdown().await.expect("server stops");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn indicators_book_summary_and_equity_curve() {
+    let server = server().await;
+    let s = session(&server, 0x4e);
+    let ind = ok(
+        &s,
+        "get_indicators",
+        json!({"coin": "BTC", "interval": "1m"}),
+    )
+    .await;
+    assert!(ind["closedCandles"].as_u64().unwrap() >= 2, "{ind}");
+    assert!(ind["lastClose"].is_number(), "{ind}");
+    assert!(ind["read"].is_array(), "{ind}");
+    let (v, err) = call(
+        &s,
+        "get_indicators",
+        json!({"coin": "BTC", "interval": "7m"}),
+    )
+    .await;
+    assert!(err && v.as_str().unwrap().contains("interval"), "{v}");
+
+    let book = ok(
+        &s,
+        "get_book_summary",
+        json!({"coin": "BTC", "bands_bps": [5, 1000]}),
+    )
+    .await;
+    let bid: f64 = book["bestBid"].as_str().unwrap().parse().unwrap();
+    let ask: f64 = book["bestAsk"].as_str().unwrap().parse().unwrap();
+    let micro: f64 = book["microprice"].as_str().unwrap().parse().unwrap();
+    assert!(bid < ask && bid <= micro && micro <= ask, "{book}");
+    let bands = book["bands"].as_array().unwrap();
+    assert_eq!(bands.len(), 2);
+    let usd = |b: &Value, k: &str| b[k].as_str().unwrap().parse::<f64>().unwrap();
+    assert!(
+        usd(&bands[1], "bidUsd") >= usd(&bands[0], "bidUsd"),
+        "{book}"
+    );
+    let imb: f64 = bands[0]["imbalance"].as_str().unwrap().parse().unwrap();
+    assert!((-1.0..=1.0).contains(&imb), "{book}");
+    // 20 visible levels do not reach 10% from the mid.
+    assert_eq!(bands[1]["visibleBookShorter"], true, "{book}");
+    let (v, err) = call(
+        &s,
+        "get_book_summary",
+        json!({"coin": "BTC", "bands_bps": [0]}),
+    )
+    .await;
+    assert!(err && v.as_str().unwrap().contains("bands_bps"), "{v}");
+
+    ok(
+        &s,
+        "place_order",
+        json!({"coin": "BTC", "side": "buy", "size": "0.002"}),
+    )
+    .await;
+    let curve = ok(&s, "get_portfolio_history", json!({"window": "allTime"})).await;
+    assert!(curve["samples"].as_u64().unwrap() >= 1, "{curve}");
+    assert_eq!(curve["columns"], json!(["t", "accountValue", "pnl"]));
+    assert!(curve["stats"]["maxDrawdown"].is_number(), "{curve}");
+    let (v, err) = call(&s, "get_portfolio_history", json!({"window": "year"})).await;
+    assert!(err && v.as_str().unwrap().contains("window"), "{v}");
+    server.shutdown().await.expect("server stops");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_account_is_created_funded_and_traded_on_its_own() {
+    let server = server().await;
+    let s = session(&server, 0x4f);
+    let (v, err) = call(&s, "use_account", json!({"account": "scalper"})).await;
+    assert!(
+        err && v.as_str().unwrap().contains("create_sub_account"),
+        "{v}"
+    );
+    let made = ok(&s, "create_sub_account", json!({"name": "scalper"})).await;
+    let sub = made["address"].as_str().unwrap().to_lowercase();
+    let moved = ok(
+        &s,
+        "sub_account_transfer",
+        json!({"sub_account": "Scalper", "amount": "1000", "to": "sub"}),
+    )
+    .await;
+    assert_eq!(moved["to"], "scalper", "{moved}");
+    let listed = ok(&s, "list_sub_accounts", json!({})).await;
+    assert_eq!(
+        listed["subAccounts"][0]["address"],
+        sub.as_str(),
+        "{listed}"
+    );
+    assert_eq!(
+        listed["subAccounts"][0]["accountValue"], "1000.0",
+        "{listed}"
+    );
+    assert_eq!(listed["activeAccount"], "master");
+
+    let used = ok(&s, "use_account", json!({"account": "scalper"})).await;
+    assert_eq!(used["address"], sub.as_str());
+    ok(
+        &s,
+        "place_order",
+        json!({"coin": "BTC", "side": "buy", "size": "0.002"}),
+    )
+    .await;
+    let acct = ok(&s, "get_account", json!({})).await;
+    assert_eq!(acct["address"], sub.as_str(), "{acct}");
+    assert_eq!(acct["positions"][0]["szi"], "0.002", "{acct}");
+    let fills = ok(&s, "get_user_fills", json!({})).await;
+    assert_eq!(fills["matched"], 1, "{fills}");
+    // The sub-account's perp USDC can go to its spot balance too.
+    ok(&s, "transfer_usdc", json!({"amount": "10", "to": "spot"})).await;
+    let listed = ok(&s, "list_sub_accounts", json!({})).await;
+    assert_eq!(listed["subAccounts"][0]["active"], true, "{listed}");
+    assert_eq!(
+        listed["subAccounts"][0]["spotUsdc"]
+            .as_str()
+            .unwrap()
+            .parse::<f64>()
+            .unwrap(),
+        10.0,
+        "{listed}"
+    );
+
+    ok(&s, "use_account", json!({"account": "master"})).await;
+    let master = ok(&s, "get_account", json!({})).await;
+    assert_eq!(master["address"], s.address());
+    assert!(
+        master["positions"].as_array().unwrap().is_empty(),
+        "{master}"
+    );
+    let (v, err) = call(
+        &s,
+        "sub_account_transfer",
+        json!({"sub_account": "nope", "amount": "1", "to": "sub"}),
+    )
+    .await;
+    assert!(err && v.as_str().unwrap().contains("scalper"), "{v}");
+    server.shutdown().await.expect("server stops");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resources_and_prompts_and_guardrails_that_say_what_fits() {
+    let server = server().await;
+    let s = Session::new(McpConfig {
+        url: format!("http://{}", server.local_addr()),
+        key: [0x50; 32],
+        admin_token: None,
+        limits: sb_mcp::RiskLimits {
+            max_order_notional: Some("100".parse().unwrap()),
+            max_position_notional: Some("150".parse().unwrap()),
+            ..Default::default()
+        },
+    })
+    .unwrap();
+    let rpc = |id: u64, method: &str, params: Value| json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+    let init = s
+        .handle(&rpc(
+            1,
+            "initialize",
+            json!({"protocolVersion": "2025-06-18"}),
+        ))
+        .await
+        .unwrap();
+    assert!(
+        init["result"]["capabilities"]["resources"].is_object(),
+        "{init}"
+    );
+    assert!(init["result"]["capabilities"]["prompts"].is_object());
+    let list = s
+        .handle(&rpc(2, "resources/list", json!({})))
+        .await
+        .unwrap();
+    let uris: Vec<&str> = list["result"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["uri"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        uris,
+        [
+            "shadowbook://rules",
+            "shadowbook://account",
+            "shadowbook://journal"
+        ]
+    );
+    let rules = s
+        .handle(&rpc(
+            3,
+            "resources/read",
+            json!({"uri": "shadowbook://rules"}),
+        ))
+        .await
+        .unwrap();
+    let text = rules["result"]["contents"][0]["text"].as_str().unwrap();
+    assert!(text.contains("max order notional (USDC): 100"), "{text}");
+    let account = s
+        .handle(&rpc(
+            4,
+            "resources/read",
+            json!({"uri": "shadowbook://account"}),
+        ))
+        .await
+        .unwrap();
+    let account: Value =
+        serde_json::from_str(account["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(account["address"], s.address());
+    let missing = s
+        .handle(&rpc(
+            5,
+            "resources/read",
+            json!({"uri": "shadowbook://nope"}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(missing["error"]["code"], -32002);
+    let prompts = s.handle(&rpc(6, "prompts/list", json!({}))).await.unwrap();
+    assert_eq!(prompts["result"]["prompts"].as_array().unwrap().len(), 2);
+    let plan = s
+        .handle(&rpc(
+            7,
+            "prompts/get",
+            json!({"name": "trade_plan", "arguments": {"coin": "ETH"}}),
+        ))
+        .await
+        .unwrap();
+    let text = plan["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .unwrap();
+    assert!(text.contains("paper trade in ETH"), "{plan}");
+    let bad = s
+        .handle(&rpc(8, "prompts/get", json!({"name": "trade_plan"})))
+        .await
+        .unwrap();
+    assert_eq!(bad["error"]["code"], -32602);
+
+    // A refused order says the largest size that would pass, and that size passes.
+    let (v, err) = call(
+        &s,
+        "place_order",
+        json!({"coin": "BTC", "side": "buy", "size": "0.01", "slippage": 0.005}),
+    )
+    .await;
+    let msg = v.as_str().unwrap();
+    assert!(err && msg.contains("largest allowed size is"), "{v}");
+    let fits = msg
+        .split("largest allowed size is ")
+        .nth(1)
+        .unwrap()
+        .split(' ')
+        .next()
+        .unwrap()
+        .to_string();
+    ok(
+        &s,
+        "place_order",
+        json!({"coin": "BTC", "side": "buy", "size": fits, "slippage": 0.005}),
+    )
+    .await;
+    let (v, _) = call(
+        &s,
+        "place_order",
+        json!({"coin": "BTC", "side": "buy", "size": fits, "slippage": 0.005}),
+    )
+    .await;
+    assert!(
+        v.as_str().unwrap().contains("max_position_notional")
+            && v.as_str().unwrap().contains("this order may be at most"),
+        "{v}"
+    );
     server.shutdown().await.expect("server stops");
 }
