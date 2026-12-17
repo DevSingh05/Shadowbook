@@ -290,7 +290,7 @@ github.com/lalalune/hyperliquid-source, `research/work-items/RE-004-order-band-g
 is measured from the order price above the reference, so the upper edge is **5×** (inclusive) and
 the lower edge 0.2× (strict).
 
-**Only the aggressive side is bounded.** Live open orders (`frontendOpenOrders` of about 1,800
+**Only the aggressive side is bounded.** Live open orders (`frontendOpenOrders` of about 1,790
 leaderboard accounts, `historicalOrders`, and `candleSnapshot` at each order's timestamp,
 2026-12-16) show passive orders far past both edges, from accounts with `userRole` `user` that are
 not on the exemption list:
