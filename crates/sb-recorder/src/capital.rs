@@ -198,6 +198,11 @@ impl SessionCapital {
             .unwrap_or_default()
     }
 
+    /// The highest request id with a flow still waiting for its result.
+    pub fn max_pending_request_id(&self) -> Option<u64> {
+        self.pending.keys().next_back().copied()
+    }
+
     /// Volume traded since the ledger started (the server keeps it across restarts in its
     /// snapshot) or the account was reset: `(every fill, perp fills)`, each fill's `px × sz`
     /// rounded down to the cent, taker and maker alike.

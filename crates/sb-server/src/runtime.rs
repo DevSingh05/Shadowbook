@@ -137,6 +137,7 @@ pub struct Runtime {
     notes: broadcast::Sender<MarketNote>,
     feed_ended: Arc<AtomicBool>,
     recording: Option<RecordingInfo>,
+    next_id: Arc<AtomicU64>,
 }
 
 impl Runtime {
@@ -148,7 +149,15 @@ impl Runtime {
         latency: Latency,
         recorder: Option<Recorder>,
     ) -> Self {
-        Self::spawn_with_strategy(engine, events, latency, recorder, None, None, None)
+        Self::spawn_with_strategy(
+            engine,
+            events,
+            latency,
+            recorder,
+            None,
+            None,
+            crate::Restored::default(),
+        )
     }
 
     pub(crate) fn spawn_with_strategy(
@@ -158,7 +167,7 @@ impl Runtime {
         recorder: Option<Recorder>,
         strategy: Option<SteppedReplay>,
         tape: Option<Arc<Tape>>,
-        saved: Option<crate::PortfolioState>,
+        restored: crate::Restored,
     ) -> Self {
         let (tx, rx) = mpsc::channel(1024);
         let (effects, _) = broadcast::channel(4096);
@@ -170,10 +179,23 @@ impl Runtime {
         });
         // A snapshot's ledger and history continue; otherwise both start from the engine as it
         // is (accounts restored from an older snapshot count from their value now).
-        let (capital, portfolio) = match saved {
+        let (capital, portfolio) = match restored.portfolio {
             Some(s) => (s.capital, s.history),
             None => (SessionCapital::new(&engine), PortfolioHistory::default()),
         };
+        // Request ids never repeat: above the saved counter and above every command still in
+        // flight in the engine or the ledger (a snapshot from before the counter was saved).
+        let first_id = [
+            Some(restored.next_request_id),
+            engine.max_pending_request_id().map(|i| i + 1),
+            capital.max_pending_request_id().map(|i| i + 1),
+        ]
+        .into_iter()
+        .flatten()
+        .max()
+        .unwrap_or(1)
+        .max(1);
+        let next_id = Arc::new(AtomicU64::new(first_id));
         let task = Task {
             strategy,
             tape,
@@ -185,7 +207,7 @@ impl Runtime {
             engine,
             latency,
             pending: HashMap::new(),
-            next_id: AtomicU64::new(1),
+            next_id: next_id.clone(),
             effects: effects.clone(),
             notes: notes.clone(),
         };
@@ -196,7 +218,14 @@ impl Runtime {
             notes,
             feed_ended,
             recording,
+            next_id,
         }
+    }
+
+    /// The request id the next command will get. Every id handed out so far is lower, so a
+    /// snapshot that saves this after reading the engine never lets an id repeat.
+    pub fn next_request_id(&self) -> u64 {
+        self.next_id.load(Ordering::SeqCst)
     }
 
     /// Advance a strategy replay to an absolute exchange time or to the next book.
@@ -366,7 +395,7 @@ struct Task {
     engine: Engine,
     latency: Latency,
     pending: HashMap<u64, oneshot::Sender<CommandOutcome>>,
-    next_id: AtomicU64,
+    next_id: Arc<AtomicU64>,
     effects: broadcast::Sender<Arc<EffectBatch>>,
     notes: broadcast::Sender<MarketNote>,
 }
@@ -550,7 +579,7 @@ impl Task {
                 immediate,
                 reply,
             } => {
-                let request_id = self.next_id.fetch_add(1, Ordering::Relaxed);
+                let request_id = self.next_id.fetch_add(1, Ordering::SeqCst);
                 self.pending.insert(request_id, reply);
                 let now = self.engine.now();
                 let apply_at = if immediate {

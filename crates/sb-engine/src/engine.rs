@@ -816,6 +816,12 @@ impl Engine {
         self.pending.len()
     }
 
+    /// The highest request id among the commands still waiting, so a caller that numbers
+    /// commands can carry on above it (after a restart from a snapshot, say).
+    pub fn max_pending_request_id(&self) -> Option<u64> {
+        self.pending.iter().map(|(_, s)| s.request_id).max()
+    }
+
     // ---------------------------------------------------------------------------------------
     // Time
     // ---------------------------------------------------------------------------------------

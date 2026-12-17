@@ -94,6 +94,20 @@ struct Snapshot {
     registry: Registry,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     portfolio: Option<PortfolioState>,
+    /// The request id the next command gets, so ids never repeat across a restart (a command
+    /// still in flight keeps its id). Older snapshots have none: the runtime then starts above
+    /// the highest id still in flight.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next_request_id: Option<u64>,
+}
+
+/// What a snapshot hands the engine task besides the engine.
+#[derive(Default)]
+pub(crate) struct Restored {
+    /// The ledger and history, when the snapshot has them.
+    pub portfolio: Option<PortfolioState>,
+    /// The saved request-id counter (0 when there is none).
+    pub next_request_id: u64,
 }
 
 /// What `portfolio` and the leaderboard are computed from, outside the engine (recordings and
@@ -208,7 +222,7 @@ impl Server {
             }
             None => None,
         };
-        let (engine, registry, saved_portfolio) = match snapshot {
+        let (engine, registry, saved_portfolio, next_request_id) = match snapshot {
             Some(s) => {
                 let mut engine = s.engine;
                 let base = engine.config().clone();
@@ -225,12 +239,18 @@ impl Server {
                     accounts = engine.account_addresses().len(),
                     "loaded snapshot"
                 );
-                (engine, s.registry, s.portfolio)
+                (
+                    engine,
+                    s.registry,
+                    s.portfolio,
+                    s.next_request_id.unwrap_or(0),
+                )
             }
             None => (
                 Engine::new(engine_config(&cfg, EngineConfig::default())),
                 Registry::default(),
                 None,
+                0,
             ),
         };
 
@@ -286,7 +306,10 @@ impl Server {
             recorder,
             strategy,
             market.tape().cloned(),
-            saved_portfolio,
+            Restored {
+                portfolio: saved_portfolio,
+                next_request_id,
+            },
         );
         if stepped {
             rt.apply(sb_recorder::Input::Event(MarketEvent::Meta {
@@ -442,11 +465,14 @@ async fn save_snapshot(state: &Shared, dir: &Path) -> Result<(), ServerError> {
         .rt
         .view_capital_portfolio(|e, c, h| (e.clone(), c.clone(), h.clone()))
         .await?;
+    // Read after the engine: every id the snapshot holds is below it.
+    let next_request_id = state.rt.next_request_id();
     let snapshot = Snapshot {
         version: SNAPSHOT_VERSION,
         engine,
         registry: state.registry().clone(),
         portfolio: Some(PortfolioState { capital, history }),
+        next_request_id: Some(next_request_id),
     };
     let bytes = serde_json::to_vec(&snapshot).map_err(|source| ServerError::Json {
         context: "serializing the snapshot".to_string(),
