@@ -2,7 +2,7 @@
 
 [Freqtrade](https://github.com/freqtrade/freqtrade) trades Hyperliquid through ccxt, so it runs on Shadowbook with no code change: you override ccxt's URLs in the config and start Shadowbook with `--default-source mainnet`. Run Freqtrade in **live** mode (`"dry_run": false`). Its dry-run mode simulates fills inside Freqtrade and never sends an order, so it would not test anything here. Against Shadowbook, live mode trades paper money on localhost.
 
-Verified 2026-12-17 with Freqtrade 2026.11 (ccxt 4.5.97, Python 3.12) against a live-mode Shadowbook: `tools/compat/freqtrade/run.sh` passed every step. Full results: [docs/compat/freqtrade.md](../compat/freqtrade.md).
+Verified 2026-12-17 with Freqtrade 2026.11 (ccxt 4.5.97, Python 3.12) against a live-mode Shadowbook: `tools/compat/freqtrade/run.sh --funding` passed 18 of 18 steps. Full results: [docs/compat/freqtrade.md](../compat/freqtrade.md).
 
 ## 1. Start Shadowbook
 

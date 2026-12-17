@@ -1,6 +1,6 @@
 # Freqtrade on Shadowbook
 
-Tested 2026-12-17 with Freqtrade **2026.11** (from PyPI, ccxt 4.5.97, Python 3.12) against Shadowbook `36b8101` in live mode (mirrored mainnet books). Freqtrade ran in live mode (`"dry_run": false`), futures, isolated margin.
+Tested 2026-12-17 with Freqtrade **2026.11** (from PyPI, ccxt 4.5.97, Python 3.12) against Shadowbook `fff4765` in live mode (mirrored mainnet books). Freqtrade ran in live mode (`"dry_run": false`), futures, isolated margin.
 
 ## Result
 
@@ -8,7 +8,7 @@ Freqtrade's `hyperliquid` exchange class runs a live session on Shadowbook with 
 
 | Run | Server | Steps |
 |---|---|---|
-| Final, through `run.sh` (fresh venv, `--funding`) | `--default-source mainnet` | FINAL_STEPS |
+| Final, through `run.sh` (fresh venv, `--funding`) | `--default-source mainnet` | 18/18 |
 | Same flow, 3 min strategy session | `--default-source mainnet --unified-accounts` | 16/16 |
 | Earlier flow without the position-adjustment steps, with `--funding` | `--default-source mainnet` | 15/15 |
 
@@ -18,7 +18,7 @@ No Shadowbook answer differed from mainnet in a way Freqtrade tripped over, so n
 |---|---|---|---|
 | Startup | `load_markets`, `additional_exchange_init`, time offset | `approveBuilderFee`, `setReferrer`, `userAbstraction`, `meta`/`spotMeta`, `metaAndAssetCtxs` per dex | ok; `userAbstraction` `"default"` (or `"unifiedAccount"` with `--unified-accounts`, logged as `Unified Hyperliquid account detected.`) |
 | Balance | `fetch_balance` | `clearinghouseState` | 10000 USDC |
-| Candles | `fetch_ohlcv`, then `watch_ohlcv` | `candleSnapshot`, websocket `candle` | Freqtrade reused the websocket candles every minute (`reuse watch result`, 103 times in a 37 min run) |
+| Candles | `fetch_ohlcv`, then `watch_ohlcv` | `candleSnapshot`, websocket `candle` | Freqtrade reused the websocket candles every minute (`reuse watch result`, 114 times in the final run) |
 | Leverage | `set_margin_mode(isolated, leverage=n)` before each entry | `updateLeverage` `isCross: false` | position shows `{"type":"isolated","value":n}` for 2, 3 and 5 |
 | Market entry | `forceenter` market | IOC `order` with ccxt's builder | filled; `szi` equals Freqtrade's amount |
 | Limit entry | strategy entries at the other side of the book | GTC `order` | filled |
@@ -30,9 +30,9 @@ No Shadowbook answer differed from mainnet in a way Freqtrade tripped over, so n
 | Partial exit | `forceexit` with `amount` | reduce-only IOC | position halves; Freqtrade keeps the old stop, still sized for the whole position, as on mainnet |
 | Oversized stop fires | `fetch_stoploss_order` | `orderStatus` `sz "0.0"`, `origSz` = old size | Shadowbook fills only the position. ccxt reports `filled = origSz - sz` (too much); Freqtrade 2026.11 corrects it from the fills ([freqtrade#13671](https://github.com/freqtrade/freqtrade/issues/13671)) and books the remaining amount |
 | Forced exit | `forceexit` market | reduce-only IOC | position flat, no order left |
-| Strategy session | `ShadowbookProbe` on SOL: a long or short each minute, closed by `custom_exit` 2 min later | as above | 4 round trips (2 long, 2 short) in 10 min |
-| Funding | `get_funding_fees` on exit (funding-rate candles times price candles) | `fundingHistory`, `candleSnapshot` | XRP short held over 01:00 UTC: Freqtrade `0.011227`, Shadowbook `userFunding` `0.011232` USDC (rate `0.0000125`). The small gap is Freqtrade using the candle open where the venue uses the oracle price |
-| Reconcile | `/api/v1/trades` | `userFills`, `clearinghouseState` | every filled Freqtrade order matches the fills of its oid; sum of Freqtrade's `profit_abs` equals the change in account value (FINAL_PNL) |
+| Strategy session | `ShadowbookProbe` on SOL: a long or short each minute, closed by `custom_exit` 2 min later | as above | 5 round trips (2 long, 3 short) in 10 min |
+| Funding | `get_funding_fees` on exit (funding-rate candles times price candles) | `fundingHistory`, `candleSnapshot` | XRP short held over 06:00 UTC: Freqtrade `0.011295`, Shadowbook `userFunding` `0.011299` USDC (rate `0.0000125`; an earlier run over 01:00 gave `0.011227` against `0.011232`). The small gap is Freqtrade using the candle open where the venue uses the oracle price |
+| Reconcile | `/api/v1/trades` | `userFills`, `clearinghouseState` | every filled Freqtrade order matches the fills of its oid; sum of Freqtrade's `profit_abs` equals the change in account value (-8.244579 against -8.244571 USDC over 20 filled orders in the final run) |
 
 The account-value check replaced a first version that summed the fills' `closedPnl`. After an added entry those differ by about 0.0015 USDC: Hyperliquid computes `closedPnl` from the displayed, truncated entry price (Shadowbook copies this, `rules::apply_fill`, from 6,308 of 6,382 live closing fills), while the cash that moves, and Freqtrade's profit, use exact prices.
 
@@ -86,7 +86,7 @@ WARNING - Unable to emergency exit trade ETH/USDC:USDC: ... Reduce only order wo
 WARNING - All Stoploss orders are cancelled, but unable to recreate one.
 ```
 
-The trade then closes from the original exit's fill, with `exit_reason` empty. This happened on 2 of the 3 API exits of a stopped trade in these runs. Mainnet answers both orders the same way (`reduceOnlyRejected` also appears on mainnet trigger rows), so this is Freqtrade's ordering, not a Shadowbook difference. Strategy exits did not hit it.
+The trade then closes from the original exit's fill, with `exit_reason` empty. This happened on 2 of the 5 API exits of a trade with a stop in these runs. Mainnet answers both orders the same way (`reduceOnlyRejected` also appears on mainnet trigger rows), so this is Freqtrade's ordering, not a Shadowbook difference. Strategy exits did not hit it.
 
 ### `DELETE /api/v1/trades/<id>/open-order` answers 502
 
