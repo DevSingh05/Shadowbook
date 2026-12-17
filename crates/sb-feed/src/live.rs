@@ -417,39 +417,57 @@ fn start_actor(
             fund_tx,
         ));
     }
-    let now = Instant::now();
-    let actor = Actor {
-        core: FeedCore::tracked_only(cfg.core.clone(), cache.clone()),
-        meta: if cfg.load_meta {
-            MetaState::Pending
-        } else {
-            MetaState::Unavailable
-        },
-        backoff: cfg.backoff_min,
-        cfg,
-        events: event_tx,
-        cmds: cmd_rx,
-        int_tx,
-        int_rx,
-        funding: fund_rx,
-        coins: BTreeMap::new(),
-        conn: None,
-        connecting: false,
-        next_connect: now,
-        next_ping: now,
-        awaiting_pong: None,
-        probe_queue: VecDeque::new(),
-        probe_running: false,
-        next_probe: now,
-        quarantine: HashSet::new(),
-        last_assets: Vec::new(),
-        shared,
-        stopping: false,
-        last_turn: (now, now_ms()),
-        injected_sleep_ms: 0,
-    };
+    let actor = Actor::new(
+        cfg, cache, shared, event_tx, cmd_rx, int_tx, int_rx, fund_rx,
+    );
     tokio::spawn(actor.run());
     (cmd_tx, event_rx)
+}
+
+impl Actor {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        cfg: FeedConfig,
+        cache: MarketCache,
+        shared: Arc<Shared>,
+        event_tx: mpsc::Sender<MarketEvent>,
+        cmd_rx: mpsc::UnboundedReceiver<Cmd>,
+        int_tx: mpsc::UnboundedSender<Internal>,
+        int_rx: mpsc::UnboundedReceiver<Internal>,
+        fund_rx: mpsc::UnboundedReceiver<Settlement>,
+    ) -> Actor {
+        let now = Instant::now();
+        Actor {
+            core: FeedCore::tracked_only(cfg.core.clone(), cache.clone()),
+            meta: if cfg.load_meta {
+                MetaState::Pending
+            } else {
+                MetaState::Unavailable
+            },
+            backoff: cfg.backoff_min,
+            cfg,
+            events: event_tx,
+            cmds: cmd_rx,
+            int_tx,
+            int_rx,
+            funding: fund_rx,
+            coins: BTreeMap::new(),
+            conn: None,
+            connecting: false,
+            next_connect: now,
+            next_ping: now,
+            awaiting_pong: None,
+            probe_queue: VecDeque::new(),
+            probe_running: false,
+            next_probe: now,
+            quarantine: HashSet::new(),
+            last_assets: Vec::new(),
+            shared,
+            stopping: false,
+            last_turn: (now, now_ms()),
+            injected_sleep_ms: 0,
+        }
+    }
 }
 
 // --------------------------------------------------------------------------------------------
@@ -1088,13 +1106,17 @@ impl Actor {
 
     async fn send_subscriptions(&mut self, coin: &str) {
         self.core.add_coin(coin, now_ms());
+        // Marked before the first frame goes out: if a later frame of the same coin is the one
+        // that finds the connection gone (upstream drops it on the first frame for an unknown
+        // coin), `drop_conn` runs inside `send` and must already see this coin as just sent, or
+        // it is not suspected and the reconnect sends it again.
+        if let Some(e) = self.coins.get_mut(coin) {
+            e.sent_at = Some(Instant::now());
+        }
         for sub in self.subscriptions(coin) {
             if !self.send(subscribe_text(sub)).await {
                 return;
             }
-        }
-        if let Some(e) = self.coins.get_mut(coin) {
-            e.sent_at = Some(Instant::now());
         }
     }
 
@@ -1525,5 +1547,80 @@ impl Actor {
             }
         }
         self.publish_stats();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An actor whose main connection upstream has already hung up on, as it is the moment
+    /// after upstream drops the connection on an unknown coin's first frame. Its event stream
+    /// is returned so emitting does not stop the actor.
+    async fn actor_on_a_dead_connection() -> (Actor, mpsc::Receiver<MarketEvent>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let url = format!("ws://{}", listener.local_addr().expect("addr"));
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            let ws = tokio_tungstenite::accept_async(stream)
+                .await
+                .expect("handshake");
+            drop(ws); // no close frame
+        });
+        let mut ws = connect(&url, "test", Duration::from_secs(5))
+            .await
+            .expect("connect");
+        server.await.expect("server");
+        // The first write after the hang-up is answered with a reset; from then on every write
+        // fails, without anything having been read.
+        let _ = ws.send(Message::text("{}")).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        let (_cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (int_tx, int_rx) = mpsc::unbounded_channel();
+        let (_fund_tx, fund_rx) = mpsc::unbounded_channel();
+        let (event_tx, event_rx) = mpsc::channel(1024);
+        let cfg = FeedConfig {
+            load_meta: false,
+            poll_funding: false,
+            probe_unknown_coins: false,
+            ..FeedConfig::default()
+        };
+        let mut actor = Actor::new(
+            cfg,
+            MarketCache::new(),
+            Arc::new(Shared::default()),
+            event_tx,
+            cmd_rx,
+            int_tx,
+            int_rx,
+            fund_rx,
+        );
+        actor.conn = Some(Box::new(ws));
+        (actor, event_rx)
+    }
+
+    /// CI failure of `bad_coin_on_the_main_connection_costs_one_reconnect_only`: the loss of the
+    /// connection was found by a failed write between two of the bad coin's subscription frames,
+    /// before its `sent_at` was set, so it was not suspected, the reconnect subscribed it again
+    /// and upstream dropped the main connection a second time.
+    #[tokio::test]
+    async fn a_coin_whose_subscribe_finds_the_connection_gone_is_suspected() {
+        let (mut actor, _events) = actor_on_a_dead_connection().await;
+        actor.on_subscribe("NOTACOIN".to_string(), None).await;
+
+        assert!(
+            actor.conn.is_none(),
+            "the failed write dropped the connection"
+        );
+        assert_eq!(actor.shared.stats.lock().expect("stats").disconnects, 1);
+        let entry = &actor.coins["NOTACOIN"];
+        assert!(
+            entry.phase == Phase::Probing,
+            "the coin goes to a probe, not back onto the reconnected main connection"
+        );
+        assert_eq!(actor.probe_queue, ["NOTACOIN"]);
     }
 }
