@@ -200,7 +200,7 @@ fn deposits_are_neither_profit_nor_loss() {
         (c.start_equity, c.day_start_equity, c.peak_equity),
         (dec!(11000), dec!(11000), dec!(11000))
     );
-    // 800 to a builder dex leaves the challenge equity: not a loss.
+    // 800 to a builder dex stays in the challenge equity: neither a loss nor a deposit.
     let xyz = Command::Transfer {
         from: Pool::Perp(String::new()),
         to: Pool::Perp("xyz".into()),
@@ -211,10 +211,22 @@ fn deposits_are_neither_profit_nor_loss() {
         amount: dec!(800),
     };
     assert_eq!(h.cmd(A, xyz).0, CommandOutcome::Default);
-    assert_eq!(h.e.challenge_equity(A), Some(dec!(10200)));
+    assert_eq!(h.e.challenge_equity(A), Some(dec!(11000)));
     let c = h.e.challenge(A).unwrap();
     assert_eq!(c.breach, None);
-    assert_eq!(c.day_start_equity, dec!(10200));
+    assert_eq!(c.day_start_equity, dec!(11000));
+    // Moving it back is not a deposit either.
+    let back = Command::Transfer {
+        from: Pool::Perp("xyz".into()),
+        to: Pool::Perp(String::new()),
+        token: TokenRef {
+            name: "USDC".into(),
+            index: 0,
+        },
+        amount: dec!(800),
+    };
+    assert_eq!(h.cmd(A, back).0, CommandOutcome::Default);
+    assert_eq!(h.e.challenge_equity(A), Some(dec!(11000)));
     // USDC moved to spot still counts.
     let spot = Command::Transfer {
         from: Pool::Perp(String::new()),
@@ -226,8 +238,47 @@ fn deposits_are_neither_profit_nor_loss() {
         amount: dec!(700),
     };
     assert_eq!(h.cmd(A, spot).0, CommandOutcome::Default);
-    assert_eq!(h.e.challenge_equity(A), Some(dec!(10200)));
-    assert_eq!(h.e.challenge(A).unwrap().day_start_equity, dec!(10200));
+    assert_eq!(h.e.challenge_equity(A), Some(dec!(11000)));
+    assert_eq!(h.e.challenge(A).unwrap().day_start_equity, dec!(11000));
+}
+
+/// A loss on a builder (HIP-3) dex counts against the rules. Before, the challenge equity left
+/// builder-dex balances out, so USDC moved to `xyz` could be lost there without a breach.
+#[test]
+fn a_builder_dex_loss_breaches() {
+    const XYZ: &str = "xyz:XYZ100";
+    let mut h = H::new();
+    h.ev(book(
+        XYZ,
+        1000,
+        &[(dec!(25366), dec!(10))],
+        &[(dec!(25375), dec!(10))],
+    ));
+    h.ev(ctx(XYZ, 1000, dec!(25370), dec!(25370)));
+    h.open(A, dec!(10000));
+    assert_eq!(
+        h.cmd(A, rules(None, Some(dec!(100)), None)).0,
+        CommandOutcome::Default
+    );
+    let xyz = Command::Transfer {
+        from: Pool::Perp(String::new()),
+        to: Pool::Perp("xyz".into()),
+        token: TokenRef {
+            name: "USDC".into(),
+            index: 0,
+        },
+        amount: dec!(2000),
+    };
+    assert_eq!(h.cmd(A, xyz).0, CommandOutcome::Default);
+    assert_eq!(h.e.challenge_equity(A), Some(dec!(10000)));
+    let (st, _) = h.place(A, limit(XYZ, Side::Bid, dec!(25375), dec!(0.5), Tif::Ioc));
+    assert!(matches!(st, PlaceStatus::Filled { .. }), "{st:?}");
+    assert_eq!(breach(&h), None);
+    // Mark 25000 from an entry of 25375: 0.5 × 375 = 187.5 lost, over the 100 drawdown.
+    h.ev(ctx(XYZ, 2000, dec!(25000), dec!(25000)));
+    let b = breach(&h).expect("a builder-dex loss breaches");
+    assert_eq!(b.rule, ChallengeRule::MaxDrawdown);
+    assert!(b.loss > dec!(187.5), "{b:?}");
 }
 
 #[test]
