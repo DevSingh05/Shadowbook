@@ -25,6 +25,7 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::candles;
 use crate::format;
 use crate::info;
+use crate::market::MarketError;
 use crate::runtime::{EffectBatch, MarketNote};
 use crate::state::Shared;
 
@@ -361,7 +362,7 @@ impl Conn {
                 }
             }
             Subscription::L2Book { coin, fast, .. } => {
-                if self.state.market.ensure_coin(coin).await.is_err() {
+                if refused(self.state.market.ensure_coin(coin).await) {
                     return self.bad_subscription(&sub);
                 }
                 let mut last_time = 0;
@@ -395,7 +396,7 @@ impl Conn {
                 }
             }
             Subscription::L2 { c, .. } => {
-                if self.state.market.ensure_coin(c).await.is_err() {
+                if refused(self.state.market.ensure_coin(c).await) {
                     return self.bad_subscription(&sub);
                 }
                 let book = cache.coin(c).and_then(|x| x.book).map(|mut b| {
@@ -419,7 +420,7 @@ impl Conn {
                 Kind::Timed { due: now }
             }
             Subscription::Trades { coin } => {
-                if self.state.market.ensure_coin(coin).await.is_err() {
+                if refused(self.state.market.ensure_coin(coin).await) {
                     return self.bad_subscription(&sub);
                 }
                 let mut trades = cache.recent_trades(coin);
@@ -435,7 +436,7 @@ impl Conn {
                 Kind::Trades { last }
             }
             Subscription::Bbo { coin } => {
-                if self.state.market.ensure_coin(coin).await.is_err() {
+                if refused(self.state.market.ensure_coin(coin).await) {
                     return self.bad_subscription(&sub);
                 }
                 Kind::Bbo {
@@ -443,7 +444,7 @@ impl Conn {
                 }
             }
             Subscription::Candle { coin, interval } => {
-                if self.state.market.ensure_coin(coin).await.is_err() {
+                if refused(self.state.market.ensure_coin(coin).await) {
                     return self.bad_subscription(&sub);
                 }
                 let last = cache
@@ -1547,4 +1548,14 @@ pub(crate) fn active_asset_data(
         available_to_trade: [free, free],
         mark_px: Num(mark.normalize()),
     })
+}
+
+/// Whether a market subscription is refused with an error frame: the coin is unknown, or no
+/// more coins can be followed. A known coin whose book is late or old is still subscribed; its
+/// frames start once the book is current (as on mainnet, where a quiet book can be silent).
+fn refused(r: Result<(), MarketError>) -> bool {
+    matches!(
+        r,
+        Err(MarketError::UnknownCoin(_) | MarketError::Unavailable { .. })
+    )
 }

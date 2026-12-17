@@ -239,6 +239,13 @@ async fn live_mode_subscribes_on_first_use_proxies_raw_and_refuses_stale_coins()
     assert_eq!(fills.as_array().unwrap().len(), 1);
     let health = t.get("/shadowbook/health").await;
     assert_eq!(health["feed"]["coins"][0]["fresh"], false);
+    // A websocket subscription to the quiet coin is still taken (mainnet keeps a quiet book's
+    // subscription too); it is not answered "Invalid subscription".
+    let mut ws = t.ws().await;
+    ws.send(json!({"method": "subscribe", "subscription": {"type": "bbo", "coin": "BTC"}}))
+        .await;
+    let first = ws.next().await;
+    assert_eq!(first["channel"], "subscriptionResponse", "{first}");
 
     // Data flows again: orders are accepted again.
     up.silent.store(false, Ordering::SeqCst);

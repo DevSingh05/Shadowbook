@@ -129,6 +129,16 @@ pub enum MarketError {
         /// What is wrong.
         reason: String,
     },
+    /// The coin is subscribed upstream, but its book has not arrived yet, is being resynced or
+    /// is old, or the feed is reconnecting. Orders are refused; a websocket subscription is
+    /// still taken, and its data flows once the book is current.
+    #[error("no live market data for {coin}: {reason}")]
+    Stale {
+        /// The coin.
+        coin: String,
+        /// What is wrong.
+        reason: String,
+    },
 }
 
 /// The market-data side of the server.
@@ -279,9 +289,13 @@ impl Market {
                         self.max_coins
                     )));
                 }
+                let stale = |reason: String| MarketError::Stale {
+                    coin: coin.to_string(),
+                    reason,
+                };
                 match tokio::time::timeout(self.timeout, feed.subscribe(coin)).await {
                     Err(_) => {
-                        return Err(unavailable("timed out waiting for the first book".into()));
+                        return Err(stale("timed out waiting for the first book".into()));
                     }
                     Ok(Err(sb_feed::FeedError::Rejected(_))) => {
                         return Err(MarketError::UnknownCoin(coin.to_string()));
@@ -289,7 +303,7 @@ impl Market {
                     Ok(Err(e)) => return Err(unavailable(e.to_string())),
                     Ok(Ok(())) => {}
                 }
-                self.fresh(coin).map_err(unavailable)
+                self.fresh(coin).map_err(stale)
             }
             Kind::Replay(..) => {
                 let deadline = Instant::now() + self.timeout.min(Duration::from_secs(5));
