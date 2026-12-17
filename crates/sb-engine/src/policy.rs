@@ -977,17 +977,26 @@ pub fn adl_rank(
 /// Price at which the backstop takes a position: the mark moved against the trader by
 /// `share = equity / notional` of the whole scope, the same relative move for every position, so
 /// that the closes themselves use up the equity; a negative equity moves the prices in the
-/// trader's favour and the vault absorbs the deficit. Rounded to the asset's price decimals
-/// (`6 − szDecimals`, no significant-figure limit).
+/// trader's favour and the vault absorbs the deficit. Truncated (toward zero) to the asset's
+/// price decimals (`6 − szDecimals`, no significant-figure limit).
 ///
 /// [LIVE] (backstop fills of HLP's child vaults, 462 liquidations, 2026-12-16): every one of the
 /// nine multi-position cross backstops moved all its positions by one relative share, equal to
 /// within the printed precision of `markPx` (e.g. SOL, BTC, ETH longs all at −1.1082%; BTC and ETH
 /// at −0.9636%). One of them, account 0x2f4a…, was bankrupt: its HYPE, XPL and ETH longs were
 /// taken 2.042% *above* the mark and its ZEC short 2.042% below, with no ADL fill.
+///
+/// Truncation, not rounding to nearest: one share fits all ten multi-position backstops on record
+/// (the nine above and account 0x4af2… at 1796627421861, STRK short 450000 at 0.0685 and ARB long
+/// 135000 at 0.10588, marks 0.06663 and 0.10896) only when each price is cut down to its
+/// decimals. Rounding to nearest, half-even or up leaves no common share for five of them; the
+/// STRK/ARB pair was 2e-4 apart under it (STRK's unrounded price 0.068504… prints 0.0685 only
+/// when cut). Pricing each position in turn from the equity left, in any order, fits all ten only
+/// with truncation too (account 0x2f4a… rules the other modes out), so the uniform share is kept.
 pub fn backstop_px(long: bool, mark: Px, share: Decimal, sz_decimals: u32) -> Px {
     let sign = if long { -Decimal::ONE } else { Decimal::ONE };
-    let px = (mark * (Decimal::ONE + sign * share)).round_dp(6u32.saturating_sub(sz_decimals));
+    let px = (mark * (Decimal::ONE + sign * share))
+        .round_dp_with_strategy(6u32.saturating_sub(sz_decimals), RoundingStrategy::ToZero);
     if px <= Decimal::ZERO { mark } else { px }
 }
 

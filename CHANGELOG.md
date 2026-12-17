@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Backstop prices are truncated to the price decimals instead of rounded to nearest. That is the only rounding under which every multi-position backstop on record has one common share; it closes the 2e-4 STRK/ARB gap.
 - Builder-dex coins at their open-interest cap are refused like first-dex ones: the server mirrors `perpsAtOpenInterestCap` for every dex, not just the first. On mainnet a builder dex's list follows its per-asset streaming caps (`assetToStreamingOiCap`, equal to `perpDexLimits.coinToOiCap`) against one-sided open interest.
 - Unified accounts are liquidated on one pooled cross check: the first dex, every USDC builder dex and the spot USDC that orders hold, with one maintenance sum, which is what the `liquidationPx` of 95 live cross positions on 16 unified accounts solves to within 1e-6. `liquidationPx` follows it, and the pooled liquidation cancels spot orders too. Asset metadata carries the dex's `collateralToken`.
 - HIP-3 `noCross` assets (all isolated-only `xyz` assets on mainnet) let isolated margin be removed, as `marginMode` says; Shadowbook treated them as `strictIsolated`.

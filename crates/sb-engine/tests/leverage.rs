@@ -1452,3 +1452,20 @@ fn a_liquidation_price_in_the_next_tier_uses_its_deduction() {
     let px = rules::liquidation_px(&jup, szi, mark, avail).unwrap();
     assert_eq!(px.round_dp(10), dec!(3.6178670921));
 }
+
+/// The backstop price is cut down to the asset's decimals, not rounded to nearest: mainnet's STRK
+/// short and ARB long of one account (marks 0.06663 and 0.10896) were taken at 0.0685 and 0.10588,
+/// which one share gives only when both prices are truncated.
+#[test]
+fn backstop_prices_are_truncated_to_the_price_decimals() {
+    let share = dec!(0.0282);
+    // 0.06663 × 1.0282 = 0.068508966; 0.10896 × 0.9718 = 0.105887328.
+    assert_eq!(
+        policy::backstop_px(false, dec!(0.06663), share, 1),
+        dec!(0.0685)
+    );
+    assert_eq!(
+        policy::backstop_px(true, dec!(0.10896), share, 1),
+        dec!(0.10588)
+    );
+}

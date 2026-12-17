@@ -969,13 +969,22 @@ accounts they liquidated, `orderStatus` of the liquidation orders]:
   `crossed` false, the liquidator's true.
 - **Backstop price:** not the mark. Every position of the scope is taken at its mark moved by one
   common relative share, against the trader, so the closes themselves use up the equity:
-  `px = mark × (1 − side × equity / notional)`, rounded to the price decimals (`6 − szDecimals`,
-  no significant-figure limit). Shadowbook does this (`policy::backstop_px`); a rounding residue is
-  written off. Evidence: 462 backstops in the fills of HLP's child vaults (2026-12-16); all nine
-  multi-position cross backstops moved every position by the same share, equal to within the
-  printed precision of `markPx` (SOL, BTC and ETH longs of one account all at −1.1082%; BTC and
-  ETH pairs at −0.8652%, −0.8632%, −0.9636%, −1.2306%). The earlier STRK/ARB pair (1.02807× and
-  0.97173×) is the one sample off by more than that.
+  `px = mark × (1 − side × equity / notional)`, **truncated** (toward zero) to the price decimals
+  (`6 − szDecimals`, no significant-figure limit). Shadowbook does this (`policy::backstop_px`); a
+  rounding residue is written off. Evidence: 462 backstops in the fills of HLP's child vaults
+  (2026-12-16); all nine multi-position cross backstops moved every position by the same share
+  (SOL, BTC and ETH longs of one account all at −1.1082%; BTC and ETH pairs at −0.8652%,
+  −0.8632%, −0.9636%, −1.2306%).
+- **Truncation, not rounding to nearest** (2026-12-17). The STRK/ARB pair of account `0x4af2…`
+  (1796627421861: STRK short 450000 taken at 0.0685, mark 0.06663; ARB long 135000 at 0.10588,
+  mark 0.10896) looked 2e-4 apart: rounded to nearest, STRK needs a share in [0.027988, 0.028138]
+  and ARB one in [0.028262, 0.028354]. Truncated, STRK needs [0.028065, 0.028216) and ARB
+  (0.028175, 0.028267], which overlap: a share of 0.0282 gives 0.068508966 → 0.0685 and
+  0.105887328 → 0.10588. Over all ten multi-position backstops on record, one share fits each
+  only under truncation; rounding half-up, half-even or up leaves five of them without one. The
+  marks are not the cause: `markPx` carries 6 significant figures where it has them (SOL 82.8795,
+  BTC 53609.7), so 0.06663 and 0.10896 are exact. Pricing each position in turn from the equity
+  left also fits STRK/ARB (STRK first), but across all ten only with truncation as well.
 - **A bankrupt account goes to the vault, not to ADL.** Account `0x2f4a…` was backstopped with
   negative equity: its HYPE, XPL and ETH longs were taken 2.042% *above* their marks and its ZEC
   short 2.042% below, i.e. at the prices that bring its equity to zero, and none of the latest
