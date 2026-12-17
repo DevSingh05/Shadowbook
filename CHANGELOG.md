@@ -2,6 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
+- `liquidationPx` of a position whose liquidation lands in the next margin tier includes that tier's maintenance deduction, matching mainnet (a live JUP short: 3.6178670921, where the rate-only formula gave 3.4819).
 - Liquidation orders and TWAP slices take their limit from the touch midpoint (×1.2 / ×0.8 and ×1.03 / ×0.97, rounded down to the grid, a sell one tick up), as the node's builders do and mainnet's liquidation orders show; they were bounded around the mark.
 - A backstop of an account with negative equity no longer auto-deleverages paper accounts by default: the liquidator vault takes every position at the price that zeroes the equity, in the trader's favour, as mainnet's backstop fills show. Paper ADL is opt-in with `auto_deleverage` / `--auto-deleverage`.
 - MCP: resource subscriptions. `shadowbook://account`, `journal`, and the new `orders` and `fills` resources can be subscribed to; the server follows the account's `orderUpdates` and `userFills` and sends `notifications/resources/updated` when a fill lands or an order changes state. Tool replies are compact by default (27% fewer bytes over every tool on the bundled recording, about half for order and fill reads), with `verbose: true` for the full reply; `tools/demo/mcp_reply_sizes.py` measures them. `tools/demo/agent_eval.py` runs scripted agent scenarios over MCP offline, in CI. Fixed: a market order's take-profit was checked against its 5% slippage limit instead of the mid, so a target under 5% away was refused.

@@ -1414,3 +1414,17 @@ fn liquidation_orders_are_priced_from_the_touch_midpoint() {
         dec!(0.002933)
     );
 }
+
+/// A liquidation price that lands in the next margin tier uses that tier's rate and deduction.
+/// Live `clearinghouseState` (2026-12-17): a cross JUP short of 943,340 at notional 178,253.5264,
+/// account value 4,634,981.0808159998 and cross maintenance 1,217,980.666646, on the
+/// `tiered 10x` table (5x from 3,000,000), showed `liquidationPx` `3.6178670921`.
+#[test]
+fn a_liquidation_price_in_the_next_tier_uses_its_deduction() {
+    let jup = asset("JUP", 170, 0, 10, &[(dec!(0), 10), (dec!(3000000), 5)]);
+    let szi = dec!(-943340);
+    let mark = dec!(178253.5264) / dec!(943340);
+    let avail = dec!(4634981.0808159998) - dec!(1217980.666646);
+    let px = sb_engine::rules::liquidation_px(&jup, szi, mark, avail).unwrap();
+    assert_eq!(px.round_dp(10), dec!(3.6178670921));
+}

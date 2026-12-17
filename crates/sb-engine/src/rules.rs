@@ -123,26 +123,45 @@ pub fn maintenance_margin(meta: &AssetMeta, ntl: Usd) -> Usd {
     ntl / Decimal::from(2 * u64::from(t.max_leverage.max(1))) - t.deduction
 }
 
-/// Liquidation price of one cross position (section 11.2):
-/// `mark − side × margin_available / |szi| / (1 − l × side)`, with `l` the maintenance rate of the
-/// tier at the liquidation price. `None` when the result is not positive or the position is flat.
+/// Liquidation price of one position (section 11.2): the price `P` at which the margin available
+/// at the mark is used up, with this position's maintenance margin taken in the tier `P` falls in,
+/// deduction included:
+///
+/// `avail + MM(mark) + szi × (P − mark) = |szi| × P × l_t − d_t`, so
+/// `P = (avail + MM(mark) − szi × mark + d_t) / (|szi| × l_t − szi)`.
+///
+/// Within one tier this is the documented `mark − side × avail / |szi| / (1 − l × side)`. Across a
+/// boundary the deduction matters: [LIVE] a JUP short of 943,340 (`marginTable` 51, 5x above
+/// 3,000,000) whose liquidation lands in the second tier shows `liquidationPx` `3.6178670921`;
+/// this gives 3.61786709206, the rate alone 3.4819 (`clearinghouseState`, 2026-12-17). `None`
+/// when the result is not positive or the position is flat.
 pub fn liquidation_px(meta: &AssetMeta, szi: Sz, mark_px: Px, margin_available: Usd) -> Option<Px> {
     if szi.is_zero() {
         return None;
     }
-    let side = if szi > Decimal::ZERO {
-        Decimal::ONE
-    } else {
-        Decimal::NEGATIVE_ONE
-    };
     let sz = szi.abs();
-    let at = |l: Decimal| mark_px - side * margin_available / sz / (Decimal::ONE - l * side);
-    let first = at(tier_for(meta, sz * mark_px).mmr);
-    let px = if first > Decimal::ZERO {
-        at(tier_for(meta, sz * first).mmr)
-    } else {
-        first
+    let base = margin_available + maintenance_margin(meta, sz * mark_px) - szi * mark_px;
+    let all = tiers(meta);
+    let solve = |t: &Tier| {
+        let denom = sz * t.mmr - szi;
+        (!denom.is_zero()).then(|| (base + t.deduction) / denom)
     };
+    // The tier whose notional range holds its own solution; failing that (a gap between tiers),
+    // the tier of the notional at the first solution.
+    let mut pick = None;
+    for (i, t) in all.iter().enumerate() {
+        let Some(px) = solve(t) else { continue };
+        let ntl = sz * px;
+        let upper = all.get(i + 1).map(|n| n.lower_bound);
+        if ntl >= t.lower_bound && upper.is_none_or(|u| ntl < u) {
+            pick = Some(px);
+            break;
+        }
+    }
+    let px = pick.or_else(|| {
+        let first = solve(&tier_for(meta, sz * mark_px))?;
+        solve(&tier_for(meta, sz * first.max(Decimal::ZERO)))
+    })?;
     (px > Decimal::ZERO).then_some(px)
 }
 

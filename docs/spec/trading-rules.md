@@ -841,6 +841,15 @@ Verified [LIVE] to all printed digits (10 decimals) on standard-mode accounts:
 | Isolated short | `szi −114.0` XTEN, mark 0.18795, `marginUsed 7.17973`, `mmr 1/6` | `"0.2150829323"` = `0.18795 + (7.17973 − 21.4263/6)/114/(1 + 1/6)` |
 | Isolated long | `szi 1962.0` XTEN, `marginUsed 122.823796` | `"0.1504184122"` |
 
+- **Across a margin tier.** `l` alone is not enough when the liquidation price lands in another
+  tier than the current notional: that tier's maintenance deduction moves the price too. Solving
+  `margin_available + MM(mark) + szi × (P − mark) = |szi| × P × l_t − d_t` for `P` gives
+  `P = (margin_available + MM(mark) − szi × mark + d_t) / (|szi| × l_t − szi)`, which is the formula
+  above inside one tier. [LIVE] 2026-12-17: 299 positions of 6 standard-mode accounts (public
+  `clearinghouseState`; unified accounts skipped) all match to 1e-6, and the account sums of
+  `ntl × mmr − deduction` equal `crossMaintenanceMarginUsed` to the cent on all 6. One position
+  needed the tier term: a cross JUP short of 943,340 (table 51, 5x above 3,000,000) shows
+  `3.6178670921`; this solution gives 3.61786709206, the rate-only formula 3.4819.
 - `liquidationPx` is `null` when the formula gives a non-positive price (e.g. a long backed by more
   collateral than its notional) [LIVE].
 - For cross it is an estimate that moves with every other position and with funding [DOCS].
