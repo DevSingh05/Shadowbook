@@ -31,6 +31,32 @@ is one paper account, so `--key-file` gives a second agent its own account. `--u
 server on another port; `--admin-token` (or `SHADOWBOOK_ADMIN_TOKEN`) is needed only if the server
 has one.
 
+### Over HTTP
+
+For frameworks that connect by URL, or agents in another process or container, serve MCP over
+Streamable HTTP instead of stdio:
+
+```sh
+shadowbook mcp --http 127.0.0.1:3010              # http://127.0.0.1:3010/mcp
+SHADOWBOOK_MCP_TOKEN=... shadowbook mcp --http 0.0.0.0:3010   # any other bind needs a token
+```
+
+It follows the 2025-11-25 transport:
+
+- `initialize` returns an `MCP-Session-Id` that later requests repeat. A request without it gets
+  400, and an ended or unknown session gets 404.
+- Each request is answered with JSON. Notifications are answered with 202.
+- `GET` opens the session's Server-Sent Events stream, where resource updates arrive (one stream
+  per session).
+- `DELETE` ends the session.
+- With a token set, every request needs `Authorization: Bearer <token>`. Without one, a browser
+  `Origin` that is not loopback is refused, against DNS rebinding.
+- Sessions idle for 30 minutes end.
+
+Every session signs with the same key, so all sessions trade one account. Framework recipes (Claude
+Agent SDK, OpenAI Agents SDK, LangChain, Cursor, VS Code) are in
+[mcp-frameworks.md](mcp-frameworks.md).
+
 ## Tools
 
 | Group | Tools |
@@ -96,8 +122,8 @@ less; open orders, queue position, performance, leaderboard, fills and order sta
 
 ### Regression check
 
-`python3 tools/demo/agent_eval.py` runs scripted agent scenarios over MCP on stdio, offline on
-the bundled recording: open, bracket, partial close, flip, a risk-limit refusal and recovery,
+`python3 tools/demo/agent_eval.py` runs scripted agent scenarios over MCP, once on stdio and once
+over Streamable HTTP, offline on the bundled recording: open, bracket, partial close, flip, a risk-limit refusal and recovery,
 and a sub-account. CI runs it on every push.
 
 ## Journal
