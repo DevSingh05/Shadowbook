@@ -2272,25 +2272,33 @@ impl Engine {
         coin: &str,
         is_cross: bool,
         leverage: u32,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), String> {
         let meta = self.assets.get(coin).ok_or(policy::ERR_UNKNOWN_ASSET)?;
         let (max, only_isolated) = (meta.max_leverage, meta.only_isolated);
         if is_cross && only_isolated {
-            return Err(policy::ERR_CROSS_NOT_ALLOWED);
+            return Err(policy::ERR_CROSS_NOT_ALLOWED.into());
         }
         if leverage == 0 || leverage > max {
-            return Err(policy::ERR_INVALID_LEVERAGE);
+            return Err(policy::ERR_INVALID_LEVERAGE.into());
         }
         let Some(acct) = self.accounts.get(account) else {
-            return Err(policy::ERR_LEVERAGE_MARGIN);
+            return Err(policy::ERR_LEVERAGE_MARGIN.into());
         };
         let was_isolated = self.isolated_in(acct, coin);
         let old = acct.positions.get(coin).cloned().unwrap_or_default();
         if was_isolated == is_cross && !old.szi.is_zero() {
-            return Err(policy::ERR_MARGIN_MODE_SWITCH);
+            return Err(policy::ERR_MARGIN_MODE_SWITCH.into());
         }
         let old_leverage = self.leverage_in(acct, coin);
         let mark = self.reference_px(coin).unwrap_or_else(|| old.entry_px());
+        // A position already in a margin tier whose max leverage is below the request (the
+        // node's "Max leverage at current position size is {}x").
+        if !old.szi.is_zero() {
+            let tier_max = rules::tier_for(meta, old.szi.abs() * mark).max_leverage;
+            if leverage > tier_max {
+                return Err(policy::err_tier_leverage(tier_max));
+            }
+        }
         if let Some(a) = self.accounts.get_mut(account) {
             let p = a.positions.entry(coin.to_string()).or_default();
             p.leverage = Some(leverage);
@@ -2314,7 +2322,12 @@ impl Engine {
                     p.leverage = old.leverage;
                     p.isolated = old.isolated;
                 }
-                return Err(policy::ERR_LEVERAGE_MARGIN);
+                return Err(if isolated_short {
+                    policy::ERR_LEVERAGE_MARGIN_ISOLATED
+                } else {
+                    policy::ERR_LEVERAGE_MARGIN
+                }
+                .into());
             }
         }
         Ok(())
@@ -2333,6 +2346,9 @@ impl Engine {
         if amount.abs() > policy::MAX_MAGNITUDE {
             return Err(policy::ERR_INVALID_AMOUNT);
         }
+        if amount.is_zero() {
+            return Err(policy::ERR_ISOLATED_ZERO);
+        }
         let acct = self
             .accounts
             .get(account)
@@ -2340,10 +2356,10 @@ impl Engine {
         let pos = acct
             .positions
             .get(coin)
-            .filter(|p| !p.szi.is_zero() && self.isolated_in(acct, coin))
+            .filter(|p| !p.szi.is_zero())
             .ok_or(policy::ERR_NO_ISOLATED_POSITION)?;
-        if amount.is_zero() {
-            return Ok(());
+        if !self.isolated_in(acct, coin) {
+            return Err(policy::ERR_NOT_ISOLATED);
         }
         if amount > Decimal::ZERO {
             if amount > self.totals_in(acct, coin_dex(coin)).cross_transferable() {
@@ -2358,7 +2374,7 @@ impl Engine {
             let leverage = Decimal::from(self.leverage_in(acct, coin));
             let need = (ntl / leverage).max(ntl / Decimal::TEN);
             if pos.iso_raw_usd + pos.szi * mark + amount < need {
-                return Err(policy::ERR_ISOLATED_MARGIN);
+                return Err(policy::ERR_ISOLATED_MARGIN_REMOVE);
             }
         }
         if let Some(a) = self.accounts.get_mut(account)
@@ -2421,7 +2437,12 @@ impl Engine {
         leverage: Decimal,
     ) -> Result<(), &'static str> {
         let meta = self.assets.get(coin).ok_or(policy::ERR_UNKNOWN_ASSET)?;
-        if leverage < Decimal::ONE || leverage > Decimal::from(meta.max_leverage) {
+        if !policy::strict_isolated(meta.only_isolated) {
+            return Err(policy::ERR_NOT_STRICT_ISOLATED);
+        }
+        // Fractional leverage below 1 is a margin above the notional: the nktkas SDK's testnet
+        // test sends "0.5" and gets `ok`.
+        if leverage <= Decimal::ZERO || leverage > Decimal::from(meta.max_leverage) {
             return Err(policy::ERR_INVALID_LEVERAGE);
         }
         let acct = self

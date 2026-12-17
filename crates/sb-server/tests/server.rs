@@ -1607,7 +1607,8 @@ async fn trigger_orders_brackets_isolated_margin_and_liquidation() {
     assert_eq!(cs["crossMarginSummary"]["totalMarginUsed"], "0.0");
     let liq: f64 = pos["liquidationPx"].as_str().unwrap().parse().unwrap();
     assert!(liq > 45000.0, "{liq}");
-    // topUpIsolatedOnlyMargin: a bad leverage, then a top-up to 5x of the notional at the mark.
+    // topUpIsolatedOnlyMargin: a bad leverage; BTC is not strict isolated, so the node refuses
+    // it (the engine's leverage tests cover a top-up on a strict-isolated asset).
     let r = t
         .exchange(&v.l1(json!({"type": "topUpIsolatedOnlyMargin", "asset": 0, "leverage": "x"})))
         .await;
@@ -1618,25 +1619,9 @@ async fn trigger_orders_brackets_isolated_margin_and_liquidation() {
     let r = t
         .exchange(&v.l1(json!({"type": "topUpIsolatedOnlyMargin", "asset": 0, "leverage": 5})))
         .await;
-    assert_eq!(r, json!({"status": "ok", "response": {"type": "default"}}));
-    let cs = t
-        .info(json!({"type": "clearinghouseState", "user": v.address}))
-        .await;
-    let pos = &cs["assetPositions"][0]["position"];
-    let used: f64 = pos["marginUsed"].as_str().unwrap().parse().unwrap();
-    let ntl: f64 = pos["positionValue"].as_str().unwrap().parse().unwrap();
-    assert!((used - ntl / 5.0).abs() < 1e-5, "{used} vs {ntl}");
-    // A target already met adds nothing.
-    let r = t
-        .exchange(&v.l1(json!({"type": "topUpIsolatedOnlyMargin", "asset": 0, "leverage": "10"})))
-        .await;
-    assert_eq!(r, json!({"status": "ok", "response": {"type": "default"}}));
-    let again = t
-        .info(json!({"type": "clearinghouseState", "user": v.address}))
-        .await;
     assert_eq!(
-        again["assetPositions"][0]["position"]["marginUsed"],
-        pos["marginUsed"]
+        r,
+        json!({"status": "err", "response": eng::policy::ERR_NOT_STRICT_ISOLATED})
     );
     // The liquidation below cancels this resting order: a `nonUserCancel` on `userEvents`.
     let mut ws = t.ws().await;

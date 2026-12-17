@@ -62,7 +62,7 @@ proceeds; "AC=off" means `auto_create = false`. `<addr>` is the lowercase signer
 | 09 | trigger `triggerPx:"0"` | same as 01 | AC=on: `Trigger orders are not supported by Shadowbook yet.` | ordering match; string UNVERIFIED |
 | 10 | cancel unknown oid | same as 01 | AC=on: `Order was never placed, already canceled, or filled.` | ordering match; string from docs |
 | 11 | modify unknown oid | same as 01 | AC=on: `Cannot modify canceled or filled order` | ordering match; string UNVERIFIED |
-| 12 | updateLeverage 100 on BTC (max 40) | same as 01 | AC=on: `Invalid leverage value.` | ordering match; string UNVERIFIED |
+| 12 | updateLeverage 100 on BTC (max 40) | same as 01 | AC=on: `Invalid leverage value.` (now the node table's `Invalid leverage value`, no period) | ordering match |
 | 13 | updateIsolatedMargin, no position | same as 01 | AC=on: `Isolated margin is not supported by Shadowbook yet.` | ordering match; string UNVERIFIED |
 | 14 | nonce 3 days old | same as 01 | AC=off: same as 01 (nonce checked after account, `exchange.rs:205`). AC=on: `Invalid nonce: … outside the window …` | ordering match; string UNVERIFIED |
 | 15 | nonce 2 days ahead | same as 01 | as 14 | ordering match; string UNVERIFIED |

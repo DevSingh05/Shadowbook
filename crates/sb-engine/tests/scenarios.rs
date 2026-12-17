@@ -1325,13 +1325,24 @@ fn schedule_cancel_daily_limit_and_volume_gate() {
     let mut t = 1000;
     for _ in 0..10 {
         assert_eq!(
-            h.cmd(A, Command::ScheduleCancel { time: Some(t + 5000) }).0,
+            h.cmd(
+                A,
+                Command::ScheduleCancel {
+                    time: Some(t + 5000)
+                }
+            )
+            .0,
             CommandOutcome::Default
         );
         t += 5000;
         h.ev(MarketEvent::Clock { time_ms: t });
     }
-    let (o, _) = h.cmd(A, Command::ScheduleCancel { time: Some(t + 5000) });
+    let (o, _) = h.cmd(
+        A,
+        Command::ScheduleCancel {
+            time: Some(t + 5000),
+        },
+    );
     assert_eq!(
         o,
         CommandOutcome::Error(

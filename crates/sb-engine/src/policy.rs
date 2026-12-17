@@ -85,24 +85,45 @@ pub const ERR_OVER_WEIGHT: &str = "Signed action over weight limit of 200.";
 pub const ERR_EMPTY_BATCH: &str = "Empty batch.";
 /// Modify target is not an open order. Recalled string.
 pub const ERR_MODIFY_MISSING: &str = "Cannot modify canceled or filled order";
-/// Leverage outside `1..=maxLeverage` (section 9.2: string unverified).
-pub const ERR_INVALID_LEVERAGE: &str = "Invalid leverage value.";
-/// Lower leverage would need more margin than the account has (section 9.2: string unverified).
-pub const ERR_LEVERAGE_MARGIN: &str = "Insufficient margin to update leverage.";
-/// Switching cross <-> isolated with an open position (section 9.2: rules and string
-/// unverified). Recalled wording.
+// Leverage and isolated margin. Every text below is the node's error table (release #115,
+// reconstructed from the binary in github.com/lalalune/hyperliquid-source,
+// `src/action-wire/src/error_display/messages.rs`, read 2026-12-16): "[NODE]".
+
+/// Leverage outside `1..=maxLeverage` (section 9.2). [NODE], no trailing period.
+pub const ERR_INVALID_LEVERAGE: &str = "Invalid leverage value";
+/// Lower cross leverage would need more margin than the account has (section 9.2). [NODE]
+pub const ERR_LEVERAGE_MARGIN: &str = "Cross position does not have sufficient margin available to decrease leverage. To decrease leverage, deposit more collateral.";
+/// Lower isolated leverage would need more margin than the position has. [NODE]
+pub const ERR_LEVERAGE_MARGIN_ISOLATED: &str = "Isolated position does not have sufficient margin available to decrease leverage. To decrease leverage, add margin to the position.";
+/// Switching cross <-> isolated with an open position (section 9.2). [NODE]
 pub const ERR_MARGIN_MODE_SWITCH: &str = "Cannot switch leverage type with open position.";
-/// `isCross: true` on an isolated-only asset (section 9.1). Wording is Shadowbook's own.
+/// `isCross: true` on an isolated-only asset (section 9.1). [NODE]
 pub const ERR_CROSS_NOT_ALLOWED: &str = "Cross margin is not allowed for this asset.";
-/// `updateIsolatedMargin` without an open isolated position (`docs/compat` case 13: string
-/// masked on testnet). Wording is Shadowbook's own.
-pub const ERR_NO_ISOLATED_POSITION: &str =
-    "Cannot update isolated margin without an open isolated position.";
-/// Adding more isolated margin than the cross account can transfer, or removing more than the
-/// transfer requirement leaves (section 10.1). Wording is Shadowbook's own.
-pub const ERR_ISOLATED_MARGIN: &str = "Insufficient margin to update isolated margin.";
-/// Removing margin from a strict-isolated position (section 9.1). Wording is Shadowbook's own.
-pub const ERR_STRICT_ISOLATED: &str = "Margin cannot be removed from a strict isolated position.";
+/// `updateIsolatedMargin` / `topUpIsolatedOnlyMargin` without a position. [NODE]
+pub const ERR_NO_ISOLATED_POSITION: &str = "Cannot update margin for empty position.";
+/// `updateIsolatedMargin` on a cross position. [NODE]
+pub const ERR_NOT_ISOLATED: &str = "Position does not use isolated margin.";
+/// `updateIsolatedMargin` with `ntli: 0`. [NODE]
+pub const ERR_ISOLATED_ZERO: &str = "Update to isolated margin cannot be zero.";
+/// Adding more isolated margin than the cross account can transfer (section 10.1). [NODE]
+pub const ERR_ISOLATED_MARGIN: &str =
+    "Account does not have sufficient margin available for increase.";
+/// Removing more isolated margin than the transfer requirement leaves (section 10.1). [NODE]
+pub const ERR_ISOLATED_MARGIN_REMOVE: &str =
+    "Position does not have sufficient margin for reduction.";
+/// Removing margin from a strict-isolated position (section 9.1). [NODE]
+pub const ERR_STRICT_ISOLATED: &str =
+    "Cannot remove isolated margin for this asset. To remove margin, reduce the position.";
+/// `topUpIsolatedOnlyMargin` on an asset that is not strict isolated. [NODE]; the nktkas SDK's
+/// testnet test tops up a strict-isolated asset (ANIME) with `leverage: "0.5"`.
+pub const ERR_NOT_STRICT_ISOLATED: &str = "Asset not strict isolated";
+
+/// Leverage above what the margin tier at the current position size allows. [NODE]
+pub fn err_tier_leverage(max: u32) -> String {
+    format!(
+        "Max leverage at current position size is {max}x. To increase leverage, reduce position size."
+    )
+}
 /// A cancel with `f: true` that names a trigger order (`exchange.md` 11.2 states the rule, not the
 /// string). Wording is Shadowbook's own.
 pub const ERR_FAST_CANCEL_TRIGGER: &str = "Orders with f: true cannot cancel trigger orders.";
@@ -784,10 +805,10 @@ pub const ADL_DIR: &str = "Auto-Deleveraging";
 
 /// USDC `topUpIsolatedOnlyMargin` adds to an isolated position: what brings its equity at the mark
 /// up to `notional / leverage`, rounded up to 6 decimals; zero when it is already there (a top-up
-/// never removes margin). Shadowbook's reading: it applies to any isolated position (not only
-/// `onlyIsolated` assets), the leverage must be in `1..=maxLeverage` and may be fractional (the
-/// value type is UNVERIFIED; a number or a numeric string is accepted on the wire), and an amount
-/// above what the cross account can transfer is refused whole with [`ERR_ISOLATED_MARGIN`].
+/// never removes margin). It applies to strict-isolated assets only ([`ERR_NOT_STRICT_ISOLATED`]);
+/// the leverage may be fractional and below 1 (above 0, at most `maxLeverage`; the nktkas SDK's
+/// testnet test sends the string "0.5", and a number is accepted too), and an amount above what
+/// the cross account can transfer is refused whole with [`ERR_ISOLATED_MARGIN`].
 pub fn top_up_amount(notional: Usd, equity: Usd, leverage: Decimal) -> Usd {
     let need =
         (notional / leverage - equity).round_dp_with_strategy(6, RoundingStrategy::AwayFromZero);

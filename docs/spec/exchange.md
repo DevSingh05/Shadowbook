@@ -596,6 +596,17 @@ github.com/lalalune/hyperliquid-source (`src/action-wire/src/error_display/messa
 
 Key order `type, asset, isCross, leverage` [PY][RS]. `leverage` is an integer.
 
+Refusals (whole-request `err`, texts from the node's error table [NODE], 11.6):
+
+| Case | String |
+| --- | --- |
+| `leverage` 0 or above `maxLeverage` | `Invalid leverage value` (no period) |
+| `isCross: true` on an isolated-only asset | `Cross margin is not allowed for this asset.` |
+| Switching cross/isolated with an open position | `Cannot switch leverage type with open position.` |
+| Open position in a margin tier whose max leverage is below `leverage` | `Max leverage at current position size is {n}x. To increase leverage, reduce position size.` |
+| Lower cross leverage the account's margin cannot carry | `Cross position does not have sufficient margin available to decrease leverage. To decrease leverage, deposit more collateral.` |
+| Lower isolated leverage the position's margin cannot carry | `Isolated position does not have sufficient margin available to decrease leverage. To decrease leverage, add margin to the position.` |
+
 ### 11.8 `updateIsolatedMargin`
 
 ```json
@@ -605,7 +616,20 @@ Key order `type, asset, isCross, leverage` [PY][RS]. `leverage` is an integer.
 `ntli`: signed integer, USD × 1e6; negative removes margin. `isBuy`: "this parameter won't have any
 effect until hedge mode is introduced" [DOCS]; [PY] always sends `true`. Alternate action named in
 the docs: `{"type":"topUpIsolatedOnlyMargin","asset":…,"leverage":…}` (targets a leverage instead of
-a USD amount; value types UNVERIFIED).
+a USD amount). The nktkas SDK's testnet test sends `"leverage": "0.5"` (a string, below 1) on the
+strict-isolated ANIME and gets `ok`; Shadowbook takes any leverage above 0 up to `maxLeverage`.
+
+Refusals [NODE]:
+
+| Case | String |
+| --- | --- |
+| `ntli: 0` | `Update to isolated margin cannot be zero.` |
+| No position in the asset | `Cannot update margin for empty position.` |
+| The position is cross | `Position does not use isolated margin.` |
+| Adding more than the cross account can transfer | `Account does not have sufficient margin available for increase.` |
+| Removing below the transfer requirement (trading-rules 10.1) | `Position does not have sufficient margin for reduction.` |
+| Removing from a strict-isolated position | `Cannot remove isolated margin for this asset. To remove margin, reduce the position.` |
+| `topUpIsolatedOnlyMargin` on an asset that is not strict isolated | `Asset not strict isolated` |
 
 ### 11.9 `usdClassTransfer` (user-signed)
 
