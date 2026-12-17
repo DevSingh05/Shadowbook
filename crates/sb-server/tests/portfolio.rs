@@ -229,3 +229,15 @@ async fn leaderboard_ranks_by_window_pnl_and_shows_display_names() {
         .status();
     assert_eq!(s.as_u16(), 400);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replay_mids_follow_a_book_only_recording() {
+    // The recording has only `l2` frames: no context and no `bbo`. `allMids` must still show
+    // the middle of the book the engine fills against, not the captured fixture's mid.
+    let t = stepped().await;
+    advance(&t, 60_000).await;
+    let (code, mids) = t.post("/info", &json!({"type": "allMids"})).await;
+    assert_eq!(code, 200, "{mids}");
+    assert_eq!(mids["BTC"], "60000.5", "{}", mids["BTC"]);
+    t.server.shutdown().await.unwrap();
+}

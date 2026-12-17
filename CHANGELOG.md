@@ -2,6 +2,7 @@
 
 ## 0.1.0 (unreleased)
 
+- Replay: `allMids` falls back to the middle of the book when a recording has no context or `bbo` frames, so market orders are priced off the book the engine fills against.
 - Support sub-accounts: `createSubAccount` (deterministic addresses, mainnet's 10 to 80 allowance, optional $100k volume rule), `subAccountModify`, `subAccountTransfer` (micro-USD), `subAccountSpotTransfer`, `usdClassTransfer` with ` subaccount:`, trading for a sub-account through `vaultAddress` by its master or the master's agents, and the `subAccounts` and `userRole` reads.
 - Add prop-firm challenge rules per account (`POST`/`GET /shadowbook/accounts/<addr>/rules`): max daily loss and max drawdown in USDC close positions (what the book cannot absorb is sent again every second) and lock the account to reduce-only on a breach; a profit target marks the challenge passed.
 - Step through books on the strategy clock. The bundled SDK backtest produces reproducible session files.
