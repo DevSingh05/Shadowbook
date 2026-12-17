@@ -28,6 +28,7 @@ fn perp(coin: &str, id: u32, sz_decimals: u32, max: u32) -> AssetMeta {
             max_leverage: max,
         }],
         only_isolated: false,
+        no_cross: false,
         is_delisted: false,
         spot: None,
         deployer_fee_scale: None,

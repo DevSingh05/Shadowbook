@@ -86,6 +86,12 @@ pub struct AssetMeta {
     pub margin_tiers: Vec<MarginTier>,
     /// Asset can only be traded with isolated margin.
     pub only_isolated: bool,
+    /// `marginMode: "noCross"`: isolated only, but margin may be removed (every isolated-only
+    /// HIP-3 asset). An isolated-only asset without it is `strictIsolated` (`meta` docs:
+    /// "strictIsolated means margin cannot be removed, noCross means only isolated margin
+    /// allowed").
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_cross: bool,
     pub is_delisted: bool,
     /// The two tokens of a spot pair; `None` for perps. Spot `sz_decimals` is the base token's.
     #[serde(default, skip_serializing_if = "Option::is_none")]

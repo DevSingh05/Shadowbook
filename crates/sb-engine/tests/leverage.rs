@@ -722,6 +722,30 @@ fn isolated_only_assets_default_to_isolated_and_are_strict() {
         iso_margin(&mut h, A, "XTEN", dec!(-1)),
         CommandOutcome::Error(policy::ERR_STRICT_ISOLATED.into())
     );
+    // A `noCross` asset (every isolated-only HIP-3 asset) is isolated only, but its margin can
+    // be removed, and it takes no `topUpIsolatedOnlyMargin`.
+    let mut assets = common::metas();
+    let mut nc = asset("XTEN", 7, 0, 3, &[]);
+    nc.only_isolated = true;
+    nc.no_cross = true;
+    assets.push(nc);
+    h.ev(MarketEvent::Meta {
+        time_ms: 1600,
+        assets,
+    });
+    assert_eq!(
+        iso_margin(&mut h, A, "XTEN", dec!(5)),
+        CommandOutcome::Default
+    );
+    assert_eq!(
+        iso_margin(&mut h, A, "XTEN", dec!(-1)),
+        CommandOutcome::Default
+    );
+    assert!(h.e.is_isolated(A, "XTEN"));
+    assert_eq!(
+        iso_margin(&mut h, A, "XTEN", dec!(-4)),
+        CommandOutcome::Default
+    );
     // The live isolated short of section 11.2, rebuilt: marginUsed 7.17973 at mark 0.18795.
     let raw = dec!(28.60603);
     let m = dec!(0.18795);
@@ -893,12 +917,14 @@ fn a_gap_through_two_thirds_of_maintenance_goes_to_the_backstop() {
     assert_eq!(h.status(A, oid), OrderStatus::LiquidatedCanceled);
     let ev = liqs(&fx).remove(0);
     assert_eq!(ev.method, LiquidationMethod::Backstop);
-    // Equity at 48000 is 997.339645 - 1111.9 = -114.560355: the debt is written off with the
-    // positions; the trader keeps nothing.
+    // Equity at 48000 is 997.339645 - 1111.9 = -114.560355. The vault takes the long at the
+    // price that zeroes it, in the trader's favour as mainnet does for a bankrupt account:
+    // 48000 × (1 + 114.560355 / 4800) = 49145.60355, rounded to 49145.6; the 0.000355 left is
+    // written off and the trader keeps nothing.
     assert_eq!(ev.liquidated_account_value, dec!(-114.560355));
-    assert_eq!(ev.balance_adjustment, dec!(114.560355));
+    assert_eq!(ev.balance_adjustment, dec!(0.000355));
     let f = fills_of(&fx).remove(0);
-    assert_eq!((f.px, f.fee), (dec!(48000), dec!(0)));
+    assert_eq!((f.px, f.fee), (dec!(49145.6), dec!(0)));
     assert_eq!(f.liquidation.unwrap().method, LiquidationMethod::Backstop);
     let s = h.e.clearinghouse_state(A);
     assert!(s.asset_positions.is_empty());
@@ -912,11 +938,11 @@ fn a_book_that_cannot_absorb_the_liquidation_hands_it_to_the_backstop() {
     btc_book(
         &mut h,
         2000,
-        &[(dec!(39000), dec!(5))],
+        &[(dec!(30000), dec!(5))],
         &[(dec!(49800), dec!(1))],
     );
     // Equity 55.439645, maintenance 62.125, two thirds 41.4167: a book liquidation first. The
-    // only bid is below the 20% bound (39760).
+    // sell is bounded at 0.8 × the touch mid 39900 plus a tick, 31921; the only bid is below.
     let fx = mark(&mut h, BTC, 3000, dec!(49700));
     let ev = liqs(&fx).remove(0);
     assert_eq!(ev.method, LiquidationMethod::Backstop);
@@ -1062,6 +1088,14 @@ const C: &str = "0x00000000000000000000000000000000000000cc";
 
 /// A long 0.1 BTC (section 11.4); B (10000 USDC) short 0.03 and C (20000 USDC) short 0.05, both
 /// sold at 59118. B also rests a reduce-only buy that ADL leaves with nothing to reduce.
+/// ADL is off by default (mainnet's vault takes bankrupt accounts); these tests turn it on.
+fn adl_engine() -> H {
+    H::with(EngineConfig {
+        auto_deleverage: true,
+        ..EngineConfig::default()
+    })
+}
+
 fn adl_setup(h: &mut H) -> Oid {
     long_0_1(h);
     h.open(B, dec!(10000));
@@ -1075,7 +1109,7 @@ fn adl_setup(h: &mut H) -> Oid {
 
 #[test]
 fn a_negative_backstop_auto_deleverages_the_best_ranked_opposite_positions_at_the_mark() {
-    let mut h = H::new();
+    let mut h = adl_engine();
     let ro = adl_setup(&mut h);
     // Opening fees: B 1773.54 x 0.00045 = 0.798093, C 2955.9 x 0.00045 = 1.330155.
     assert_eq!(h.e.account(B).unwrap().cash, dec!(11772.741907));
@@ -1208,7 +1242,7 @@ fn a_backstop_with_equity_left_goes_to_the_vault_alone() {
 
 #[test]
 fn an_isolated_bankrupt_position_deleverages_without_touching_the_cross_balance() {
-    let mut h = H::new();
+    let mut h = adl_engine();
     h.open(A, dec!(1000));
     lev(&mut h, A, BTC, 20, false);
     h.place(A, ioc(BTC, Side::Bid, dec!(59119), dec!(0.1)));
@@ -1378,4 +1412,43 @@ fn determinism_and_snapshot_round_trip_with_the_new_state() {
         assert_eq!(x.ev(ev.clone()), y.ev(ev));
     }
     assert_eq!(x.e, y.e);
+}
+
+/// The node's mid-price builder (`policy::mid_market_px`): 1.2 / 0.8 of the touch midpoint on
+/// the price grid, a sell one tick up. Mainnet's BTC liquidation buy of 2026-12-16 had `limitPx`
+/// 53679 at mark 44733: the mid of 44732 / 44733 gives it, the mark alone would give 53680.
+#[test]
+fn liquidation_orders_are_priced_from_the_touch_midpoint() {
+    assert_eq!(
+        policy::mid_market_px(Side::Bid, dec!(44732), dec!(44733), dec!(0.2), 5),
+        dec!(53679)
+    );
+    assert_eq!(
+        policy::bounded_market_px(Side::Bid, dec!(44733), dec!(0.2), 5),
+        dec!(53680)
+    );
+    // A sell adds a whole tick even on the grid: mid 25000 × 0.97 = 24250 → 24251.
+    assert_eq!(
+        policy::mid_market_px(Side::Ask, dec!(24999), dec!(25001), dec!(0.03), 4),
+        dec!(24251)
+    );
+    // At most 6 − szDecimals decimals: PUMP (0), mid 0.0024445 × 1.2 = 0.0029334 → 0.002933.
+    assert_eq!(
+        policy::mid_market_px(Side::Bid, dec!(0.002444), dec!(0.002445), dec!(0.2), 0),
+        dec!(0.002933)
+    );
+}
+
+/// A liquidation price that lands in the next margin tier uses that tier's rate and deduction.
+/// Live `clearinghouseState` (2026-12-17): a cross JUP short of 943,340 at notional 178,253.5264,
+/// account value 4,634,981.0808159998 and cross maintenance 1,217,980.666646, on the
+/// `tiered 10x` table (5x from 3,000,000), showed `liquidationPx` `3.6178670921`.
+#[test]
+fn a_liquidation_price_in_the_next_tier_uses_its_deduction() {
+    let jup = asset("JUP", 170, 0, 10, &[(dec!(0), 10), (dec!(3000000), 5)]);
+    let szi = dec!(-943340);
+    let mark = dec!(178253.5264) / dec!(943340);
+    let avail = dec!(4634981.0808159998) - dec!(1217980.666646);
+    let px = rules::liquidation_px(&jup, szi, mark, avail).unwrap();
+    assert_eq!(px.round_dp(10), dec!(3.6178670921));
 }

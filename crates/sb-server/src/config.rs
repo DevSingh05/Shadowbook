@@ -184,6 +184,9 @@ pub struct ServerConfig {
     /// recording has no settlement for (trading-rules 8.1). On by default; live runs mirror
     /// mainnet's settlements and never compute their own.
     pub replay_funding: bool,
+    /// Close a bankrupt account's positions against opposite paper accounts (ADL) instead of
+    /// giving them to the liquidator vault. Off by default, as mainnet's vault takes them.
+    pub auto_deleverage: bool,
     /// Share of unexplained level shrinkage assumed to be ahead of a resting paper order.
     pub cancel_share: Decimal,
     /// Fraction of each level unavailable to large takers in the optional stress model.
@@ -273,6 +276,7 @@ impl Default for ServerConfig {
             sub_account_volume_requirement: false,
             schedule_cancel_volume_requirement: false,
             replay_funding: true,
+            auto_deleverage: false,
             vault_create_fee: false,
             cancel_share: Decimal::new(5, 1),
             impact_share: Decimal::ZERO,

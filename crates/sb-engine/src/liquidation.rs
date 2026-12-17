@@ -240,7 +240,17 @@ impl Engine {
             Side::Bid
         };
         let sz_decimals = self.assets.get(coin).map_or(0, |m| m.sz_decimals);
-        let limit_px = policy::bounded_market_px(side, mark, policy::LIQ_SLIPPAGE, sz_decimals);
+        // The node prices it from the book's midpoint, not the mark (`policy::mid_market_px`).
+        let limit_px = match self
+            .markets
+            .get(coin)
+            .map(|m| (m.best(Side::Bid), m.best(Side::Ask)))
+        {
+            Some((Some(b), Some(a))) => {
+                policy::mid_market_px(side, b, a, policy::LIQ_SLIPPAGE, sz_decimals)
+            }
+            _ => policy::bounded_market_px(side, mark, policy::LIQ_SLIPPAGE, sz_decimals),
+        };
         let liquidation = OrderLiquidation {
             method: LiquidationMethod::Market,
             mark_px: mark,
@@ -265,7 +275,8 @@ impl Engine {
         let dex = scope_dex(scope);
         let cash_start = self.accounts.get(addr).map_or(zero, |a| a.cash_of(&dex));
         let figures = self.scope_figures(addr, scope);
-        let adl = figures.is_some_and(|(equity, _, _)| policy::adl_applies(equity));
+        let adl = self.config.auto_deleverage
+            && figures.is_some_and(|(equity, _, _)| policy::adl_applies(equity));
         // The share of notional the scope's equity covers: each position is taken that far
         // beyond its mark ([`policy::backstop_px`]).
         let share = figures

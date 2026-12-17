@@ -775,6 +775,43 @@ pub fn trigger_market_px(side: Side, mark: Px, sz_decimals: u32) -> Px {
     bounded_market_px(side, mark, TRIGGER_MARKET_SLIPPAGE, sz_decimals)
 }
 
+/// Limit price of the node's mid-price market order builders (release #115, `RE-014-mid-market-
+/// order-builder-115` in github.com/lalalune/hyperliquid-source): the best bid/ask midpoint times
+/// `1 + slippage` for a buy or `1 − slippage` for a sell, put on the price grid (5 significant
+/// figures, at most `6 − szDecimals` decimals) by rounding down, and a sell then adds one whole
+/// tick even when the price was already on the grid. Two builder pairs use 1.2 / 0.8 (the
+/// `LiquidationMarket` orders, [`LIQ_SLIPPAGE`]) and one 1.03 / 0.97 (an IOC, read as the TWAP
+/// slice, [`TWAP_SLIPPAGE`]).
+///
+/// [LIVE] the three liquidation orders of 2026-12-16 fit this and not the mark: BTC 53679 is
+/// 1.2 × 44732.5, the mid of a 44732 / 44733 touch (1.2 × mark 44733 gives 53680); PUMP 0.002933
+/// and kPEPE 0.004456 are what a one-tick touch at their marks gives (1.2 × mark gives 0.002932
+/// and 0.004453). The touches themselves were not recorded.
+pub fn mid_market_px(side: Side, bid: Px, ask: Px, slippage: Decimal, sz_decimals: u32) -> Px {
+    let mid = (bid + ask) / Decimal::TWO;
+    let raw = mid * (Decimal::ONE + side.sign() * slippage);
+    if raw <= Decimal::ZERO {
+        return raw.max(Decimal::ZERO);
+    }
+    let max_dp = 6u32.saturating_sub(sz_decimals);
+    let dp_tick = Decimal::new(1, max_dp);
+    // 5 significant figures: tick = 10^(digits before the point − 5).
+    let mut sf_tick = Decimal::ONE;
+    let mut v = raw;
+    while v >= dec!(100000) {
+        v /= Decimal::TEN;
+        sf_tick *= Decimal::TEN;
+    }
+    while v < dec!(10000) {
+        v *= Decimal::TEN;
+        sf_tick /= Decimal::TEN;
+    }
+    let tick = sf_tick.max(dp_tick);
+    let q = (raw / tick).floor();
+    let px = q * tick + if side.is_buy() { Decimal::ZERO } else { tick };
+    px.normalize()
+}
+
 /// `mark × (1 ± slippage)` rounded to a valid perp price.
 pub fn bounded_market_px(side: Side, mark: Px, slippage: Decimal, sz_decimals: u32) -> Px {
     let raw = mark * (Decimal::ONE + side.sign() * slippage);
@@ -870,10 +907,12 @@ pub const ISOLATED_FEE_FROM_CROSS: bool = true;
 /// cross balance (documented for strict isolated only, section 9.1).
 pub const ISOLATED_RELEASE_PROPORTIONAL: bool = true;
 
-/// Isolated-only assets (`onlyIsolated`) are treated as `strictIsolated`: the one such main-dex
-/// asset is (section 9.1).
-pub fn strict_isolated(only_isolated: bool) -> bool {
-    only_isolated
+/// Whether an asset is `strictIsolated` (margin cannot be removed; `topUpIsolatedOnlyMargin`
+/// applies): isolated-only and not `noCross`. [LIVE] `meta` 2026-12-17: the 8 isolated-only
+/// main-dex assets are all `strictIsolated`; every isolated-only `xyz` asset is `noCross`, which
+/// the docs describe as "only isolated margin allowed", without the removal ban.
+pub fn strict_isolated(only_isolated: bool, no_cross: bool) -> bool {
+    only_isolated && !no_cross
 }
 
 /// Negative balance left after a **book** liquidation closed everything is written off, and an
@@ -925,17 +964,20 @@ pub fn adl_rank(
 }
 
 /// Price at which the backstop takes a position: the mark moved against the trader by
-/// `share = equity / notional` of the whole scope, so that the scope's equity is used up by the
-/// closes themselves, rounded to the asset's price decimals (`6 − szDecimals`, no significant-
-/// figure limit). [LIVE] account 0x0b69…26f2 backstopped at 1796560316892 with BTC and ETH
-/// shorts: fills at 47102.1 over mark 46618.0 and 1459.2 over mark 1444.2, both `1.010385`. A
-/// non-positive equity gives the mark.
+/// `share = equity / notional` of the whole scope, the same relative move for every position, so
+/// that the closes themselves use up the equity; a negative equity moves the prices in the
+/// trader's favour and the vault absorbs the deficit. Rounded to the asset's price decimals
+/// (`6 − szDecimals`, no significant-figure limit).
+///
+/// [LIVE] (backstop fills of HLP's child vaults, 462 liquidations, 2026-12-16): every one of the
+/// nine multi-position cross backstops moved all its positions by one relative share, equal to
+/// within the printed precision of `markPx` (e.g. SOL, BTC, ETH longs all at −1.1082%; BTC and ETH
+/// at −0.9636%). One of them, account 0x2f4a…, was bankrupt: its HYPE, XPL and ETH longs were
+/// taken 2.042% *above* the mark and its ZEC short 2.042% below, with no ADL fill.
 pub fn backstop_px(long: bool, mark: Px, share: Decimal, sz_decimals: u32) -> Px {
-    if share <= Decimal::ZERO {
-        return mark;
-    }
     let sign = if long { -Decimal::ONE } else { Decimal::ONE };
-    (mark * (Decimal::ONE + sign * share)).round_dp(6u32.saturating_sub(sz_decimals))
+    let px = (mark * (Decimal::ONE + sign * share)).round_dp(6u32.saturating_sub(sz_decimals));
+    if px <= Decimal::ZERO { mark } else { px }
 }
 
 /// `method` of an ADL counterparty's fill. Not in the spec: Shadowbook's own spelling.

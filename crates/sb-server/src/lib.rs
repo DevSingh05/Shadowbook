@@ -151,6 +151,7 @@ fn engine_config(cfg: &ServerConfig, base: EngineConfig) -> EngineConfig {
             rust_decimal::Decimal::ZERO
         },
         synthetic_funding: cfg.replay.is_some() && cfg.replay_funding,
+        auto_deleverage: cfg.auto_deleverage,
         vault_create_fee: if cfg.vault_create_fee {
             sb_engine::policy::VAULT_CREATE_FEE
         } else {

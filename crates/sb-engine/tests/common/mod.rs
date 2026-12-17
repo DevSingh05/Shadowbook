@@ -31,6 +31,7 @@ pub fn asset(
             })
             .collect(),
         only_isolated: false,
+        no_cross: false,
         is_delisted: false,
         spot: None,
         deployer_fee_scale: None,

@@ -150,7 +150,9 @@ TWAP as Shadowbook runs it:
 - **Slice size:** slice k aims at `k / n × size` and takes at most 3 normal slices, rounded down to
   the lot. With `t` (randomize), every slice but the last is scaled by up to ±20%. That factor
   comes from a hash of the TWAP id and slice number, so a replay sends the same slices.
-- **Execution:** a slice is an IOC at most 3% through the reference price, exempt from the
+- **Execution:** a slice is an IOC at most 3% through the touch midpoint (the node's 1.03 / 0.97
+  mid-price builder with an IOC tif; reading it as the TWAP slice is an inference; same grid rule
+  as liquidation orders, 11.3), exempt from the
   10 USDC minimum order value. A slice that finds nothing to fill is caught up later. Slice fills
   have `hash` 0x00…0 [DOCS] and carry `twapId` in `userFills` and `userTwapSliceFills`.
 - **Responses** [DOCS, exchange-endpoint]: `{"running":{"twapId":N}}`, `"success"` and `{"error":…}`
@@ -318,6 +320,19 @@ without the band. Their mainnet `userRole`: HLP `0xdfc2…f303` and its children
 `0x07be…c2ad`, `0x93e2…333d`, `0xa150…a0b0` (`missing`). Shadowbook exempts the same eight
 (`policy::PRICE_BAND_EXEMPT`); a paper account can only be one of them by opening it at that
 address. Neither SOL bidder above is on the list, so the exemption does not explain them.
+
+**The other three writers of the band status.** Besides the perp and spot gates, three functions
+of the node write the band refusal (`0x63`): `0x5a21510`, `0x5a21ed0` and `0x2d3a160`, which are
+copies of one order price shaping step (`RE-006-order-price-shape-115` in the same repository).
+They build a limit price for an order the node prices itself: a reference (the request's own or
+the mark row), moved by an amount or by a fraction in units of 1/100000, then × 1.1 for a buy or
+× 0.9 for a sell put on the tick grid (a sell one tick up). The 10% factor is the TP/SL market
+slippage of 2.3. On that price they run, in order: a size × price overflow cap (`0x6d`), an
+available-amount cap (`0x6c`), a minimum value of 10 USDC (`0xc8`, skipped for two
+system-looking users of 20 bytes `0xff` or `0xee`), a time gate (`0x78`), then the same band
+(`0x63`) of the final limit against the moved reference, with the same exemption slot. Since the
+limit is 1.1× or about 0.9× that reference, the band cannot refuse it at p = 0.8, so for the
+orders this step builds the band is inert; Shadowbook does not model it there.
 
 ### 4.2 Maximum order value
 
@@ -684,7 +699,11 @@ replay) the engine computes it for main-dex perps from what it replays:
 | No cross (`marginMode: "noCross"`, HIP-3 only) | Isolated only, margin removal allowed. | as isolated |
 
 `onlyIsolated: true` is deprecated and means "either `strictIsolated` or `noCross`" [DOCS]. On the
-main dex exactly one listed asset carries it [LIVE]: `XTEN` (`strictIsolated`, 3×).
+main dex exactly one listed asset carries it [LIVE]: `XTEN` (`strictIsolated`, 3×). [LIVE]
+2026-12-17: the main dex has 8 isolated-only assets, all `strictIsolated`; every isolated-only
+asset of `xyz` is `noCross`. Shadowbook reads `marginMode`: a `noCross` asset is isolated only but
+lets margin be removed, and refuses `topUpIsolatedOnlyMargin` (`Asset not strict isolated`); it
+used to treat every isolated-only asset as strict.
 
 The mode is per (user, asset), set with `updateLeverage.isCross`. One position per asset
 (`"type":"oneWay"`); there is no hedge mode [DOCS: `updateIsolatedMargin.isBuy` "won't have any
@@ -826,6 +845,15 @@ Verified [LIVE] to all printed digits (10 decimals) on standard-mode accounts:
 | Isolated short | `szi −114.0` XTEN, mark 0.18795, `marginUsed 7.17973`, `mmr 1/6` | `"0.2150829323"` = `0.18795 + (7.17973 − 21.4263/6)/114/(1 + 1/6)` |
 | Isolated long | `szi 1962.0` XTEN, `marginUsed 122.823796` | `"0.1504184122"` |
 
+- **Across a margin tier.** `l` alone is not enough when the liquidation price lands in another
+  tier than the current notional: that tier's maintenance deduction moves the price too. Solving
+  `margin_available + MM(mark) + szi × (P − mark) = |szi| × P × l_t − d_t` for `P` gives
+  `P = (margin_available + MM(mark) − szi × mark + d_t) / (|szi| × l_t − szi)`, which is the formula
+  above inside one tier. [LIVE] 2026-12-17: 299 positions of 6 standard-mode accounts (public
+  `clearinghouseState`; unified accounts skipped) all match to 1e-6, and the account sums of
+  `ntl × mmr − deduction` equal `crossMaintenanceMarginUsed` to the cent on all 6. One position
+  needed the tier term: a cross JUP short of 943,340 (table 51, 5x above 3,000,000) shows
+  `3.6178670921`; this solution gives 3.61786709206, the rate-only formula 3.4819.
 - `liquidationPx` is `null` when the formula gives a non-positive price (e.g. a long backed by more
   collateral than its notional) [LIVE].
 - For cross it is an estimate that moves with every other position and with funding [DOCS].
@@ -867,23 +895,35 @@ accounts they liquidated, `orderStatus` of the liquidation orders]:
   scope, by asset id, in one pass.
 - **20% of a large position:** kPEPE short of 76,962,076 (about 285k USDC): `origSz` 15,392,415,
   exactly a fifth.
-- **The bound:** `limitPx` is about 1.2× the fill's `markPx` for a buy (BTC 53679 over 44733,
-  PUMP 0.002933 over 0.002443, kPEPE 0.004456 over 0.003711); Shadowbook bounds at ±20% of the
-  mark. The order is `orderType` `"Market"`, `tif` `"LiquidationMarket"`, `reduceOnly` true.
+- **The bound:** `limitPx` is 1.2× (buy) or 0.8× (sell) the **midpoint of the best bid and ask**,
+  not of the mark. The node's mid-price builders (release #115, `RE-014-mid-market-order-builder-115`
+  in github.com/lalalune/hyperliquid-source) load exactly 1.2 / 0.8 for the record with tif byte 4
+  (`LiquidationMarket`), round down to the price grid, and add one whole tick to a sell even when
+  it is on the grid. Live: BTC 53679 = 1.2 × 44732.5, the mid of a 44732 / 44733 touch, where
+  1.2 × the mark 44733 would give 53680; PUMP 0.002933 and kPEPE 0.004456 are what one-tick touches
+  at their marks give (1.2 × mark gives 0.002932 and 0.004453). Shadowbook prices liquidation
+  orders this way (`policy::mid_market_px`), from the mark only when a side of the book is empty.
+  The order is `orderType` `"Market"`, `tif` `"LiquidationMarket"`, `reduceOnly` true.
 - **Book liquidation fills** read like any close: `dir` `"Close Short"`, `crossed` true, and the
   liquidated user pays the taker fee (0.045% on all five orders above).
 - **Backstop fills** carry `method` `"backstop"`, `fee` `"0.0"`, and `dir`
   `"Liquidated Cross Short"`, `"Liquidated Isolated Long"` and so on, on both sides (the
   liquidator's fill repeats the liquidated position's description). The liquidated user's side is
   `crossed` false, the liquidator's true.
-- **Backstop price:** not the mark. Account `0x0b69…26f2` (cross BTC and ETH shorts) was taken at
-  47102.1 over mark 46618.0 and 1459.2 over 1444.2: both 1.010385× the mark. That is the mark
-  moved against the trader by the share of notional the remaining equity covers, so the closes
-  themselves use up the equity and the trader keeps nothing. Shadowbook prices a backstop that
-  way (`policy::backstop_px`, rounded to the price decimals; any rounding residue is written off).
-  A second account (STRK short and ARB long) gave 1.02807× and 0.97173×, close to but not exactly
-  one share, so the venue's split across positions is not fully pinned down. A scope with
-  negative equity is closed at the mark and deleveraged (step 4).
+- **Backstop price:** not the mark. Every position of the scope is taken at its mark moved by one
+  common relative share, against the trader, so the closes themselves use up the equity:
+  `px = mark × (1 − side × equity / notional)`, rounded to the price decimals (`6 − szDecimals`,
+  no significant-figure limit). Shadowbook does this (`policy::backstop_px`); a rounding residue is
+  written off. Evidence: 462 backstops in the fills of HLP's child vaults (2026-12-16); all nine
+  multi-position cross backstops moved every position by the same share, equal to within the
+  printed precision of `markPx` (SOL, BTC and ETH longs of one account all at −1.1082%; BTC and
+  ETH pairs at −0.8652%, −0.8632%, −0.9636%, −1.2306%). The earlier STRK/ARB pair (1.02807× and
+  0.97173×) is the one sample off by more than that.
+- **A bankrupt account goes to the vault, not to ADL.** Account `0x2f4a…` was backstopped with
+  negative equity: its HYPE, XPL and ETH longs were taken 2.042% *above* their marks and its ZEC
+  short 2.042% below, i.e. at the prices that bring its equity to zero, and none of the latest
+  2,000 fills of any of HLP's seven children reads `Auto-Deleveraging`. Shadowbook's backstop does the same by default;
+  paper ADL (step 4) is opt-in (`auto_deleverage`).
 
 Traces left behind:
 
