@@ -110,6 +110,26 @@ pub struct LiquidationMark {
     pub account: String,
 }
 
+/// Session-wide closing counts must be collected before scope combines fills.
+#[derive(Debug, Default)]
+pub(crate) struct FillStats {
+    pub closes: usize,
+    pub wins: usize,
+    // Global row offsets preserve input order when fills share a reset's timestamp.
+    pub resets: Vec<usize>,
+}
+
+impl FillStats {
+    fn observe(&mut self, fill: &Fill) {
+        let reducing = !fill.start_position.is_zero()
+            && fill.start_position.is_sign_positive() != fill.side.is_buy();
+        if reducing || fill.dir.starts_with("Close") || !fill.closed_pnl.is_zero() {
+            self.closes += 1;
+            self.wins += usize::from(fill.closed_pnl > Decimal::ZERO);
+        }
+    }
+}
+
 /// A session opened for the scope.
 #[derive(Debug)]
 pub struct Model {
@@ -127,6 +147,7 @@ pub struct Model {
     pub equity: BTreeMap<String, Vec<(u64, f64)>>,
     /// Fill rows, in time order.
     pub fills: Vec<FillRow>,
+    pub(crate) fill_stats: BTreeMap<String, FillStats>,
     /// Liquidations, in time order.
     pub liquidations: Vec<LiquidationMark>,
     /// The time of every step, in order.
@@ -167,6 +188,7 @@ impl Model {
             coins: Vec::new(),
             equity: BTreeMap::new(),
             fills: Vec::new(),
+            fill_stats: BTreeMap::new(),
             liquidations: Vec::new(),
             step_times: Vec::with_capacity(session.steps() as usize),
             resets: BTreeMap::new(),
@@ -203,6 +225,7 @@ impl Model {
             flows,
             equity,
             fills,
+            fill_stats,
             liquidations,
             step_times,
             resets,
@@ -232,7 +255,13 @@ impl Model {
                     active.insert(sub.account.to_ascii_lowercase());
                 }
                 Input::ResetAccount { address, .. } => {
-                    active.insert(address.to_ascii_lowercase());
+                    let address = address.to_ascii_lowercase();
+                    fill_stats
+                        .entry(address.clone())
+                        .or_default()
+                        .resets
+                        .push(fills.len());
+                    active.insert(address);
                 }
                 Input::MoveAccount { to, .. } => {
                     active.insert(to.to_ascii_lowercase());
@@ -249,8 +278,10 @@ impl Model {
                 match effect {
                     Effect::Fill { account, fill } => {
                         notable = true;
-                        active.insert(account.to_ascii_lowercase());
-                        push_fill(fills, account, fill);
+                        let address = account.to_ascii_lowercase();
+                        active.insert(address.clone());
+                        fill_stats.entry(address.clone()).or_default().observe(fill);
+                        push_fill(fills, &address, fill);
                     }
                     Effect::Liquidation { account, .. } => {
                         notable = true;

@@ -437,7 +437,7 @@ fn account(model: &Model, a: &str, end: u64) -> Option<AccountReport> {
     }
     let f = |d: Decimal| d.to_f64().unwrap_or(0.0);
     let (mut fills, mut volume, mut fees, mut closed) = (0, 0.0, 0.0, 0.0);
-    let (mut closes, mut won) = (0usize, 0usize);
+    let stats = model.fill_stats.get(a);
     let mut by = [0.0_f64; 5];
     let mut coins = BTreeSet::new();
     for r in model.fills_of(a) {
@@ -446,12 +446,6 @@ fn account(model: &Model, a: &str, end: u64) -> Option<AccountReport> {
         volume += ntl;
         fees += f(r.fee);
         closed += f(r.closed_pnl);
-        if r.dir.starts_with("Close") || !r.closed_pnl.is_zero() {
-            closes += 1;
-            if r.closed_pnl.is_sign_positive() && !r.closed_pnl.is_zero() {
-                won += 1;
-            }
-        }
         let i = match r.liquidity {
             Liquidity::Taker => 0,
             Liquidity::Queue => 1,
@@ -470,7 +464,21 @@ fn account(model: &Model, a: &str, end: u64) -> Option<AccountReport> {
         }
     };
     let pnl = model.pnl(a, end, end_equity)?;
-    let t = round_trips(model.fills_of(a)).stats();
+    // Only the final stretch can have open trips. Keep every completed trip
+    // in the session, even if a later reset removed the account's positions.
+    let mut trips = Trips::default();
+    let mut start = 0;
+    for stop in stats
+        .into_iter()
+        .flat_map(|s| s.resets.iter().copied())
+        .chain([model.fills.len()])
+    {
+        let part = round_trips(model.fills[start..stop].iter().filter(|r| r.account == a));
+        trips.closed.extend(part.closed);
+        trips.open = part.open;
+        start = stop;
+    }
+    let t = trips.stats();
     let points = hourly(since.max(model.start_ms), end, |t| {
         Some((model.equity_at(a, t)?, model.net_deposits(a, t)))
     });
@@ -495,7 +503,9 @@ fn account(model: &Model, a: &str, end: u64) -> Option<AccountReport> {
         volume: round(volume, 6),
         fees: round(fees, 6),
         closed_pnl: round(closed, 6),
-        win_rate_pct: (closes > 0).then(|| round(won as f64 / closes as f64 * 100.0, 4)),
+        win_rate_pct: stats
+            .filter(|s| s.closes > 0)
+            .map(|s| round(s.wins as f64 / s.closes as f64 * 100.0, 4)),
         net_closed_pnl: round(closed - fees, 6),
         trips: t.trips,
         open_trips: t.open_trips,
