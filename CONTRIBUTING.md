@@ -89,3 +89,39 @@ Issues labelled [`good first issue`](https://github.com/DevSingh05/Shadowbook/la
 Many first contributions do not need an issue at all: a reply that differs from mainnet with the `/info` read that shows it, a client version that now works (or does not) with Shadowbook, or a docs page that was wrong for you.
 
 By contributing you agree that your work is released under the project's [MIT license](LICENSE).
+
+## Dependency updates
+
+Dependabot groups weekly updates. The [patch review workflow](.github/workflows/dependency-merge.yml)
+runs from `main` when a pull request finishes CI or Audit. It checks the
+[merge policy](.github/scripts/dependency_merge.py) again immediately before
+requesting a squash merge for the exact reviewed commit. It never checks out
+the proposed branch, runs its code or downloads its build artifacts.
+
+Automatic merging is limited to a single verified Dependabot commit on top
+of the current `main` in this repository. Two changes qualify.
+
+- The root `Cargo.lock` changes only registry patch versions and checksums.
+- The dashboard npm lockfile and optional package manifest change only patch
+  versions, npm registry artifact URLs and integrity values. The package set,
+  dependency relationships and scripts must stay unchanged.
+
+Minor, major, prerelease and `0.0.x` moves, Rust manifests, GitHub Actions,
+pinned compatibility clients and changes outside those files stay manual.
+A patch that adds a package or changes the dependency graph stays manual too.
+
+All nine CI jobs must pass for that commit. Cargo updates also need a successful
+Audit workflow. Pending or failed checks, outstanding change requests and a
+stale base prevent a merge. For dependency-only PRs GitHub can return the
+neutral CodeQL result `4 configurations not found`. Only that specific
+GitHub Advanced Security result is allowed, and only with successful Actions,
+JavaScript/TypeScript, Python and Rust scans on the exact base commit.
+
+To keep a PR open, add `hold` before the checks finish. To stop automation,
+disable **Dependabot patch review** in Actions. Removing a hold does not
+trigger a merge on its own. Review manually or rerun CI. The policy uses
+the repository workflow token. GitHub normally suppresses a second push CI
+run for merges made with that token. The checks on the PR are the gate.
+
+Run `python3 -m unittest discover -s .github/scripts` on Python 3.11+ to
+exercise the policy offline. Update the required job names when renaming CI jobs.

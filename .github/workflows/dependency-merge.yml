@@ -1,0 +1,39 @@
+name: Dependabot patch review
+
+on:
+  workflow_run:
+    workflows: [CI, Audit]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: dependency-merge-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  consider:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      checks: read
+      contents: write
+      pull-requests: read
+      statuses: read
+    steps:
+      # Never execute PR code or fetch artifacts in this privileged workflow.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Check the policy and merge only the evaluated head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/dependency_merge.py
