@@ -134,3 +134,43 @@ async fn a_stray_error_frame_precedes_a_websocket_post_that_still_succeeds() {
         .await;
     assert_eq!(s, 400, "{body}");
 }
+
+#[tokio::test]
+async fn a_matching_http_order_consumes_a_fault_exactly_once() {
+    let t = start().await;
+    let w = Wallet::new(154, Source::Testnet);
+    let cloid = "0x0000000000000000000000000000004a";
+    let route = "/shadowbook/chaos/once";
+    let arm = |mode| json!({"cloid":cloid, "mode":mode});
+    let order = || {
+        let mut item = limit(0, true, "60000", "0.001", "Ioc");
+        item["c"] = json!(cloid);
+        w.l1(order_action(vec![item]))
+    };
+    assert_eq!(
+        t.post(route, &json!({"cloid":"bad", "mode":"lostReply"}))
+            .await
+            .0,
+        400
+    );
+    assert_eq!(t.post(route, &arm("refuse")).await.0, 200);
+    // Neither a read nor a different order consumes this rule.
+    let unrelated = w.l1(order_action(vec![limit(0, true, "50000", "0.001", "Gtc")]));
+    assert_eq!(t.post("/exchange", &unrelated).await.0, 200);
+    assert_eq!(t.get("/shadowbook/chaos").await["once"]["hits"], 0);
+    assert_eq!(t.post("/exchange", &order()).await.0, 502);
+    let query = json!({"type":"orderStatus","user":w.address,"oid":cloid});
+    assert_eq!(t.info(query.clone()).await["status"], "unknownOid");
+    assert_eq!(t.post(route, &arm("lostReply")).await.0, 200);
+    assert_eq!(t.post("/exchange", &order()).await.0, 502);
+    assert_eq!(t.info(query).await["order"]["status"], "filled");
+    let state = t.get("/shadowbook/chaos").await;
+    assert_eq!(state["once"]["hits"], 1);
+    assert_eq!(state["injected"]["lostReplies"], 1);
+    assert_eq!(state["injected"]["httpErrors"], 1);
+    // Another matching request must get the exchange reply, even if rejected by the engine.
+    assert_eq!(t.post("/exchange", &order()).await.0, 200);
+    assert_eq!(t.get("/shadowbook/chaos").await["once"]["hits"], 1);
+    t.post("/shadowbook/chaos", &json!({})).await;
+    assert!(t.get("/shadowbook/chaos").await["once"].is_null());
+}

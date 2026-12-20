@@ -121,8 +121,13 @@ async fn surface(state: &Shared, request: Request, is_info: bool) -> Response {
         }
         response(reply)
     } else {
+        use crate::chaos::OrderFault;
+        let fault = state.chaos.claim(&value);
+        if fault == Some(OrderFault::Refuse) {
+            return response(Reply::text(502, "Bad Gateway"));
+        }
         let reply = exchange::handle(state, value).await;
-        if state.chaos.lose_reply() {
+        if fault == Some(OrderFault::LostReply) || state.chaos.lose_reply() {
             return response(Reply::text(502, "Bad Gateway"));
         }
         response(reply)

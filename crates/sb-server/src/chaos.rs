@@ -98,9 +98,27 @@ pub enum Refusal {
     BadGateway,
 }
 
+/// Which side of processing should fail for a targeted HTTP order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum OrderFault {
+    Refuse,
+    LostReply,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Once {
+    cloid: sb_types::Cloid,
+    mode: OrderFault,
+    #[serde(skip_deserializing)]
+    hits: u8,
+}
+
 /// Fault injection state shared by the HTTP and websocket handlers.
 pub struct Chaos {
     settings: Mutex<ChaosSettings>,
+    once: Mutex<Option<Once>>,
     rng: Mutex<u64>,
     http_errors: AtomicU64,
     lost_replies: AtomicU64,
@@ -113,6 +131,7 @@ impl Chaos {
     pub fn new(settings: ChaosSettings) -> Self {
         Self {
             settings: Mutex::new(settings),
+            once: Mutex::default(),
             rng: Mutex::new(0x9E37_79B9_7F4A_7C15 ^ sb_feed::live::now_ms()),
             http_errors: AtomicU64::new(0),
             lost_replies: AtomicU64::new(0),
@@ -135,6 +154,45 @@ impl Chaos {
             tracing::warn!(?settings, "fault injection on");
         }
         *self.settings.lock().unwrap_or_else(|e| e.into_inner()) = settings;
+        *self.once.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    pub(crate) fn arm(&self, rule: Once) -> bool {
+        let mut slot = self.once.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.as_ref().is_some_and(|r| r.hits == 0) {
+            return false;
+        }
+        *slot = Some(rule);
+        true
+    }
+
+    pub(crate) fn once(&self) -> Option<Once> {
+        self.once.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    // An HTTP response belongs to the entire batch. Claim it under one
+    // lock before dispatch, so concurrent retries cannot both consume it.
+    pub(crate) fn claim(&self, body: &serde_json::Value) -> Option<OrderFault> {
+        let action = body.get("action")?;
+        if action.get("type")?.as_str()? != "order" {
+            return None;
+        }
+        let mut slot = self.once.lock().unwrap_or_else(|e| e.into_inner());
+        let rule = slot.as_mut().filter(|r| r.hits == 0)?;
+        if !action.get("orders")?.as_array()?.iter().any(|o| {
+            o.get("c")
+                .and_then(|v| v.as_str())
+                .is_some_and(|id| id.eq_ignore_ascii_case(rule.cloid.as_str()))
+        }) {
+            return None;
+        }
+        rule.hits = 1;
+        match rule.mode {
+            OrderFault::Refuse => &self.http_errors,
+            OrderFault::LostReply => &self.lost_replies,
+        }
+        .fetch_add(1, Ordering::Relaxed);
+        Some(rule.mode)
     }
 
     /// Counters since start.
@@ -263,4 +321,24 @@ mod tests {
             .is_err()
         );
     }
+}
+
+#[test]
+fn concurrent_retries_claim_one_reply() {
+    use serde_json::json;
+    let c = Chaos::new(ChaosSettings::default());
+    let id = "0xabcd0000000000000000000000000000";
+    let rule = || serde_json::from_value(json!({"cloid":id,"mode":"lostReply"})).unwrap();
+    assert!(c.arm(rule()));
+    assert!(!c.arm(rule()));
+    let batch = json!({"action":{"type":"order","orders":[{},{"c":id}]}});
+    std::thread::scope(|s| {
+        let threads: Vec<_> = (0..8).map(|_| s.spawn(|| c.claim(&batch))).collect();
+        let hits = threads
+            .into_iter()
+            .filter_map(|t| t.join().unwrap())
+            .count();
+        assert_eq!(hits, 1);
+    });
+    assert_eq!(c.counts().lost_replies, 1);
 }

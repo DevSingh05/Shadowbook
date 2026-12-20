@@ -66,6 +66,7 @@ pub fn router(state: Shared) -> Router<Shared> {
         .route("/events", get(events))
         .route("/recordings", get(recordings))
         .route("/chaos", get(chaos_get).post(chaos_set))
+        .route("/chaos/once", post(chaos_once))
         .route("/chaos/drop-websockets", post(chaos_drop))
         .layer(axum::middleware::from_fn_with_state(state, guard))
         // Bots annotate from wherever they trade, so this one is not behind the admin guard.
@@ -910,8 +911,27 @@ fn annotation_request(body: &Value) -> Result<AnnotationRequest, String> {
 
 /// `GET /shadowbook/chaos`: the fault injection settings and what was injected so far.
 async fn chaos_get(State(state): State<Shared>) -> Response {
-    Json(json!({"settings": state.chaos.settings(), "injected": state.chaos.counts()}))
-        .into_response()
+    let mut status = json!({"settings": state.chaos.settings(), "injected": state.chaos.counts()});
+    if let Some(rule) = state.chaos.once() {
+        status["once"] = json!(rule);
+    }
+    Json(status).into_response()
+}
+
+/// Arm a single HTTP order fault without changing the background rates.
+async fn chaos_once(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
+    let rule = match serde_json::from_value(body) {
+        Ok(rule) => rule,
+        Err(e) => return bad(e.to_string()),
+    };
+    if !state.chaos.arm(rule) {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({"error":"an order fault is already pending"})),
+        )
+            .into_response();
+    }
+    chaos_get(State(state)).await
 }
 
 /// `POST /shadowbook/chaos {httpErrorRate?, lostReplyRate?, wsDropSecs?, wsErrorFrameRate?}`: replaces the settings
