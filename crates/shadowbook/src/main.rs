@@ -49,6 +49,21 @@ enum Cmd {
     #[command(after_long_help = REPLAY_EXAMPLES)]
     Replay(ReplayArgs),
 
+    /// Trace an order through a Flight Recorder session, including queue bounds and fills.
+    Explain {
+        /// Session directory, session name under --dir, or latest.
+        session: Option<String>,
+        /// Paper order ID.
+        #[arg(long)]
+        oid: u64,
+        /// Root of the recorded sessions.
+        #[arg(long, default_value = "data/recordings")]
+        dir: PathBuf,
+        /// Include every queue change in machine-readable output.
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Scrub through a recorded session like race telemetry (terminal UI).
     ///
     /// Equity curve with fills, positions, open orders, fills with their liquidity source,
@@ -894,6 +909,23 @@ async fn main() -> anyhow::Result<()> {
         Cmd::Record(args) => record::run(args).await,
         Cmd::Serve(args) => serve(*args).await,
         Cmd::Replay(args) => replay(&args),
+        Cmd::Explain {
+            session,
+            oid,
+            dir,
+            json,
+        } => {
+            let path = resolve_session(session.as_deref().unwrap_or("latest"), &dir)?;
+            let session = sb_recorder::Session::open(path)?;
+            let trace = sb_tui::explain::order(&session, oid)?
+                .with_context(|| format!("no order {oid} in session {}", session.id()))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&trace)?);
+            } else {
+                print!("{}", trace.to_text());
+            }
+            Ok(())
+        }
         Cmd::Scope(args) => scope(&args),
         Cmd::Report { session, dir, json } => report(session.as_deref(), &dir, json),
         Cmd::Sessions { dir } => sessions(&dir),

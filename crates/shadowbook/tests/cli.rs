@@ -132,3 +132,42 @@ fn serve_on_a_taken_port_suggests_another() {
     assert!(err.contains("is already in use"), "{err}");
     assert!(err.contains("shadowbook serve --listen"), "{err}");
 }
+
+#[test]
+fn explain_order_reconciles_every_piece_and_is_deterministic() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/sessions/demo");
+    let run = |oid: &str| {
+        shadowbook()
+            .arg("explain")
+            .arg(&dir)
+            .args(["--oid", oid, "--json"])
+            .output()
+            .unwrap()
+    };
+    let out = run("3");
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(out.stdout, run("3").stdout);
+    let order: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(order["status"], "filled");
+    assert_eq!(order["filledSize"], "0.1");
+    assert_eq!(order["fees"]["USDC"], "0.888925");
+    let rows = order["events"].as_array().unwrap();
+    assert!(
+        rows.windows(2)
+            .all(|p| p[0]["step"].as_u64() <= p[1]["step"].as_u64())
+    );
+    assert!(rows.iter().any(|r| r["kind"] == "submit"));
+    assert!(
+        rows.iter()
+            .any(|r| r["kind"] == "queue" && r["ahead"].is_string())
+    );
+    let fills: Vec<_> = rows.iter().filter(|r| r["kind"] == "fill").collect();
+    assert_eq!(fills.len(), 10);
+    assert_eq!(fills[0]["step"], 824);
+    assert_eq!(fills[0]["source"], "Trade");
+    let annotated: serde_json::Value = serde_json::from_slice(&run("1").stdout).unwrap();
+    assert_eq!(annotated["notes"].as_array().unwrap().len(), 4);
+    let missing = run("999999");
+    assert!(!missing.status.success());
+    assert!(stderr(&missing).contains("999999"));
+}

@@ -65,6 +65,17 @@ A paper account is created and funded with a configurable starting balance the f
 
 ## Flight Recorder
 
+The offline `explain` reader advances from the opening checkpoint in log order.
+It joins submissions and command results by request ID, selects order updates
+and fills by order ID and reconstructs the queue between updates. Equal exchange
+timestamps retain their distinct step numbers. The compact view folds runs of
+queue changes, while JSON preserves them. Linked annotations are identified by
+ID so the trace can be shared without printing prompt bodies.
+
+Scope groups partial fills for display. Report counts winning and closing fills
+before that grouping. It splits the round-trip calculation at each account’s
+reset by fill offset, so a reset and a new order can share a timestamp.
+
 `sb-recorder` logs every run (issue #22) and stores bot annotations (issue #24).
 
 **What is recorded.** The runtime task is the only code that touches the engine, and every way into it is a typed `Input`: a market event (feed data or the synthetic clock), a queued command (`submit`), an immediate command (`execute`), and the admin changes `ResetAccount`, `SetMark` and `MoveAccount`. Views get read-only access, so nothing changes the engine without being logged. A session starts with a checkpoint of the whole engine as the run began (after a snapshot load and its restart gap), then one `step` line per input in applied order, carrying the effects it returned (command results, order updates, fills, liquidations, funding, warnings) so a reader can show what happened without replaying. A clean shutdown appends the final state and writes `session.json`. Sessions are listed (and `latest` picks) by the start time in their first header, not by directory name.

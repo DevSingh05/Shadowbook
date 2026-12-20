@@ -17,6 +17,7 @@
 #![warn(missing_docs)]
 
 pub mod app;
+pub mod explain;
 pub mod fmt;
 pub mod model;
 pub mod report;
