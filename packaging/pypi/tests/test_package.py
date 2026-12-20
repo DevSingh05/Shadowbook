@@ -189,3 +189,121 @@ def test_no_orphan_after_failing_and_crashing_tests(tmp_path):
     assert len(started) == 3
     for pid in started:
         assert wait_gone(pid), f"server {pid} is still running\n{run.stdout}"
+
+
+@pytest.mark.parametrize("as_path", [True, False])
+def test_replay_a_recorded_directory_in_a_time_window(shadowbook_serve, tmp_path, as_path):
+    import gzip
+    import json
+    import shutil
+
+    # A miniature archive in the same format as shadowbook record. A closed
+    # hour is discoverable by its name, including before the index is written.
+    root = tmp_path / "market data"
+    shutil.copytree(shadowbook.recording().parents[1] / "info", root / "info")
+    folder = root / "coins" / "BTC"
+    folder.mkdir(parents=True)
+    start = 1795215807265
+    with gzip.open(folder / "20261120T230000Z.events.jsonl.gz", "wt") as stream:
+        for i in range(3):
+            book = {
+                "coin": "BTC", "time_ms": start + i * 1000,
+                "bids": [{"px": str(59234 + i), "sz": "1", "n": 1}],
+                "asks": [{"px": str(59235 + i), "sz": "1", "n": 1}],
+            }
+            stream.write(json.dumps({"n": i + 1, "event": {"Book": book}}) + "\n")
+    sb = shadowbook_serve(root if as_path else str(root), args=[
+        "--from", str(start + 1000), "--to", str(start + 2000)
+    ])
+    book = sb.info({"type": "l2Book", "coin": "BTC"})
+    assert book["time"] == start + 1000
+    assert float(book["levels"][0][0]["px"]) == 59235
+
+
+@pytest.mark.parametrize("joined", [True, False])
+def test_explicit_admin_auth_works_for_readiness_and_admin(shadowbook_serve, joined):
+    token = "local-test-only"
+    args = [f"--admin-token={token}"] if joined else ["--admin-token", token]
+    sb = shadowbook_serve(args=args, timeout=3)
+    assert sb.health()["status"] == "ok"
+    assert sb.admin("GET", "/shadowbook/accounts") == []
+    assert sb.info({"type": "allMids"})["BTC"]
+    assert token not in sb.log
+
+
+def test_two_strategy_clients_use_independent_clocks(shadowbook_serve):
+    import hyperliquid.exchange as sdk
+
+    timestamp = sdk.get_timestamp_ms
+    a = shadowbook_serve("BTC", pace="strategy", args=["--latency-ms", "0", "--latency-jitter-ms", "0"])
+    b = shadowbook_serve("ETH", pace="strategy")
+    btc, eth = a.clients(), b.clients()
+    first_a = a.health()["engine"]["timeMs"]
+    first_b = b.health()["engine"]["timeMs"]
+    for client, coin, price, size in [(btc, "BTC", 50000, 0.001), (eth, "ETH", 1500, 0.01)]:
+        reply = client.exchange.order(coin, True, size, price, {"limit": {"tif": "Gtc"}})
+        assert reply["status"] == "ok", reply
+        oid = reply["response"]["data"]["statuses"][0]["resting"]["oid"]
+        assert client.exchange.cancel(coin, oid)["status"] == "ok"
+    assert sdk.get_timestamp_ms is timestamp
+    assert a.clock.now == first_a
+    assert b.clock.now > first_b
+    frozen = b.clock.now
+    assert a.clock.advance()
+    assert a.clock.now > first_a
+    assert b.clock.now == frozen
+    assert a.clock.advance(a.clock.now + 1)
+    assert "filled" in btc.exchange.market_open("BTC", True, 0.001)["response"]["data"]["statuses"][0]
+
+
+@pytest.mark.parametrize("mode", ["refuse", "lostReply"])
+def test_one_502_one_position(shadowbook_server, shadowbook_clients, mode):
+    from hyperliquid.utils.error import ServerError
+    from hyperliquid.utils.types import Cloid
+
+    info, exchange, _, address = shadowbook_clients
+    cloid = Cloid.from_int(71)
+    shadowbook_server.admin("POST", "/shadowbook/chaos/once", {"cloid": cloid.to_raw(), "mode": mode})
+    with pytest.raises(ServerError) as error:
+        exchange.market_open("BTC", True, 0.001, cloid=cloid)
+    assert error.value.status_code == 502
+    status = info.query_order_by_cloid(address, cloid)
+    if mode == "refuse":
+        assert status["status"] == "unknownOid"
+        assert info.user_fills(address) == []
+        assert exchange.market_open("BTC", True, 0.001, cloid=cloid)["status"] == "ok"
+    else:
+        assert status["order"]["status"] == "filled"
+    assert len(info.user_fills(address)) == 1
+    assert info.user_state(address)["assetPositions"][0]["position"]["szi"] == "0.001"
+
+
+def test_strategy_recordings_match_for_fixed_inputs(shadowbook_serve, tmp_path):
+    from eth_account import Account
+
+    wallet = Account.create()
+    def record(path):
+        sb = shadowbook_serve(pace="strategy", args=["--record", str(path)])
+        client = sb.clients(wallet)
+        assert client.exchange.market_open("BTC", True, 0.001)["status"] == "ok"
+        assert sb.clock.advance()
+        sb.stop()
+        return {p.relative_to(path): p.read_bytes() for p in path.glob("*/*") if p.is_file()}
+
+    first = record(tmp_path / "first")
+    assert len(first) >= 2
+    assert first == record(tmp_path / "second")
+
+
+def test_offline_recovery_demo():
+    output = subprocess.check_output([sys.executable, "-m", "shadowbook.demo"], text=True, timeout=30)
+    assert "missing   retry once" in output
+    assert "filled    skip retry" in output
+    assert output.count("1 fill   0.001 BTC") == 2
+
+
+def test_readiness_error_omits_explicit_admin_token(shadowbook_server):
+    token = "dummy-should-not-be-printed"
+    with pytest.raises(shadowbook.ShadowbookError) as error:
+        shadowbook.serve(port=shadowbook_server.port, args=["--admin-token", token], timeout=5).start()
+    assert token not in str(error.value)

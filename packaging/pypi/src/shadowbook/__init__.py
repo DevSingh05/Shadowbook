@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from ._bin import find_shadowbook_bin
 from ._hl import Clients, clients
-from ._server import Server, ShadowbookError, recording, serve
+from ._server import Server, ShadowbookError, StrategyClock, recording, serve
 
 try:
     from ._version import __version__
@@ -27,6 +27,7 @@ __all__ = [
     "Clients",
     "Server",
     "ShadowbookError",
+    "StrategyClock",
     "__version__",
     "clients",
     "find_shadowbook_bin",

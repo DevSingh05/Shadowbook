@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `shadowbook explain SESSION --oid ID` traces an order from submission through the queue to individual fills, rejection or cancellation. Use `--json` for step numbers, bounds, trade IDs, fee totals by token and linked note IDs (#72).
+- `POST /shadowbook/chaos/once` targets a single HTTP order batch by client order ID. Compare an unprocessed request with a processed request whose reply was lost with `python3 -m shadowbook.demo` (#71).
+- Python and pytest now accept recording directories and support an explicit admin token for readiness and admin calls. With `pace="strategy"`, `sb.clock` controls replay and `sb.clients()` uses exchange-time nonces without changing other SDK clients (#69, #70).
+- `report` counts individual closing fills when computing win rate, including multiple pieces at one timestamp. The bundled demo now shows 11 wins in 12 closing fills (91.6667%), while its round-trip win rate stays at 50%. An account reset ends its outstanding trips even if there are no later fills (#68, #73).
 - Fix: `shadowbook mcp --help` printed the value of `SHADOWBOOK_ADMIN_TOKEN` when it was set (`[env: SHADOWBOOK_ADMIN_TOKEN=...]`). It now shows only the variable's name, as `serve` and `scope` do.
 - `serve --replay` with a path that cannot work says what to do instead of `reading info fixtures in fixtures/info: No such file or directory`: a recording that does not exist (the README's `fixtures/ws/BTC.all.jsonl` outside a checkout) gets the command for the recording in the pip package and for `shadowbook record`; a directory that is not a recording, a single file without its `/info` captures and a wrong `--replay-info` are each named.
 - `shadowbook mcp --http` on a port that is taken names the port and suggests the next one, as `serve` does; it printed only `Address already in use (os error 48)`.

@@ -130,6 +130,16 @@ just before the answer to a websocket `post`. The frame carries no request id. A
 every pending request on such a frame reports an order as rejected although it was placed
 (ccxt issue 31549; the reporter confirmed this on mainnet).
 
+On `main`, use `POST /shadowbook/chaos/once` for one specific HTTP order. For example,
+`{"cloid":"0x00000000000000000000000000000047","mode":"lostReply"}`
+runs the matching request, then returns 502. Mode `refuse` returns 502 before
+dispatch. A matching ID anywhere in an order batch affects the entire request.
+Use unique client IDs across accounts. A second pending rule returns 409.
+`GET /shadowbook/chaos` shows `once.hits` as 0 while pending and 1 after a match.
+A settings replacement through `POST /shadowbook/chaos` clears the rule.
+Background refusal and rate limits run first, so turn random faults off for
+repeatable tests. See [the Python demo](../packaging/pypi/src/shadowbook/demo.py).
+
 Faults are transport-level: the engine never sees them, so the Flight Recorder and `shadowbook replay` are unaffected. A new `ws_drop_secs` applies to connections opened after the change; `POST /shadowbook/chaos/drop-websockets` drops the open ones.
 
 ## Latency model
@@ -232,7 +242,7 @@ Engine settings that `serve` does not expose (from `EngineConfig::default`):
 | `shadowbook mcp` | `--url <URL>`, `--key-file <FILE>`, `--admin-token <TOKEN>`, `--max-order-notional`, `--coins`, `--max-position-notional`, `--max-leverage`, `--max-open-orders`, `--price-band-bps`, `--http <ADDR>`, `--http-token <TOKEN>`, `--http-clients <FILE>`, `--allow-unauthenticated-client-names`, `--max-clients <N>` | `http://127.0.0.1:3001`, `~/.shadowbook/mcp-key`, stdio; over HTTP no token (loopback only), no clients file, 256 clients. `--http-clients` is the TOML file `shadowbook mcp-clients add` writes (`[clients.<name>]` tables with `token_sha256`, or a hand-written `token`, and optional limits), re-read when it changes; named clients keep their keys and journals in `<key file>.clients/`. Off loopback a client name needs that client's own token (403 otherwise) unless `--allow-unauthenticated-client-names` is set; a name in the clients file needs its token on any bind. See [the MCP quickstart](quickstart/mcp.md#many-agents-on-one-endpoint) |
 | `shadowbook mcp-clients [list \| add NAME \| rotate NAME \| remove NAME]` | `--key-file <FILE>`, `--clients-file <FILE>`, `--url <URL>`, `--json` | `~/.shadowbook/mcp-key`, `~/.shadowbook/mcp-clients.toml`, `http://127.0.0.1:3001`. `add` and `rotate` print a new token once and store its SHA-256 (file mode 0600); `list` shows each client's address, last seen, account value and whether it has a token, never the token; `remove` drops the token and moves the client's files to `removed/` |
 | `shadowbook replay <SESSION>` | `--dir <DIR>`, `--json` | `data/recordings`; text report. `<SESSION>` is a directory, a name under `--dir`, or `latest`. Exits 1 at the first divergence |
-| `shadowbook report [SESSION]` | `--dir <DIR>`, `--json` | `data/recordings`, `latest`; text report. Per account: PnL, drawdown, fills (counted as `userFills` lists them; scope merges an order's pieces at one moment into a row), volume, fees, realized PnL gross and net of fees, the per-fill win rate, round trips (a perp position from flat back to flat; a flip closes one and opens the next) with their win rate, average and largest win and loss net of fees, profit factor and average holding time, and Sharpe and Sortino ratios of hourly equity returns since the last reset (equity read at each whole hour, deposits netted out, a partial last hour left out; risk-free rate 0, annualized by `sqrt(24 * 365)`; `null`, and `n/a` in text, with fewer than two complete hours). JSON keys are camelCase (`netClosedPnl`, `trips`, `openTrips`, `tripWins`, `tripLosses`, `tripWinRatePct`, `avgWin`, `avgLoss`, `largestWin`, `largestLoss`, `profitFactor`, `avgHoldMs`, `sharpe`, `sortino`); a figure with nothing to measure is `null` |
+| `shadowbook report [SESSION]` | `--dir <DIR>`, `--json` | `data/recordings`, `latest`; text report. Per account: PnL, drawdown, fills (counted as `userFills` lists them; scope merges an order's pieces at one moment into a row), volume, fees, realized PnL gross and net of fees, the share of individual closing fills with positive gross realized PnL (breakeven closes count in the denominator), round trips (a perp position from flat back to flat; a flip closes one and opens the next) with their win rate, average and largest win and loss net of fees, profit factor and average holding time, and Sharpe and Sortino ratios of hourly equity returns since the last reset (equity read at each whole hour, deposits netted out, a partial last hour left out; risk-free rate 0, annualized by `sqrt(24 * 365)`; `null`, and `n/a` in text, with fewer than two complete hours). JSON keys are camelCase (`netClosedPnl`, `trips`, `openTrips`, `tripWins`, `tripLosses`, `tripWinRatePct`, `avgWin`, `avgLoss`, `largestWin`, `largestLoss`, `profitFactor`, `avgHoldMs`, `sharpe`, `sortino`); a figure with nothing to measure is `null` |
 | `shadowbook scope [SESSION]` | `--dir <DIR>`, `--live`, `--url <URL>`, `--admin-token <TOKEN>` | `data/recordings`; `--url` `http://127.0.0.1:3001`; token also from `SHADOWBOOK_ADMIN_TOKEN`. `--live` asks the server's admin API which session it is recording and follows it |
 
 ## Environment variables
@@ -271,6 +281,7 @@ Served under `/shadowbook/` on the same listener. Loopback callers only, unless 
 | `GET /shadowbook/chaos` | Fault injection settings and counts of what was injected |
 | `GET /shadowbook/leaderboard` | `?window=day\|week\|month\|allTime` (default `allTime`), `?sort=pnl\|roi\|vlm\|accountValue` (default `pnl`). `{"leaderboardRows":[{ethAddress, accountValue, windowPerformances, prize, displayName}]}` as on `stats-data.hyperliquid.xyz/Mainnet/leaderboard`, ranked highest first, ties by address. A sub-account is no row: its value, PnL and volume count in its master's row; vaults are rows. `accountValue` is the whole account (perps, spot, vault shares). Per window, `pnl` and `roi` come from the series (whole account or perps) with more PnL, `roi = pnl / max(value - pnl)` over the window's samples (the most capital at work, 0 when not positive, 10 decimals), and `vlm` is every fill since the window's first sample at `px × sz` rounded down to the cent; see `docs/spec/info.md` 5.12 for the mainnet measurements |
 | `POST /shadowbook/chaos` | `{httpErrorRate?, lostReplyRate?, wsDropSecs?, wsErrorFrameRate?}`; omitted keys are off, `{}` turns it all off |
+| `POST /shadowbook/chaos/once` | Arm one order fault by client ID with `cloid` and `mode` (`refuse` or `lostReply`) |
 | `POST /shadowbook/chaos/drop-websockets` | Drops every open websocket now; answers `{dropped}` |
 
 The terminal dashboard in `tools/json-render-tui` reads these routes: Leaderboard and Account detail use `leaderboard`, `rules` and `/info` `portfolio`, Health & chaos uses `health` and `chaos`. See [its README](../tools/json-render-tui/README.md).
@@ -312,3 +323,27 @@ A line is one event as the feed released it (`{"n": <order>, "event": {...}}`, w
 **Retention** is off unless `--retain-days` or `--retain-size` is given, and then it applies when the recorder starts and each time a file is closed. It removes only closed files that this directory's `index.jsonl` lists and that sit at the path the recorder writes them to (`coins/<coin>/<UTC start>.events.jsonl.gz`, `feed/...`), as regular files, oldest first. `info/`, `.torn` files, anything else you keep in the directory and anything a symlink points to are never touched. Each removal adds a line to `index.jsonl` and is logged with `-v`. Without these flags the recorder never removes a file.
 
 **Replaying.** `--replay DIR` replays every coin in the directory, merged in time order. `--from` and `--to` take UTC times (`2026-12-17T14:00:00Z`, `2026-12-17`, or epoch milliseconds), start inclusive and end exclusive; without them the whole recording is replayed. All three paces work; with `--replay-pace strategy` the first full book in the range starts playback. A range that holds no events is an error that names the range. Single files of websocket frames (`fixtures/ws/*.all.jsonl`) replay as before and take no range. Run directories written by `shadowbook record` 0.1.0 still replay; that version's `--retain-hours` is gone, and `--out` now names the recording itself instead of a parent of per-run directories.
+
+### Explaining an order
+
+`shadowbook explain [SESSION] --oid ID [--dir DIR] [--json]` reads a Flight
+Recorder session offline. SESSION defaults to `latest`. The ID is the numeric
+paper order ID, unique within the engine. Use `shadowbook replay` separately
+to check the integrity of a recording.
+
+The first column is the log step. Elapsed time begins at the recorded
+submission, or the first available observation for an existing order.
+The trace includes recorded statuses and individual fills. The queue
+is reconstructed by replaying inputs. A question mark means the public
+feed could not show a bound. Only order-level data can establish observed
+queue priority. Feed gaps make estimates uncertain.
+
+The text view folds consecutive queue changes. JSON includes them all,
+with exchange timestamps, source, bounds, per-fill fees and applicable
+trade IDs. Fees are totaled separately by token. Linked notes appear by
+ID so prompt text stays out of the output. Orders rejected before an ID
+was allocated cannot be queried by this command.
+
+In `report`, a reset ends outstanding trips for that account without booking
+a gain or loss. Completed trips and fill totals cover the session. Equity
+PnL and drawdown use the most recent reset as their baseline.

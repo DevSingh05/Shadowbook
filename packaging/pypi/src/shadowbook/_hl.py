@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, NamedTuple
+from typing import Any, Callable, NamedTuple
 
 
 class Clients(NamedTuple):
@@ -54,3 +54,25 @@ def clients(
     else:
         info = exchange.info
     return Clients(info, exchange, wallet, account_address or wallet.address)
+
+
+def _use_clock(exchange: Any, timestamp: Callable[[], int]) -> None:
+    """Give just this Exchange its own SDK timestamp source.
+
+    SDK 0.24 imports get_timestamp_ms directly into its exchange module.
+    Bind its timestamp-reading methods to the instance with a private globals
+    dictionary. A module-wide patch would affect other servers and live clients.
+    """
+    from types import FunctionType, MethodType
+
+    methods = {
+        name: method for name, method in vars(type(exchange)).items()
+        if isinstance(method, FunctionType) and "get_timestamp_ms" in method.__code__.co_names
+    }
+    if not {"bulk_orders", "bulk_cancel"} <= methods.keys():
+        raise RuntimeError("Unsupported SDK timestamp API for strategy replay. Use hyperliquid-python-sdk 0.24.x.")
+    namespace = dict(methods["bulk_orders"].__globals__, get_timestamp_ms=timestamp)
+    for name, method in methods.items():
+        bound = FunctionType(method.__code__, namespace, name, method.__defaults__, method.__closure__)
+        bound.__kwdefaults__ = method.__kwdefaults__
+        setattr(exchange, name, MethodType(bound, exchange))

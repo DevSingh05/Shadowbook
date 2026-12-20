@@ -254,6 +254,24 @@ For a prop-firm style challenge, `curl localhost:3001/shadowbook/accounts/<addr>
 
 ## Break it on purpose
 
+**Your bot tried to buy BTC and got a 502. Should it retry?** Run the same order against two local failure modes. One server refuses it. The other fills it and loses the reply. The [example](packaging/pypi/src/shadowbook/demo.py) checks the order by client ID before deciding whether to retry.
+
+From a checkout of `main` with the Python SDK installed, run this offline demo. It uses the package source and the newly built binary together. These features are newer than 0.1.1.
+
+```sh
+cargo build --locked -p shadowbook
+PYTHONPATH=packaging/pypi/src SHADOWBOOK_BIN="$PWD/target/debug/shadowbook" python3 -m shadowbook.demo
+```
+
+```text
+Fault       HTTP  Lookup    Decision     Result
+refuse      502   missing   retry once   1 fill   0.001 BTC
+lostReply   502   filled    skip retry   1 fill   0.001 BTC
+```
+
+The local clock is paused after the simulated failure. On a live connection a request might still be in flight when you check.
+
+
 Mainnet drops websockets and answers `429` or `502` now and then. Testnet cannot do that on demand; Shadowbook can, so a bot's retry and reconnect code gets exercised before it matters:
 
 ```sh
@@ -269,6 +287,15 @@ curl -X POST localhost:3001/shadowbook/chaos -d '{"httpErrorRate":0.1}' -H 'cont
 For example, the official Python SDK (0.24) does not reconnect: after one drop its websocket thread exits and subscriptions go quiet with only an `ERROR:websocket: Connection to remote host was lost` log line. Faults never reach the engine, so recordings and replays are unaffected. `GET /shadowbook/chaos` shows the settings and counts.
 
 ## Flight Recorder
+
+**Why did order 3 fill?** Trace a 0.1 BTC order on the bundled session with the checkout build.
+
+```sh
+target/debug/shadowbook explain fixtures/sessions/demo --oid 3
+```
+
+The order reached the book after 200 ms. Its first fill came 51.785 seconds after submission. Ten pieces added up to 0.1 BTC with 0.888925 USDC in fees. Add `--json` for each queue change, its bounds and the underlying session step. [How to read the trace](docs/configuration.md#explaining-an-order).
+
 
 Every run is logged: what the market did, what the bot asked for, what filled. The engine is deterministic, so a recording replays to exactly the same state.
 

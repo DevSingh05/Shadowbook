@@ -6,10 +6,10 @@ import atexit
 import json
 import os
 import re
-import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -72,11 +72,48 @@ def recording(name: str = "BTC") -> Path:
 
 def _resolve_recording(replay: str | os.PathLike[str]) -> Path:
     path = Path(replay)
-    if path.is_file():
+    if path.is_file() or path.is_dir():
         return path.resolve()
     if isinstance(replay, str) and re.fullmatch(r"[A-Za-z0-9_]+", replay):
         return recording(replay)
-    raise ShadowbookError(f"recording {str(replay)!r} is not a file")
+    raise ShadowbookError(f"recording {str(replay)!r} is not a file or directory")
+
+
+class StrategyClock:
+    """Exchange time for one strategy replay. Signed SDK calls also advance time."""
+
+    def __init__(self, server: Server) -> None:
+        self._server = weakref.ref(server)
+        self._last_nonce = 0
+        self._lock = threading.Lock()
+
+    def _active(self) -> Server:
+        server = self._server()
+        if server is None or not server.running:
+            raise ShadowbookError("the strategy server is not running")
+        return server
+
+    @property
+    def now(self) -> int:
+        """Current exchange time in milliseconds, including order latency."""
+        return self._active().health()["engine"]["timeMs"]
+
+    @property
+    def ended(self) -> bool:
+        """True when the recording has run out of events."""
+        return self._active().health()["feedEnded"]
+
+    def advance(self, to_ms: int | None = None) -> bool:
+        """Release the next book or advance to an exchange timestamp. False at EOF."""
+        body = {} if to_ms is None else {"toMs": to_ms}
+        reply = self._active().admin("POST", "/shadowbook/clock/advance", body)
+        return not reply["feedEnded"]
+
+    def _nonce(self) -> int:
+        # SDK clients on this server can submit more than once in a millisecond.
+        with self._lock:
+            self._last_nonce = max(self._last_nonce + 1, self.now)
+            return self._last_nonce
 
 
 class Server:
@@ -100,6 +137,13 @@ class Server:
         self.replay: Path | None = None if live else _resolve_recording(replay)
         self.pace = pace
         self.args = [str(a) for a in args]
+        self._admin_token = None
+        for i, arg in enumerate(self.args):
+            if arg == "--admin-token" and i + 1 < len(self.args):
+                self._admin_token = self.args[i + 1]
+            elif arg.startswith("--admin-token="):
+                self._admin_token = arg.split("=", 1)[1]
+        self._clock = StrategyClock(self) if not live and pace == "strategy" else None
         self.timeout = timeout
         self.binary = str(binary) if binary is not None else find_shadowbook_bin()
         self.port = port
@@ -123,9 +167,8 @@ class Server:
         if self._proc is not None:
             raise ShadowbookError("this server was already started")
         env = dict(os.environ)
-        # With a token set the admin API (and the health check below) would ask for it.
-        if not any(a.startswith("--admin-token") for a in self.args):
-            env.pop("SHADOWBOOK_ADMIN_TOKEN", None)
+        # A local test must not inherit an unrelated server's credentials.
+        env.pop("SHADOWBOOK_ADMIN_TOKEN", None)
         fd, self._log_path = tempfile.mkstemp(prefix="shadowbook-", suffix=".log")
         try:
             self._proc = subprocess.Popen(
@@ -154,6 +197,10 @@ class Server:
             start_new_session=True,  # Ctrl-C in the terminal must not take the watchdog first
         )
 
+    def _diagnostic_command(self) -> str:
+        command = " ".join(self.command())
+        return command.replace(self._admin_token, "<redacted>") if self._admin_token else command
+
     def _wait_ready(self) -> None:
         assert self._proc is not None
         deadline = time.monotonic() + self.timeout
@@ -163,7 +210,7 @@ class Server:
             if self._proc.poll() is not None:
                 raise ShadowbookError(
                     f"shadowbook exited with status {self._proc.returncode} while starting\n"
-                    f"command: {' '.join(self.command())}\n{self._read_log()}"
+                    f"command: {self._diagnostic_command()}\n{self._read_log()}"
                 )
             # The line is printed once the port is bound and the market metadata is loaded.
             # Asking the port before it shows could reach another program on a fixed port.
@@ -179,7 +226,7 @@ class Server:
             if time.monotonic() > deadline:
                 raise ShadowbookError(
                     f"shadowbook was not ready after {self.timeout:g} s (waiting for {waiting_for})\n"
-                    f"command: {' '.join(self.command())}\n{self._read_log()}"
+                    f"command: {self._diagnostic_command()}\n{self._read_log()}"
                 )
             time.sleep(0.02)
 
@@ -282,6 +329,8 @@ class Server:
         data = None if body is None else json.dumps(body).encode()
         request = urllib.request.Request(self.url + path, data=data, method=method)
         request.add_header("Content-Type", "application/json")
+        if self._admin_token and path.startswith("/shadowbook/"):
+            request.add_unredirected_header("Authorization", "Bearer " + self._admin_token)
         try:
             with _OPENER.open(request, timeout=10) as response:
                 text = response.read()
@@ -307,10 +356,21 @@ class Server:
             raise ShadowbookError("admin paths start with /shadowbook/")
         return self._request(method, path, body)
 
+    @property
+    def clock(self) -> StrategyClock:
+        """The clock for a server started with pace="strategy"."""
+        if self._clock is None:
+            raise ShadowbookError('clock control requires pace="strategy"')
+        return self._clock
+
     def clients(self, wallet: Any = None, **options: Any) -> Clients:
         """``Info`` and ``Exchange`` of the official Python SDK for this server; see
         :func:`shadowbook.clients`."""
-        return clients(self.url, wallet, **options)
+        result = clients(self.url, wallet, **options)
+        if self._clock is not None:
+            from ._hl import _use_clock
+            _use_clock(result.exchange, self._clock._nonce)
+        return result
 
 
 def serve(
@@ -337,7 +397,7 @@ def serve(
     pace     ``"fast"`` (default): the whole recording is applied before the server is
              ready and the book rests at its last frame, so a test sees the same prices on
              every run. ``"recorded"``: the book moves in real time. ``"strategy"``: the
-             book waits at the first frame until ``POST /shadowbook/clock/advance``.
+             book waits at the first frame until ``server.clock.advance()``.
     port     0 picks a free one.
     args     more ``shadowbook serve`` flags, e.g. ``["--starting-balance", "50000"]`` or
              ``["--default-source", "mainnet"]`` for ccxt. Nothing is written to disk

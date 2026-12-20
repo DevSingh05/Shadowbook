@@ -528,3 +528,24 @@ Deposits and withdrawals through the Arbitrum bridge, HyperEVM RPC (`rpc.hyperli
 4. Does the base Hummingbot connector framework issue any request not visible in the connector directory (time sync, rate oracle, candles) that would hit the patched host? The sparse checkout excluded those modules.
 5. Is `Info(... perp_dexs=[...])`-style HIP-3 support in scope for v1? Hummingbot and ccxt both enumerate builder dexes at startup by default; answering `perpDexs` with `[null]` and `allPerpMetas` with only the main dex would cut the surface considerably but hides HIP-3 markets.
 6. Should the mirror emit the `Websocket connection established.` text frame? Live did not on 2026-11-20; the Python SDK still special-cases it.
+
+## Python test server and failure recovery (main, after 0.1.1)
+
+The Python package passes a recording file or directory through to `serve --replay`.
+The admin health check and calls to `Server.admin` use an explicitly supplied
+`--admin-token`. A server started for a test ignores an ambient token.
+
+In strategy mode, clients created by `Server.clients()` use an exchange-time
+nonce source shared by clients of that server. The next nonce is the greater
+of the current exchange timestamp and one more than the last nonce. SDK 0.24.x
+reads the timestamp inside the signing method, so only timestamp-reading
+methods on that instance use the private source. The module and other clients
+retain their own time. The signed wire request and server nonce validation are
+unchanged. See `packaging/pypi/tests/test_package.py`.
+
+The admin-only `/shadowbook/chaos/once` rule matches a client ID in an HTTP
+order batch after the existing HTTP refusal and rate-limit checks. `refuse`
+returns 502 before dispatch. `lostReply` dispatches normally and substitutes
+502 for the reply. In both cases the rule is claimed once. The failure applies
+to the HTTP batch, never to an individual leg within it. Websocket actions
+and unrelated requests leave the rule alone. See `crates/sb-server/tests/chaos.rs`.

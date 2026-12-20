@@ -2,7 +2,7 @@
 
 `pip install shadowbook` gives a Python project the `shadowbook` binary, a function that starts a local paper exchange, and a pytest fixture built on it. No Rust, no server to start by hand, no network: by default the exchange replays a BTC recording that ships in the package, so a test sees the same book and the same fill prices on every run.
 
-Verified 2026-12-17 with the 0.1.1 wheels from PyPI, `hyperliquid-python-sdk` 0.24.1 and pytest 9.2.0: every example on this page on macOS arm64 (Python 3.14), and `shadowbook.serve()` with a filled order on Linux arm64 (Ubuntu 22.04 with Python 3.10, Debian 12 with Python 3.11) and x86-64 (Ubuntu 22.04). The 0.1.0 wheels were also run on Python 3.9 and 3.12, on Debian 13 and, for the tests that need no SDK, the Intel macOS wheel under Rosetta. `packaging/pypi/tests/test_package.py` holds every example on this page as a test.
+Verified 2026-12-17 with the 0.1.1 wheels from PyPI, `hyperliquid-python-sdk` 0.24.1 and pytest 9.2.0: the 0.1.1 examples on macOS arm64 (Python 3.14), and `shadowbook.serve()` with a filled order on Linux arm64 (Ubuntu 22.04 with Python 3.10, Debian 12 with Python 3.11) and x86-64 (Ubuntu 22.04). The 0.1.0 wheels were also run on Python 3.9 and 3.12, on Debian 13 and, for the tests that need no SDK, the Intel macOS wheel under Rosetta. `packaging/pypi/tests/test_package.py` covers the package examples. The section for main describes newer features.
 
 ## 1. Install
 
@@ -90,13 +90,53 @@ with shadowbook.serve() as sb:
 |---|---|---|
 | `replay` | `"BTC"` | A bundled recording (`"BTC"` or `"ETH"`, about 190 s of mainnet data each) or the path of your own in the `fixtures/ws/*.all.jsonl` format |
 | `live` | `False` | `True` mirrors Hyperliquid mainnet's live market data instead. Needs network; only public market data is read |
-| `pace` | `"fast"` | `"fast"`: the whole recording is applied before the server is ready, and the book then rests at its last frame. `"recorded"`: the book moves in real time. `"strategy"`: the book waits at the first frame until `sb.admin("POST", "/shadowbook/clock/advance", {})`. The exchange clock is then the recording's, so orders must be signed with exchange-time nonces or they are refused with `Invalid nonce`; see [the strategy clock](../../tools/demo/README.md#drive-another-python-strategy) |
+| `pace` | `"fast"` | `"fast"`: the whole recording is applied before the server is ready, and the book then rests at its last frame. `"recorded"`: the book moves in real time. `"strategy"`: the book waits at the first frame until `sb.admin("POST", "/shadowbook/clock/advance", {})`. In the published 0.1.1 wheel the exchange clock is then the recording's, so orders must be signed with exchange-time nonces or they are refused with `Invalid nonce`; see [the strategy clock](../../tools/demo/README.md#drive-another-python-strategy) |
 | `port` | `0` | `0` picks a free port |
 | `args` | `()` | More `shadowbook serve` flags, such as `["--default-source", "mainnet"]` for ccxt (see [configuration](../configuration.md)) |
 | `timeout` | `30` | Seconds to wait until the server is ready; `ShadowbookError` with the server's log after that |
 | `binary` | installed one | Path of another `shadowbook` binary. The `SHADOWBOOK_BIN` environment variable does the same |
 
 `shadowbook.clients(url, wallet=None, websocket=False, account_address=None, **sdk_options)` builds the SDK clients for any URL. `wallet` is a private key, an `eth_account` account, or nothing for a new key. With `websocket=True`, `info` opens the websocket so `info.subscribe` works; call `info.disconnect_websocket()` at the end.
+
+## On main after 0.1.1
+
+The following features need the checkout build of the binary and Python package.
+The [offline order recovery example](../../packaging/pypi/src/shadowbook/demo.py)
+uses both. In the repository root, build and select them with
+
+```sh
+cargo build --locked -p shadowbook
+export SHADOWBOOK_BIN="$PWD/target/debug/shadowbook"
+export PYTHONPATH="$PWD/packaging/pypi/src"
+python3 -m shadowbook.demo
+```
+
+Pass a directory produced by `shadowbook record` as a string or a `Path`.
+For example, `shadowbook.serve("data/markets", args=["--from", start, "--to", end])`
+replays the requested time window. Use ISO timestamps or epoch milliseconds.
+
+For step-by-step testing, `sb.clients()` and `shadowbook_clients` now sign
+orders on that server’s exchange clock. The server advances through order
+latency, then waits for the next decision. SDK 0.24.x has no public clock
+hook, so Shadowbook supplies timestamps on the individual Exchange object.
+Other SDK instances keep their own clock.
+
+```python
+import shadowbook
+
+with shadowbook.serve(pace="strategy") as sb:
+    client = sb.clients()
+    print(sb.clock.now)
+    print(client.exchange.market_open("BTC", True, 0.001))
+    while sb.clock.advance():
+        print(sb.clock.now, client.info.l2_snapshot("BTC")["time"])
+```
+
+`sb.clock.advance(to_ms)` seeks forward to an absolute exchange timestamp.
+`sb.clock.ended` tells you when playback has finished. Reuse the same
+test-only wallet and inputs in separate empty recording directories to
+compare two runs byte for byte. Clients built separately from `sb.url`
+still need a source of exchange-time nonces.
 
 ## What to rely on
 
@@ -108,6 +148,6 @@ with shadowbook.serve() as sb:
 
 ## Notes
 
-- A `SHADOWBOOK_ADMIN_TOKEN` in your environment is not passed to test servers, so the admin API stays open to loopback callers; pass `--admin-token` in `args` if you want one.
+- A `SHADOWBOOK_ADMIN_TOKEN` in your environment is not passed to test servers, so the admin API stays open to loopback callers; the checkout build accepts an explicit `--admin-token` in `args` for readiness and admin requests.
 - HIP-3, spot and HIP-4 coins need the SDK setup in the [Python SDK quickstart](python-sdk.md#hip-3-markets-spot-and-hip-4-outcomes). The bundled recordings carry BTC and ETH books only.
 - With pytest-xdist every worker starts its own servers on free ports, so tests run in parallel without sharing state.

@@ -78,6 +78,14 @@ Pass `admin_token=...` to `StrategyClock` when the admin API requires it.
 For byte comparisons use separate, empty recording directories. Reusing
 one directory adds a session suffix to prevent overwriting the previous run.
 
+## One order, two kinds of 502
+
+Run `python3 -m shadowbook.demo` with the checkout’s Python package and binary. The
+[README example](../../README.md#break-it-on-purpose) shows the commands.
+The script starts two isolated local strategy replays on the same BTC data.
+Both orders receive a 502. Only the order that never reached the exchange
+is retried. The example checks the final fill count and position size.
+
 ## MCP checks
 
 | Script | Does |
