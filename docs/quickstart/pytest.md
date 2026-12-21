@@ -2,7 +2,7 @@
 
 `pip install shadowbook` gives a Python project the `shadowbook` binary, a function that starts a local paper exchange, and a pytest fixture built on it. No Rust, no server to start by hand, no network: by default the exchange replays a BTC recording that ships in the package, so a test sees the same book and the same fill prices on every run.
 
-Verified 2026-12-17 with the 0.1.1 wheels from PyPI, `hyperliquid-python-sdk` 0.24.1 and pytest 9.2.0: the 0.1.1 examples on macOS arm64 (Python 3.14), and `shadowbook.serve()` with a filled order on Linux arm64 (Ubuntu 22.04 with Python 3.10, Debian 12 with Python 3.11) and x86-64 (Ubuntu 22.04). The 0.1.0 wheels were also run on Python 3.9 and 3.12, on Debian 13 and, for the tests that need no SDK, the Intel macOS wheel under Rosetta. `packaging/pypi/tests/test_package.py` covers the package examples. The section for main describes newer features.
+Verified 2026-12-17 with the 0.1.1 wheels from PyPI, `hyperliquid-python-sdk` 0.24.1 and pytest 9.2.0: the 0.1.1 examples on macOS arm64 (Python 3.14), and `shadowbook.serve()` with a filled order on Linux arm64 (Ubuntu 22.04 with Python 3.10, Debian 12 with Python 3.11) and x86-64 (Ubuntu 22.04). The 0.1.0 wheels were also run on Python 3.9 and 3.12, on Debian 13 and, for the tests that need no SDK, the Intel macOS wheel under Rosetta. `packaging/pypi/tests/test_package.py` covers the package examples. The strategy clock integration and recovery demo require 0.1.2 or later.
 
 ## 1. Install
 
@@ -88,9 +88,9 @@ with shadowbook.serve() as sb:
 
 | Argument | Default | Meaning |
 |---|---|---|
-| `replay` | `"BTC"` | A bundled recording (`"BTC"` or `"ETH"`, about 190 s of mainnet data each) or the path of your own in the `fixtures/ws/*.all.jsonl` format |
+| `replay` | `"BTC"` | A bundled recording (`"BTC"` or `"ETH"`, about 190 s of mainnet data each) or the path of a websocket recording or a `shadowbook record` directory |
 | `live` | `False` | `True` mirrors Hyperliquid mainnet's live market data instead. Needs network; only public market data is read |
-| `pace` | `"fast"` | `"fast"`: the whole recording is applied before the server is ready, and the book then rests at its last frame. `"recorded"`: the book moves in real time. `"strategy"`: the book waits at the first frame until `sb.admin("POST", "/shadowbook/clock/advance", {})`. In the published 0.1.1 wheel the exchange clock is then the recording's, so orders must be signed with exchange-time nonces or they are refused with `Invalid nonce`; see [the strategy clock](../../tools/demo/README.md#drive-another-python-strategy) |
+| `pace` | `"fast"` | `"fast"`: the whole recording is applied before the server is ready, and the book then rests at its last frame. `"recorded"`: the book moves in real time. `"strategy"`: the book waits at the first frame until `sb.admin("POST", "/shadowbook/clock/advance", {})`. In 0.1.2 or later, `sb.clients()` signs on the recording clock and `sb.clock.advance()` releases the next book. See [strategy clock and lost replies](#strategy-clock-and-lost-replies) |
 | `port` | `0` | `0` picks a free port |
 | `args` | `()` | More `shadowbook serve` flags, such as `["--default-source", "mainnet"]` for ccxt (see [configuration](../configuration.md)) |
 | `timeout` | `30` | Seconds to wait until the server is ready; `ShadowbookError` with the server's log after that |
@@ -98,16 +98,13 @@ with shadowbook.serve() as sb:
 
 `shadowbook.clients(url, wallet=None, websocket=False, account_address=None, **sdk_options)` builds the SDK clients for any URL. `wallet` is a private key, an `eth_account` account, or nothing for a new key. With `websocket=True`, `info` opens the websocket so `info.subscribe` works; call `info.disconnect_websocket()` at the end.
 
-## On main after 0.1.1
+## Strategy clock and lost replies
 
-The following features need the checkout build of the binary and Python package.
 The [offline order recovery example](../../packaging/pypi/src/shadowbook/demo.py)
-uses both. In the repository root, build and select them with
+uses two local exchanges to show why an order's client ID matters after a 502.
 
 ```sh
-cargo build --locked -p shadowbook
-export SHADOWBOOK_BIN="$PWD/target/debug/shadowbook"
-export PYTHONPATH="$PWD/packaging/pypi/src"
+python3 -m pip install -U "shadowbook[hyperliquid]>=0.1.2"
 python3 -m shadowbook.demo
 ```
 
@@ -138,6 +135,24 @@ test-only wallet and inputs in separate empty recording directories to
 compare two runs byte for byte. Clients built separately from `sb.url`
 still need a source of exchange-time nonces.
 
+## Explain a paper order
+
+This runs on the BTC recording in the wheel. It keeps a new Flight Recorder
+session in a temporary directory and prints its path for later use.
+
+```python
+from subprocess import run
+from tempfile import mkdtemp
+import shadowbook
+
+root = mkdtemp(prefix="shadowbook-demo-")
+with shadowbook.serve(pace="strategy", args=["--record", root]) as sb:
+    order = sb.clients().exchange.market_open("BTC", True, 0.001)
+    oid = order["response"]["data"]["statuses"][0]["filled"]["oid"]
+print(root)
+run(["shadowbook", "explain", "latest", "--dir", root, "--oid", str(oid)], check=True)
+```
+
 ## What to rely on
 
 - **Same prices every run.** With the default `pace="fast"` the book is the recording's last frame. Two servers fill the same market order at the same price. Timestamps are wall-clock, so do not assert on `time`.
@@ -148,6 +163,6 @@ still need a source of exchange-time nonces.
 
 ## Notes
 
-- A `SHADOWBOOK_ADMIN_TOKEN` in your environment is not passed to test servers, so the admin API stays open to loopback callers; the checkout build accepts an explicit `--admin-token` in `args` for readiness and admin requests.
+- A `SHADOWBOOK_ADMIN_TOKEN` in your environment is not passed to test servers, so the admin API stays open to loopback callers; version 0.1.2 accepts an explicit `--admin-token` in `args` for readiness and admin requests.
 - HIP-3, spot and HIP-4 coins need the SDK setup in the [Python SDK quickstart](python-sdk.md#hip-3-markets-spot-and-hip-4-outcomes). The bundled recordings carry BTC and ETH books only.
 - With pytest-xdist every worker starts its own servers on free ports, so tests run in parallel without sharing state.

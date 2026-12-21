@@ -8,13 +8,13 @@
     "source": "github"
   },
   "websiteUrl": "https://github.com/DevSingh05/Shadowbook/blob/main/docs/quickstart/mcp.md",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "packages": [
     {
       "registryType": "cargo",
       "registryBaseUrl": "https://crates.io",
       "identifier": "shadowbook",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "transport": {
         "type": "stdio"
       },
@@ -41,14 +41,6 @@
           "format": "string"
         }
       ]
-    },
-    {
-      "registryType": "mcpb",
-      "identifier": "https://github.com/DevSingh05/Shadowbook/releases/download/v0.1.1/shadowbook-0.1.1.mcpb",
-      "fileSha256": "7bf34c4e1fc7d8019a2f96b2b5d4d3e913fa3ed747c3926e8761be5e157a0cd6",
-      "transport": {
-        "type": "stdio"
-      }
     }
   ]
 }

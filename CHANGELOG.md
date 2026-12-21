@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.2 (2026-12-21)
+
 - `shadowbook explain SESSION --oid ID` traces an order from submission through the queue to individual fills, rejection or cancellation. Use `--json` for step numbers, bounds, trade IDs, fee totals by token and linked note IDs (#72).
 - `POST /shadowbook/chaos/once` targets a single HTTP order batch by client order ID. Compare an unprocessed request with a processed request whose reply was lost with `python3 -m shadowbook.demo` (#71).
 - Python and pytest now accept recording directories and support an explicit admin token for readiness and admin calls. With `pace="strategy"`, `sb.clock` controls replay and `sb.clients()` uses exchange-time nonces without changing other SDK clients (#69, #70).

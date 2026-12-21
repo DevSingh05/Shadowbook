@@ -14,7 +14,7 @@ name = "sb_types"
 base64 = "0.23.1"
 miniz_oxide = "0.9.1"
 rust_decimal = "1.43.0"
-sb-core = { package = "shadowbook-core", version = "0.1.1", path = "../sb-core" }
+sb-core = { package = "shadowbook-core", version = "0.1.2", path = "../sb-core" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 thiserror = "2.0.21"

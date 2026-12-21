@@ -130,7 +130,7 @@ just before the answer to a websocket `post`. The frame carries no request id. A
 every pending request on such a frame reports an order as rejected although it was placed
 (ccxt issue 31549; the reporter confirmed this on mainnet).
 
-On `main`, use `POST /shadowbook/chaos/once` for one specific HTTP order. For example,
+From 0.1.2, use `POST /shadowbook/chaos/once` for one specific HTTP order. For example,
 `{"cloid":"0x00000000000000000000000000000047","mode":"lostReply"}`
 runs the matching request, then returns 502. Mode `refuse` returns 502 before
 dispatch. A matching ID anywhere in an order batch affects the entire request.

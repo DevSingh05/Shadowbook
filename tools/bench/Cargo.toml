@@ -12,7 +12,7 @@ rust-version.workspace = true
 clap = { version = "4.6.9", features = ["derive"] }
 futures-util = "0.3.34"
 reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
-sb-signing = { package = "shadowbook-signing", version = "0.1.1", path = "../../crates/sb-signing" }
+sb-signing = { package = "shadowbook-signing", version = "0.1.2", path = "../../crates/sb-signing" }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
 tokio-tungstenite = "0.30.0"

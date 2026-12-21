@@ -14,6 +14,17 @@ That installs the `shadowbook` command (the real binary, no Rust needed), a one-
 server, a pytest fixture, and the official `hyperliquid-python-sdk`. Plain
 `pip install shadowbook` leaves the SDK out and has no dependencies.
 
+## Try it offline
+
+```sh
+python -m shadowbook.demo
+```
+
+Two identical HTTP 502 responses have different causes. In one case a paper
+order was refused. In the other it filled and the reply was lost. The demo
+checks the order by client ID and ends with one fill in each run. It uses
+the included BTC recording and the `hyperliquid` extra.
+
 ## Paper trade
 
 ```sh

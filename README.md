@@ -256,11 +256,11 @@ For a prop-firm style challenge, `curl localhost:3001/shadowbook/accounts/<addr>
 
 **Your bot tried to buy BTC and got a 502. Should it retry?** Run the same order against two local failure modes. One server refuses it. The other fills it and loses the reply. The [example](packaging/pypi/src/shadowbook/demo.py) checks the order by client ID before deciding whether to retry.
 
-From a checkout of `main` with the Python SDK installed, run this offline demo. It uses the package source and the newly built binary together. These features are newer than 0.1.1.
+Run the offline example with the Python package and its SDK extra. Both paper exchanges start locally and stop automatically.
 
 ```sh
-cargo build --locked -p shadowbook
-PYTHONPATH=packaging/pypi/src SHADOWBOOK_BIN="$PWD/target/debug/shadowbook" python3 -m shadowbook.demo
+python3 -m pip install -U "shadowbook[hyperliquid]>=0.1.2"
+python3 -m shadowbook.demo
 ```
 
 ```text
@@ -288,13 +288,15 @@ For example, the official Python SDK (0.24) does not reconnect: after one drop i
 
 ## Flight Recorder
 
-**Why did order 3 fill?** Trace a 0.1 BTC order on the bundled session with the checkout build.
+**Why did order 3 fill?** From a repository checkout, trace a 0.1 BTC order on the sample session. With a pip install, [record and explain your own order](docs/quickstart/pytest.md#explain-a-paper-order) in a few lines.
 
 ```sh
-target/debug/shadowbook explain fixtures/sessions/demo --oid 3
+shadowbook explain fixtures/sessions/demo --oid 3
 ```
 
 The order reached the book after 200 ms. Its first fill came 51.785 seconds after submission. Ten pieces added up to 0.1 BTC with 0.888925 USDC in fees. Add `--json` for each queue change, its bounds and the underlying session step. [How to read the trace](docs/configuration.md#explaining-an-order).
+
+On this session’s first account, 11 of 12 closing fills had positive gross realized PnL. Those fills belonged to two round trips. Only one round trip made money after fees, and total PnL was −12.41159 USDC.
 
 
 Every run is logged: what the market did, what the bot asked for, what filled. The engine is deterministic, so a recording replays to exactly the same state.
@@ -445,7 +447,7 @@ The per-coin settings from the first run (BTC `cancel_share` 0.8, ETH 0.0) ship 
 
 ## Roadmap
 
-Shipped, as of 0.1.1:
+Shipped, as of 0.1.2:
 
 | Milestone | What landed |
 |---|---|
